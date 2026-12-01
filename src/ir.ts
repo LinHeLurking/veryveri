@@ -1,0 +1,136 @@
+/** 1-based, half-open source range in a specific UTF-8 source snapshot. */
+export interface Loc {
+  version?: string;
+  file: string;
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+}
+
+export type Type =
+  | { kind: 'Int' | 'Bool' | 'Float64' | 'String' | 'Unknown' | 'Opaque' | 'Never' }
+  | { kind: 'Literal'; values: (string | number | boolean)[] }
+  | { kind: 'Record'; fields: Record<string, Type>; mutable: boolean }
+  | { kind: 'Option' | 'Union' | 'Seq' | 'Set' | 'Map'; items: Type[] };
+
+/** Integers retain their decimal spelling. Field and call nodes carry a name in value. */
+export interface Expr {
+  op: string;
+  args: Expr[];
+  value?: string | boolean;
+  type?: Type;
+  loc: Loc;
+}
+
+export interface Stmt {
+  kind: 'assign' | 'if' | 'return' | 'raise' | 'assert' | 'try' | 'expr' | 'unsupported' | 'pass';
+  loc: Loc;
+  target?: string; // A dotted target writes a record field.
+  expr?: Expr;
+  body?: Stmt[];
+  otherwise?: Stmt[];
+  handlers?: { type: string; body: Stmt[] }[];
+  final?: Stmt[];
+  reason?: string; // Exception class for raise, explanation for unsupported.
+}
+
+export type Level = 'runtime_checked' | 'bounded_proved' | 'proved';
+export type Bounds = Record<string, [number, number]>;
+
+export interface Clause {
+  kind: 'require' | 'ensure';
+  expr: Expr;
+  text: string;
+  loc: Loc;
+  reject: boolean;
+}
+
+export interface Fn {
+  name: string;
+  symbol: string;
+  language: 'python' | 'typescript';
+  loc: Loc;
+  params: { name: string; type: Type }[];
+  returns: Type;
+  body: Stmt[];
+  clauses: Clause[];
+  intent?: Level;
+  unsafe?: boolean;
+  budget?: number;
+  bounds?: Bounds;
+  modifies?: string;
+  raises?: string;
+  trustReason?: string;
+  effect: string;
+}
+
+export interface SourceIR {
+  version: 1;
+  sourceVersion?: string;
+  file: string;
+  functions: Fn[];
+  moduleSpec?: string;
+  diagnostics: { message: string; loc: Loc }[];
+}
+
+export interface Config {
+  maxDowngrade: number;
+  asserts: boolean;
+  bounds: [number, number];
+  timeoutMs: number;
+  fairness: boolean;
+  maxStates: number;
+  maxDepth: number;
+  audits: Record<string, string>;
+  trust: 'allow' | 'approved' | 'deny';
+  targets?: Record<string, { bounds?: Bounds }>;
+}
+
+export interface Evidence {
+  claim_id: string;
+  judgment: string;
+  symbol: string;
+  predicate: string;
+  source_origin: Loc;
+  observation_events: string[];
+  path_condition: string;
+  applicability: string;
+  target_level: Level;
+  own_level: Level | null;
+  effective_level: Level | null;
+  policy_result: 'satisfied' | 'accepted_with_downgrade' | 'unmet' | 'violated' | 'unknown';
+  max_downgrade?: number;
+  policy_reasons?: string[];
+  scope: string;
+  assumptions: string[];
+  dependencies: string[];
+  dependency_scopes?: Record<string, { covered: boolean; required: string; provided: string }>;
+  risk_paths?: { claims: string[]; trusted_scope: TrustedScope }[];
+  trusted_scopes: TrustedScope[];
+  bounds: unknown;
+  source_map: Loc[];
+  counterexample: unknown;
+  coverage_gaps: string[];
+  completion: boolean;
+  explored_states_or_depth: unknown;
+  stop_reason: string;
+  backend_artifact: string | null;
+  backend_result_artifact?: string;
+  tool_versions: Record<string, string>;
+}
+
+export interface TrustedScope {
+  symbol: string;
+  loc: Loc;
+  contract: string;
+  reason: string;
+  digest: string;
+  audit_status: 'approved' | 'stale' | 'unaudited';
+}
+
+export interface RunContext {
+  config: Config;
+  sources: Map<string, string>;
+  artifact: (name: string, contents: string) => string;
+}

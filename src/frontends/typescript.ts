@@ -1,0 +1,677 @@
+import path from 'node:path';
+import ts from 'typescript';
+import type { Expr, Fn, Loc, SourceIR, Stmt, Type } from '../ir.js';
+import { commentLines, contract } from './contracts.js';
+import { describeType } from './ts-types.js';
+
+type Definition = ts.FunctionDeclaration | ts.MethodDeclaration | ts.ArrowFunction | ts.FunctionExpression;
+interface Binding {
+  declaration: Definition;
+  owner: ts.Node;
+  name: string;
+  symbol: string;
+}
+type Locate = (node: ts.Node) => Loc;
+const operators: Partial<Record<ts.SyntaxKind, string>> = {
+  [ts.SyntaxKind.PlusToken]: '+',
+  [ts.SyntaxKind.MinusToken]: '-',
+  [ts.SyntaxKind.AsteriskToken]: '*',
+  [ts.SyntaxKind.SlashToken]: '/',
+  [ts.SyntaxKind.PercentToken]: '%',
+  [ts.SyntaxKind.AmpersandAmpersandToken]: 'and',
+  [ts.SyntaxKind.BarBarToken]: 'or',
+  [ts.SyntaxKind.EqualsEqualsEqualsToken]: '==',
+  [ts.SyntaxKind.ExclamationEqualsEqualsToken]: '!=',
+  [ts.SyntaxKind.LessThanToken]: '<',
+  [ts.SyntaxKind.LessThanEqualsToken]: '<=',
+  [ts.SyntaxKind.GreaterThanToken]: '>',
+  [ts.SyntaxKind.GreaterThanEqualsToken]: '>=',
+};
+
+function staticPath(node: ts.Expression): string | undefined {
+  if (ts.isIdentifier(node)) return node.text;
+  if (node.kind === ts.SyntaxKind.ThisKeyword) return 'this';
+  if (ts.isPropertyAccessExpression(node) && !node.questionDotToken) {
+    const base = staticPath(node.expression);
+    if (base) return `${base}.${node.name.text}`;
+  }
+  return undefined;
+}
+
+function createSnapshotProgram(files: Map<string, string>): ts.Program {
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    strict: true,
+    skipLibCheck: true,
+    types: [],
+    noEmit: true,
+  };
+  const host = ts.createCompilerHost(options, true);
+  const byPath = new Map([...files].map(([file, source]) => [path.resolve(file), source]));
+  const dirs = new Set<string>();
+  for (const file of byPath.keys()) {
+    for (let dir = path.dirname(file); !dirs.has(dir); dir = path.dirname(dir)) dirs.add(dir);
+  }
+  const libDir = path.dirname(ts.getDefaultLibFilePath(options));
+  const inLib = (f: string) =>
+    path.dirname(path.resolve(f)) === libDir && /^lib\..*\.d\.ts$/.test(path.basename(f));
+  const diskRead = host.readFile.bind(host);
+  const diskHas = host.fileExists.bind(host);
+  const diskDir = host.directoryExists?.bind(host);
+  host.fileExists = (file) => byPath.has(path.resolve(file)) || (inLib(file) && diskHas(file));
+  host.readFile = (file) => byPath.get(path.resolve(file)) ?? (inLib(file) ? diskRead(file) : undefined);
+  host.directoryExists = (dir) => dirs.has(path.resolve(dir)) || !!diskDir?.(dir);
+  host.realpath = (file) => path.resolve(file);
+  host.getSourceFile = (file, language) => {
+    const text = host.readFile(file);
+    return text === undefined ? undefined : ts.createSourceFile(file, text, language, true);
+  };
+  return ts.createProgram({ rootNames: [...byPath.keys()], options, host });
+}
+
+function bindings(sf: ts.SourceFile, file: string): Binding[] {
+  const found: Binding[] = [];
+  function add(declaration: Definition, name: string, owner: ts.Node) {
+    if (declaration.body) found.push({ declaration, name, owner, symbol: `${file}::${name}` });
+  }
+  for (const node of sf.statements) {
+    if (ts.isFunctionDeclaration(node) && node.name) add(node, node.name.text, node);
+    if (ts.isVariableStatement(node) && node.declarationList.flags & ts.NodeFlags.Const) {
+      for (const decl of node.declarationList.declarations)
+        if (
+          ts.isIdentifier(decl.name) &&
+          decl.initializer &&
+          (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
+        )
+          add(decl.initializer, decl.name.text, node);
+    }
+    if (ts.isClassDeclaration(node) && node.name) {
+      for (const member of node.members)
+        if (ts.isMethodDeclaration(member) && ts.isIdentifier(member.name)) {
+          add(member, `${node.name.text}.${member.name.text}`, member);
+        }
+    }
+  }
+  return found;
+}
+
+class Lowering {
+  readonly fn: Fn;
+  private readonly sf: ts.SourceFile;
+  private readonly parameterTypes = new Map<string, Type>();
+  private readonly checker: ts.TypeChecker;
+  private readonly locals = new Set<string>();
+  private readonly shadowed = new Set<string>();
+  private readonly effects = new Set<string>();
+  readonly callees = new Set<string>();
+
+  constructor(
+    private binding: Binding,
+    private result: SourceIR,
+    private program: ts.Program,
+    private resolved: ReadonlyMap<ts.Node, string>,
+  ) {
+    this.checker = program.getTypeChecker();
+    const declaration = binding.declaration;
+    this.sf = declaration.getSourceFile();
+    const signature = this.checker.getSignatureFromDeclaration(declaration)!;
+    const params = declaration.parameters.map((param) => ({
+      name: param.name.getText(),
+      type: this.typeAt(param),
+    }));
+    const returns = describeType(this.checker, signature.getReturnType(), declaration);
+    this.fn = {
+      name: binding.name,
+      symbol: binding.symbol,
+      language: 'typescript',
+      loc: this.nodeLoc(binding.owner),
+      params,
+      returns,
+      body: [],
+      clauses: [],
+      effect: 'pure',
+    };
+    for (const param of params) {
+      this.locals.add(param.name);
+      this.parameterTypes.set(param.name, param.type);
+    }
+    this.parameterTypes.set('result', returns);
+  }
+
+  private range = (start: number, end: number): Loc => {
+    const from = this.sf.getLineAndCharacterOfPosition(start);
+    const to = this.sf.getLineAndCharacterOfPosition(end);
+    return {
+      file: this.result.file,
+      line: from.line + 1,
+      column: from.character + 1,
+      endLine: to.line + 1,
+      endColumn: to.character + 1,
+    };
+  };
+  private nodeLoc = (node: ts.Node): Loc => this.range(node.getStart(this.sf), node.end);
+  private typeCache = new Map<ts.Type, Type>();
+  private typeAt(node: ts.Node): Type {
+    const type = this.checker.getTypeAtLocation(node);
+    const cached = this.typeCache.get(type);
+    if (cached) return cached;
+    const description = describeType(this.checker, type, node);
+    this.typeCache.set(type, description);
+    return description;
+  }
+
+  private parsedExpr = (text: string, offset: number, renamed?: string): Expr => {
+    const parsed = ts.createSourceFile('predicate.ts', `(${text})`, ts.ScriptTarget.Latest, true);
+    const statement = parsed.statements[0];
+    const loc = this.range(offset, offset + text.length);
+    const diagnostics = (parsed as ts.SourceFile & { parseDiagnostics?: ts.Diagnostic[] }).parseDiagnostics;
+    if (
+      diagnostics?.length ||
+      parsed.statements.length !== 1 ||
+      !statement ||
+      !ts.isExpressionStatement(statement) ||
+      !ts.isParenthesizedExpression(statement.expression)
+    ) {
+      this.result.diagnostics.push({ message: 'Invalid TypeScript predicate', loc });
+      return { op: 'unsupported', args: [], value: 'Invalid TypeScript predicate', loc };
+    }
+    const locate = (node: ts.Node) => this.range(offset + node.getStart(parsed) - 1, offset + node.end - 1);
+    return this.expr(statement.expression.expression, locate, true, renamed);
+  };
+
+  private expr(node: ts.Expression, locate: Locate = this.nodeLoc, predicate = false, renamed?: string): Expr {
+    const loc = locate(node);
+    const make = (op: string, args: Expr[] = [], value?: string | boolean): Expr => {
+      const expression: Expr = { op, args, loc };
+      if (value !== undefined) expression.value = value;
+      expression.type = predicate ? this.contractType(expression) : this.typeAt(node);
+      return expression;
+    };
+    const lower = (child: ts.Expression) => this.expr(child, locate, predicate, renamed);
+    const unsupported = (reason: string) => {
+      if (!predicate) this.effects.add('unknown');
+      this.result.diagnostics.push({ message: reason, loc });
+      return make('unsupported', [], reason);
+    };
+    if (ts.isParenthesizedExpression(node)) return lower(node.expression);
+    if (ts.isIdentifier(node)) {
+      if (this.shadowed.has(node.text) && !predicate) return unsupported(`Shadowed variable ${node.text}`);
+      if (!predicate && !this.locals.has(node.text)) this.effects.add('global_state');
+      return make('var', [], node.text === renamed ? 'result' : node.text);
+    }
+    if (node.kind === ts.SyntaxKind.ThisKeyword) return make('var', [], 'this');
+    if (ts.isBigIntLiteral(node))
+      return make('int', [], BigInt(node.text.replace(/_/g, '').slice(0, -1)).toString());
+    if (ts.isNumericLiteral(node)) return make('float', [], String(Number(node.text.replace(/_/g, ''))));
+    if (ts.isStringLiteralLike(node)) return make('str', [], node.text);
+    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword)
+      return make('bool', [], node.kind === ts.SyntaxKind.TrueKeyword);
+    if (node.kind === ts.SyntaxKind.NullKeyword) return make('null');
+    if (ts.isBinaryExpression(node)) {
+      let op = operators[node.operatorToken.kind];
+      if (!op) return unsupported(`Unsupported binary operator ${node.operatorToken.getText()}`);
+      const left = lower(node.left),
+        right = lower(node.right);
+      if (op === '/' || op === '%') {
+        const type = predicate ? this.contractType(left) : this.typeAt(node);
+        if (type?.kind === 'Int') op = op === '/' ? 'truncdiv' : 'truncmod';
+        else if (type?.kind !== 'Float64') return unsupported('Unknown numeric division semantics');
+      }
+      return make(op, [left, right]);
+    }
+    if (ts.isPrefixUnaryExpression(node)) {
+      const op =
+        node.operator === ts.SyntaxKind.ExclamationToken
+          ? 'not'
+          : node.operator === ts.SyntaxKind.MinusToken
+            ? 'neg'
+            : undefined;
+      return op ? make(op, [lower(node.operand)]) : unsupported('Unsupported prefix operator');
+    }
+    if (ts.isConditionalExpression(node))
+      return make('ite', [lower(node.condition), lower(node.whenTrue), lower(node.whenFalse)]);
+    if (ts.isPropertyAccessExpression(node) && !node.questionDotToken) {
+      if (
+        !predicate &&
+        this.checker.getSymbolAtLocation(node.name)?.flags! &
+          (ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor)
+      )
+        return unsupported('Accessor has unmodeled effects');
+      return make('field', [lower(node.expression)], node.name.text);
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      const fields: Expr[] = [];
+      let spread: Expr | undefined;
+      for (const member of node.properties) {
+        if (ts.isSpreadAssignment(member) && member === node.properties[0]) {
+          spread = lower(member.expression);
+          continue;
+        }
+        if (
+          !(ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member)) ||
+          !(ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) ||
+          member.name.text === '__proto__'
+        )
+          return unsupported('Unsupported object literal member or spread order');
+        const value = ts.isPropertyAssignment(member) ? member.initializer : member.name;
+        fields.push({ op: 'fieldInit', args: [lower(value)], value: member.name.text, loc: locate(member) });
+      }
+      // Object literals and spreads allocate a fresh writable object, even with a readonly source.
+      return spread ? make('update', [spread, ...fields], true) : make('record', fields, true);
+    }
+    if (ts.isCallExpression(node) && !node.questionDotToken) {
+      const spelling = staticPath(node.expression);
+      if (!spelling) return unsupported('Dynamic call target');
+      if (predicate && spelling === 'old' && node.arguments.length === 1)
+        return make('old', [lower(node.arguments[0])]);
+      let target: string | undefined;
+      if (!predicate) {
+        // A matching call signature alone can belong to a callback of type `typeof f`.
+        // Bind only direct function symbols, including imported aliases and const arrows.
+        let symbol = this.checker.getSymbolAtLocation(node.expression);
+        if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.checker.getAliasedSymbol(symbol);
+        for (const declaration of symbol?.declarations ?? []) {
+          if (ts.isFunctionDeclaration(declaration)) target = this.resolved.get(declaration);
+          if (ts.isVariableDeclaration(declaration) && declaration.initializer)
+            target = this.resolved.get(declaration.initializer);
+          if (target) break;
+        }
+        if (target) this.callees.add(target);
+        else this.effects.add('foreign');
+      }
+      return make('call', node.arguments.map(lower), target ?? spelling);
+    }
+    return unsupported(`Unsupported TypeScript expression ${ts.SyntaxKind[node.kind]}`);
+  }
+
+  private contractType(expr: Expr): Type | undefined {
+    if (expr.op === 'var') return this.parameterTypes.get(String(expr.value));
+    if (expr.op === 'int') return { kind: 'Int' };
+    if (expr.op === 'float') return { kind: 'Float64' };
+    if (expr.op === 'field') {
+      const base = this.contractType(expr.args[0]);
+      if (base?.kind === 'Record') return base.fields[String(expr.value)];
+    }
+    if (['+', '-', '*', 'neg', 'old', 'truncdiv', 'truncmod'].includes(expr.op))
+      return this.contractType(expr.args[0]);
+    return undefined;
+  }
+
+  private localAssumption(
+    call: ts.CallExpression,
+    expr: Expr,
+    statement: ts.Statement,
+    variable: string,
+  ): void {
+    if (expr.op !== 'call') return;
+    const comments = ts.getTrailingCommentRanges(this.sf.text, statement.end) ?? [];
+    const annotation = comments.find((r) => /^\/\/\s*@verify\s+assume:/.test(this.sf.text.slice(r.pos, r.end)));
+    if (!annotation) return;
+    const scope = this.range(call.getStart(this.sf), annotation.end);
+    if (
+      String(expr.value).includes('::') ||
+      (ts.isVariableStatement(statement) && statement.declarationList.declarations.length !== 1)
+    ) {
+      this.result.diagnostics.push({
+        message: 'Call-site assumption requires a single assigned opaque call',
+        loc: scope,
+      });
+      return;
+    }
+    const raw = this.sf.text.slice(annotation.pos, annotation.end);
+    const prefix = /^\/\/\s*@verify\s+assume:\s*/.exec(raw)![0];
+    const payload = raw.slice(prefix.length);
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, payload);
+    const parts: string[] = [];
+    let partStart = 0;
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+      if (token === ts.SyntaxKind.SemicolonToken) {
+        parts.push(payload.slice(partStart, scanner.getTokenPos()).trim());
+        partStart = scanner.getTextPos();
+      }
+    }
+    parts.push(payload.slice(partStart).trim());
+    const text = parts[0];
+    if (!text) {
+      this.result.diagnostics.push({
+        message: 'Missing call-site assumption',
+        loc: this.range(annotation.pos, annotation.end),
+      });
+      return;
+    }
+    const start = annotation.pos + raw.indexOf(text, prefix.length);
+    const loc = scope;
+    const name = `${this.fn.name}@${loc.line}:${loc.column}`;
+    const claimed = this.parsedExpr(text, start, variable);
+    const names = new Set<string>();
+    const params = call.arguments.map((arg, index) => {
+      let name = ts.isIdentifier(arg) ? arg.text : '';
+      if (!name || name === 'result' || names.has(name)) {
+        name = `_arg${index}`;
+        while (this.locals.has(name) || names.has(name)) name += '_';
+      }
+      names.add(name);
+      return { name, type: this.typeAt(arg) };
+    });
+    const capture = (e: Expr) => {
+      const id = String(e.value);
+      if (e.op === 'var' && id !== 'result' && !names.has(id) && this.locals.has(id)) {
+        const symbol = this.checker.getSymbolsInScope(call, ts.SymbolFlags.Value).find((s) => s.name === id);
+        if (symbol) {
+          const type = describeType(this.checker, this.checker.getTypeOfSymbolAtLocation(symbol, call), call);
+          params.push({ name: id, type });
+          expr.args.push({ ...e, type });
+          names.add(id);
+        }
+      }
+      e.args.forEach(capture);
+    };
+    capture(claimed);
+    let returns = this.typeAt(call);
+    if (returns.kind === 'Unknown' && ts.isVariableDeclaration(call.parent) && call.parent.type) {
+      returns = this.typeAt(call.parent.type);
+    }
+    const fn: Fn = {
+      name,
+      symbol: `${this.result.file}::${name}`,
+      language: 'typescript',
+      loc,
+      params,
+      returns,
+      body: [],
+      effect: 'foreign',
+      clauses: [
+        {
+          kind: 'ensure',
+          text: `ensure ${text}`,
+          reject: false,
+          expr: claimed,
+          loc: this.range(start, start + text.length),
+        },
+      ],
+      unsafe: true,
+      intent: 'proved',
+    };
+    for (const part of parts.slice(1)) {
+      if (part === 'pure') fn.modifies = 'none';
+      else if (part.startsWith('modifies ')) fn.modifies = part.slice(9).trim();
+      else if (part.startsWith('raises ')) fn.raises = part.slice(7).trim();
+      else if (/^reason\s*:/.test(part)) fn.trustReason = part.slice(part.indexOf(':') + 1).trim();
+      else if (part) this.result.diagnostics.push({ message: `Unknown call-site directive: ${part}`, loc });
+    }
+    this.result.functions.push(fn);
+    expr.value = fn.symbol;
+  }
+
+  private statements(nodes: readonly ts.Statement[]): Stmt[] {
+    return nodes.flatMap((node) => this.statement(node));
+  }
+  private statement(node: ts.Statement): Stmt[] {
+    const loc = this.nodeLoc(node);
+    const unsupported = (reason: string): Stmt[] => {
+      this.result.diagnostics.push({ message: reason, loc });
+      this.effects.add('unknown');
+      return [{ kind: 'unsupported', loc, reason }];
+    };
+    if (ts.isBlock(node)) return this.statements(node.statements);
+    if (ts.isVariableStatement(node)) {
+      return node.declarationList.declarations.flatMap((decl) => {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer)
+          return unsupported('Unsupported binding or uninitialized declaration');
+        const expr = this.expr(decl.initializer);
+        if (ts.isCallExpression(decl.initializer))
+          this.localAssumption(decl.initializer, expr, node, decl.name.text);
+        this.effects.add('local_mutation');
+        return [{ kind: 'assign', target: decl.name.text, expr, loc: this.nodeLoc(decl) }];
+      });
+    }
+    if (ts.isIfStatement(node))
+      return [
+        {
+          kind: 'if',
+          expr: this.expr(node.expression),
+          body: this.statement(node.thenStatement),
+          otherwise: node.elseStatement ? this.statement(node.elseStatement) : [],
+          loc,
+        },
+      ];
+    if (ts.isReturnStatement(node))
+      return [
+        {
+          kind: 'return',
+          expr: node.expression ? this.expr(node.expression) : { op: 'null', args: [], loc },
+          loc,
+        },
+      ];
+    if (ts.isThrowStatement(node)) {
+      const thrown = node.expression;
+      if (
+        ts.isNewExpression(thrown) &&
+        ts.isIdentifier(thrown.expression) &&
+        ['Error', 'RangeError', 'TypeError', 'ReferenceError', 'SyntaxError'].includes(
+          thrown.expression.text,
+        ) &&
+        this.checker
+          .getSymbolAtLocation(thrown.expression)
+          ?.declarations?.some((d) => d.getSourceFile().hasNoDefaultLib) &&
+        (thrown.arguments ?? []).every((arg) => ts.isStringLiteralLike(arg))
+      )
+        return [{ kind: 'raise', reason: thrown.expression.text, loc }];
+      return unsupported('Unmodeled thrown value or constructor');
+    }
+    if (ts.isTryStatement(node))
+      return [
+        {
+          kind: 'try',
+          body: this.statement(node.tryBlock),
+          handlers: node.catchClause ? [{ type: '*', body: this.statement(node.catchClause.block) }] : [],
+          final: node.finallyBlock ? this.statement(node.finallyBlock) : [],
+          loc,
+        },
+      ];
+    if (ts.isExpressionStatement(node)) {
+      const e = node.expression;
+      if (
+        ts.isBinaryExpression(e) &&
+        e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        e.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) {
+        const target = staticPath(e.left);
+        if (!target) return unsupported('Unmodeled assignment target');
+        let expr = this.expr(e.right);
+        const compound: Partial<Record<ts.SyntaxKind, string>> = {
+          [ts.SyntaxKind.PlusEqualsToken]: '+',
+          [ts.SyntaxKind.MinusEqualsToken]: '-',
+          [ts.SyntaxKind.AsteriskEqualsToken]: '*',
+        };
+        if (e.operatorToken.kind !== ts.SyntaxKind.EqualsToken) {
+          const op = compound[e.operatorToken.kind];
+          if (!op) return unsupported('Unsupported compound assignment');
+          expr = { op, args: [this.expr(e.left), expr], loc: this.nodeLoc(e) };
+        } else if (ts.isCallExpression(e.right) && ts.isIdentifier(e.left))
+          this.localAssumption(e.right, expr, node, target);
+        const root = target.split('.')[0];
+        this.effects.add(
+          !this.locals.has(root) ? 'global_state' : target.includes('.') ? 'input_mutation' : 'local_mutation',
+        );
+        return [{ kind: 'assign', target, expr, loc }];
+      }
+      return [{ kind: 'expr', expr: this.expr(e), loc }];
+    }
+    if (ts.isEmptyStatement(node)) return [{ kind: 'pass', loc }];
+    return unsupported(`Unsupported TypeScript statement ${ts.SyntaxKind[node.kind]}`);
+  }
+
+  run(): Fn {
+    const { owner, declaration } = this.binding;
+    const comments = ts.getLeadingCommentRanges(this.sf.text, owner.getFullStart()) ?? [];
+    for (const comment of comments)
+      contract(
+        this.fn,
+        commentLines(this.sf.text.slice(comment.pos, comment.end), comment.pos),
+        this.parsedExpr,
+        this.range,
+        this.result.diagnostics,
+      );
+    const body = declaration.body!;
+    const collect = (n: ts.Node) => {
+      if (ts.isFunctionLike(n)) return;
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
+        if (this.locals.has(n.name.text)) this.shadowed.add(n.name.text);
+        this.locals.add(n.name.text);
+      }
+      ts.forEachChild(n, collect);
+    };
+    collect(body);
+    if (
+      declaration.asteriskToken ||
+      declaration.modifiers?.some(
+        (m) => m.kind === ts.SyntaxKind.AsyncKeyword || m.kind === ts.SyntaxKind.Decorator,
+      ) ||
+      declaration.parameters.some(
+        (p) => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken || p.questionToken,
+      )
+    ) {
+      this.fn.body = [
+        {
+          kind: 'unsupported',
+          reason: 'Async, generator, decorated or non-simple function signature',
+          loc: this.fn.loc,
+        },
+      ];
+      this.effects.add('unknown');
+    } else
+      this.fn.body = ts.isBlock(body)
+        ? this.statements(body.statements)
+        : [{ kind: 'return', expr: this.expr(body), loc: this.nodeLoc(body) }];
+    this.fn.effect =
+      ['unknown', 'global_state', 'input_mutation', 'foreign', 'local_mutation'].find((e) =>
+        this.effects.has(e),
+      ) ?? 'pure';
+    return this.fn;
+  }
+}
+
+function staticInitializer(node: ts.Expression): boolean {
+  if (
+    ts.isLiteralExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isFunctionExpression(node) ||
+    [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind)
+  )
+    return true;
+  if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken)
+    return staticInitializer(node.operand);
+  if (ts.isArrayLiteralExpression(node)) return node.elements.every(staticInitializer);
+  if (ts.isObjectLiteralExpression(node))
+    return node.properties.every(
+      (p) =>
+        ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && staticInitializer(p.initializer),
+    );
+  return false;
+}
+
+function moduleEffects(node: ts.Statement): boolean {
+  if (ts.isVariableStatement(node))
+    return node.declarationList.declarations.some((d) => d.initializer && !staticInitializer(d.initializer));
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node) ||
+    ts.isImportDeclaration(node) ||
+    ts.isExportDeclaration(node) ||
+    ts.isEmptyStatement(node)
+  )
+    return false;
+  if (ts.isClassDeclaration(node))
+    return Boolean(
+      node.heritageClauses?.some((c) => c.token === ts.SyntaxKind.ExtendsKeyword) ||
+        node.modifiers?.some((m) => m.kind === ts.SyntaxKind.Decorator) ||
+        node.members.some(
+          (m) =>
+            ts.isClassStaticBlockDeclaration(m) ||
+            (m.name && ts.isComputedPropertyName(m.name)) ||
+            (ts.isPropertyDeclaration(m) && m.initializer && !staticInitializer(m.initializer)),
+        ),
+    );
+  return true;
+}
+
+export function extractTypeScript(files: Map<string, string>): SourceIR[] {
+  const program = createSnapshotProgram(files);
+  const entries = [...files.keys()].map((file) => {
+    const sf = program.getSourceFile(path.resolve(file))!;
+    return { file, sf, defs: bindings(sf, file) };
+  });
+  const resolved = new Map(
+    entries.flatMap((entry) => entry.defs.map((b) => [b.declaration, b.symbol] as const)),
+  );
+  const calls = new Map<string, Set<string>>();
+  const results = entries.map(({ file, sf, defs }) => {
+    const result: SourceIR = { version: 1, file, functions: [], diagnostics: [] };
+    for (const d of program.getSyntacticDiagnostics(sf)) {
+      const from = sf.getLineAndCharacterOfPosition(d.start ?? 0),
+        to = sf.getLineAndCharacterOfPosition((d.start ?? 0) + (d.length ?? 0));
+      result.diagnostics.push({
+        message: ts.flattenDiagnosticMessageText(d.messageText, '\n'),
+        loc: {
+          file,
+          line: from.line + 1,
+          column: from.character + 1,
+          endLine: to.line + 1,
+          endColumn: to.character + 1,
+        },
+      });
+    }
+    // Compiler error recovery can invent identifiers or omit a statement. Do not prove that synthetic program.
+    if (result.diagnostics.length) return result;
+    for (const comment of ts.getLeadingCommentRanges(sf.text, 0) ?? []) {
+      const text = sf.text.slice(comment.pos, comment.end),
+        lines = commentLines(text, comment.pos);
+      if (lines.some((l) => /^@module\b/.test(l.text)))
+        result.moduleSpec = text.replace(/^\/\*+|\*\/$/g, '').replace(/^[\t ]*\* ?/gm, '');
+    }
+    if (result.moduleSpec)
+      for (const statement of sf.statements.filter(moduleEffects)) {
+        const from = sf.getLineAndCharacterOfPosition(statement.getStart(sf)),
+          to = sf.getLineAndCharacterOfPosition(statement.end);
+        result.diagnostics.push({
+          message: 'Unbound executable statement at module scope',
+          loc: {
+            file,
+            line: from.line + 1,
+            column: from.character + 1,
+            endLine: to.line + 1,
+            endColumn: to.character + 1,
+          },
+        });
+      }
+    for (const binding of defs) {
+      const lower = new Lowering(binding, result, program, resolved);
+      result.functions.push(lower.run());
+      calls.set(binding.symbol, lower.callees);
+    }
+    return result;
+  });
+  const functions = new Map(
+    results.flatMap((result) => result.functions.map((fn) => [fn.symbol, fn] as const)),
+  );
+  const severity = ['pure', 'local_mutation', 'foreign', 'input_mutation', 'global_state', 'unknown'];
+  let changed: boolean;
+  do {
+    changed = false;
+    for (const [caller, callees] of calls) {
+      const fn = functions.get(caller)!;
+      for (const callee of callees) {
+        const effect = functions.get(callee)?.effect ?? 'unknown';
+        if (severity.indexOf(effect) > severity.indexOf(fn.effect)) {
+          fn.effect = effect;
+          changed = true;
+        }
+      }
+    }
+  } while (changed);
+  return results;
+}

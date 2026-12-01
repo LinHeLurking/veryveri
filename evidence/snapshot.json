@@ -1,0 +1,291 @@
+{
+  "version": "0.1.0-snapshot",
+  "schema_version": 1,
+  "reports": [
+    {
+      "report": "repository/report.json",
+      "sha256": "08e6d4cc792d12c2cafb483681ba8399b2c6783da6b250f39f39f0118b9479eb",
+      "counts": {
+        "unknown": 179,
+        "satisfied": 2
+      },
+      "sources": [
+        "src/cli.ts",
+        "src/config.ts",
+        "src/evidence/index.ts",
+        "src/evidence/policy.ts",
+        "src/frontends/contracts.ts",
+        "src/frontends/index.ts",
+        "src/frontends/python.py",
+        "src/frontends/ts-types.ts",
+        "src/frontends/typescript.ts",
+        "src/function/calls.ts",
+        "src/function/flow.ts",
+        "src/function/guards.ts",
+        "src/function/index.ts",
+        "src/function/solver.ts",
+        "src/function/values.ts",
+        "src/ir.ts",
+        "src/machine/graph.ts",
+        "src/machine/index.ts",
+        "src/machine/spec.ts",
+        "src/machine/tlc.ts",
+        "src/report.ts"
+      ]
+    },
+    {
+      "report": "functions/report.json",
+      "sha256": "512485a29048a0534f8fe86d5230269014b032dc29d5616005a38656b096ba9a",
+      "counts": {
+        "satisfied": 32,
+        "accepted_with_downgrade": 1,
+        "unmet": 4,
+        "violated": 7,
+        "unknown": 1
+      },
+      "sources": [
+        "examples/functions/dependencies.ts",
+        "examples/functions/exits.py",
+        "examples/functions/paths.py",
+        "examples/functions/withdraw.py",
+        "examples/functions/withdraw.ts"
+      ]
+    },
+    {
+      "report": "machines/report.json",
+      "sha256": "5308adb55cbdaa2d5b6e46ed641827166e6b93736d92957ecf1509740443764c",
+      "counts": {
+        "satisfied": 5,
+        "violated": 5,
+        "unknown": 1
+      },
+      "sources": [
+        "examples/machines/atomic_transfer.ts",
+        "examples/machines/caller.py",
+        "examples/machines/initial.py",
+        "examples/machines/ledger.py",
+        "examples/machines/missing_enqueue.py",
+        "examples/machines/request.py",
+        "examples/machines/transfer.ts"
+      ]
+    },
+    {
+      "report": "unfair/report.json",
+      "sha256": "9f15a0a864b1c65e8972d40035cb8801628d4549fff2e0d020715c647f882060",
+      "counts": {
+        "violated": 1
+      },
+      "sources": [
+        "examples/machines/request.py"
+      ]
+    },
+    {
+      "report": "bootstrap/implementation/report.json",
+      "sha256": "0919a601e251870d225320aff30e0fa2042face968801b5e3a411cde4bcf82fd",
+      "counts": {
+        "satisfied": 2
+      },
+      "sources": [
+        "src/evidence/policy.ts"
+      ]
+    },
+    {
+      "report": "bootstrap/mutant-budget/report.json",
+      "sha256": "2481364cbf7223367eb3ea5ac31bacc865ae321406050835d7edd2dc35d74abd",
+      "counts": {
+        "violated": 1,
+        "satisfied": 1
+      },
+      "sources": [
+        "src/evidence/policy.ts"
+      ]
+    },
+    {
+      "report": "bootstrap/mutant-trust/report.json",
+      "sha256": "bf97c96588ceea2f2edad812c5acd0b2fc13b04e90bc621b97010ce53fba7e57",
+      "counts": {
+        "satisfied": 1,
+        "violated": 1
+      },
+      "sources": [
+        "src/evidence/policy.ts"
+      ]
+    },
+    {
+      "report": "bootstrap/composition/report.json",
+      "sha256": "693be77ca8fcaa27ac98313a9e1402c0221e990ea854194c7464939364fb17e7",
+      "counts": {
+        "satisfied": 11,
+        "unmet": 2
+      },
+      "sources": [
+        "calls.ts"
+      ]
+    },
+    {
+      "report": "acceptance/assert-caught/report.json",
+      "sha256": "4802c04ed102925633f3046c720b43e5b3f0ce8550eba1fb75d605857242646d",
+      "counts": {
+        "satisfied": 4,
+        "violated": 2,
+        "unknown": 1
+      },
+      "sources": [
+        "guards.py"
+      ]
+    },
+    {
+      "report": "acceptance/assert-enabled/report.json",
+      "sha256": "9646a3d77c07f34d52562d450285b81362ce245fcf269101a516ec319b09fb00",
+      "counts": {
+        "satisfied": 5,
+        "unmet": 1
+      },
+      "sources": [
+        "guards.py"
+      ]
+    },
+    {
+      "report": "acceptance/assert-removed/report.json",
+      "sha256": "94b7774af8b2e4ed6dbd5f35e55da5eacfb7420336d1c4680d2367e2d074c4f4",
+      "counts": {
+        "violated": 2
+      },
+      "sources": [
+        "guards.py"
+      ]
+    },
+    {
+      "report": "acceptance/bilingual-fixed/report.json",
+      "sha256": "8f44380b986330762847d61fd83bfc0a43daf9ebf2f0b3411d8a648c4de4e4a6",
+      "counts": {
+        "satisfied": 10
+      },
+      "sources": [
+        "withdraw.py",
+        "withdraw.ts"
+      ]
+    },
+    {
+      "report": "acceptance/bilingual-mutants/report.json",
+      "sha256": "a7f61a8ec35428730628502cc6d70e93f1693a6fbb2667a2d8195251182d19df",
+      "counts": {
+        "satisfied": 6,
+        "violated": 4
+      },
+      "sources": [
+        "withdraw.py",
+        "withdraw.ts"
+      ]
+    },
+    {
+      "report": "acceptance/branches/report.json",
+      "sha256": "7d689d9c3539a6be50882402051fb031de35606361f30dcc18d4f18d529c892f",
+      "counts": {
+        "violated": 4,
+        "satisfied": 3,
+        "unknown": 1
+      },
+      "sources": [
+        "paths.py"
+      ]
+    },
+    {
+      "report": "acceptance/implicit-bypass/report.json",
+      "sha256": "9bd46b7f42f3097e036eba9a00028e653e480289f919de626cdd249db6ae0606",
+      "counts": {
+        "satisfied": 2,
+        "unknown": 1,
+        "unmet": 2,
+        "violated": 1
+      },
+      "sources": [
+        "guards.py"
+      ]
+    },
+    {
+      "report": "acceptance/implicit-guard/report.json",
+      "sha256": "64630ec97832e781a7339170368c3625b6854e12d525e102d6bdd0bd92fe9465",
+      "counts": {
+        "satisfied": 1,
+        "unmet": 3
+      },
+      "sources": [
+        "guards.py"
+      ]
+    },
+    {
+      "report": "acceptance/reject-and-snapshot/report.json",
+      "sha256": "62f5246d6b1e94fd1f259df657693fc767717ee78ff8d65cb67ba8f33f1388bd",
+      "counts": {
+        "violated": 3,
+        "satisfied": 10,
+        "unmet": 3
+      },
+      "sources": [
+        "exits.py"
+      ]
+    },
+    {
+      "report": "acceptance/solver-timeout/report.json",
+      "sha256": "44e6c61849448046f4ba9afd8948b0f5dd6ef7720294bc76910d3354d50aebed",
+      "counts": {
+        "unknown": 8
+      },
+      "sources": [
+        "paths.py"
+      ]
+    },
+    {
+      "report": "acceptance/trust-approved/report.json",
+      "sha256": "fd6f43550e0d2a69a0c797f0297e6aef3eac6894e9d948a27d6b1a1fc0ac0662",
+      "counts": {
+        "satisfied": 9,
+        "accepted_with_downgrade": 1,
+        "unmet": 1
+      },
+      "sources": [
+        "dependencies.ts"
+      ]
+    },
+    {
+      "report": "acceptance/trust-stale/report.json",
+      "sha256": "9f18b2d4b0640546ab947c0a18d0af418b69dcb06f83c4093eab486662653235",
+      "counts": {
+        "satisfied": 6,
+        "unmet": 4,
+        "accepted_with_downgrade": 1
+      },
+      "sources": [
+        "dependencies.ts"
+      ]
+    },
+    {
+      "report": "acceptance/trust-unaudited/report.json",
+      "sha256": "148305b3ad92cc0672de00673276a418cfe9f3ce90e91c9ed99e4f54075d6e54",
+      "counts": {
+        "satisfied": 9,
+        "accepted_with_downgrade": 1,
+        "unmet": 1
+      },
+      "sources": [
+        "dependencies.ts"
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "file": "unit.tap",
+      "passed": 37,
+      "sha256": "aa7a0f78c732e0a8cc3ca79f755bf65140e7747ed442b6762998a728aca2eb53"
+    },
+    {
+      "file": "acceptance.tap",
+      "passed": 17,
+      "sha256": "fb3a11be1e02dad15c1b03d5e13a926492de6a597a624645d990dfa9db86e5a8"
+    }
+  ],
+  "archive": "v0.1-snapshot-evidence.tar.gz",
+  "sha256": "4f6f7e1625ec043facbed3527488db179d3f01be5188f9c10c3e753685ac449d",
+  "bytes": 807789
+}

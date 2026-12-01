@@ -1,0 +1,14 @@
+# Dependencies, local checkers and build output
+node_modules/
+/.tools/
+/.venv/
+/dist/
+/veryveri-*.tgz
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Local verification runs. The release index and evidence archive are tracked.
+.veryveri/
+/evidence/bootstrap/

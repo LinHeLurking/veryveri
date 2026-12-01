@@ -1,0 +1,35 @@
+{
+  "name": "veryveri",
+  "version": "0.1.0-snapshot",
+  "description": "Source-mapped verification lint for Python and TypeScript",
+  "type": "module",
+  "bin": {
+    "veryveri": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "dist",
+    "src/frontends/*.py",
+    "scripts/setup.sh",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
+    "setup:tools": "bash scripts/setup.sh",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "acceptance": "npm run build && node --test tests/acceptance/*.test.mjs tests/machine.test.mjs",
+    "bootstrap": "npm run build && node scripts/bootstrap.mjs",
+    "snapshot": "npm run build && node scripts/snapshot.mjs"
+  },
+  "dependencies": {
+    "typescript": "5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1"
+  },
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,263 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import type { Fn, Loc, RunContext } from '../ir.js';
+
+export interface QueryResult {
+  status: 'sat' | 'unsat' | 'unknown';
+  values: Record<string, unknown>;
+  artifact: string | null;
+  resultArtifact?: string;
+  version: string;
+  reason: string;
+}
+
+type Sort = 'Int' | 'Bool' | 'String';
+type SExpr = string | SExpr[];
+interface Reply {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  error?: string;
+}
+
+const setupExecutable = fileURLToPath(new URL('../../.venv/bin/z3', import.meta.url));
+function run(query: string, timeout: number): Reply {
+  for (const executable of new Set([process.env.VERYVERI_Z3, setupExecutable, 'z3'])) {
+    if (!executable) continue;
+    const reply = spawnSync(executable, ['-in', '-smt2'], {
+      input: query,
+      encoding: 'utf8',
+      timeout: timeout + 2000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const code = (reply.error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'EACCES' || code === 'ENOTDIR') continue;
+    return {
+      stdout: reply.stdout ?? '',
+      stderr: reply.stderr ?? '',
+      code: reply.status,
+      signal: reply.signal,
+      error: code === 'ETIMEDOUT' ? 'Z3 process timed out' : reply.error?.message,
+    };
+  }
+  throw Error('Z3 executable unavailable (searched VERYVERI_Z3, package .venv/bin/z3, and PATH)');
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function parseOutput(text: string): SExpr[] {
+  const root: SExpr[] = [];
+  const stack = [root];
+  const tokens = /\s+|\(|\)|"(?:[^"]|"")*"|[^()"\s]+/gy;
+  while (tokens.lastIndex < text.length) {
+    const match = tokens.exec(text);
+    if (!match) throw Error('Malformed Z3 response');
+    const token = match[0];
+    if (/^\s/.test(token)) continue;
+    if (token === ')') {
+      if (stack.length === 1) throw Error('Unexpected closing parenthesis in Z3 response');
+      stack.pop();
+    } else if (token === '(') {
+      const child: SExpr[] = [];
+      stack[stack.length - 1].push(child);
+      stack.push(child);
+    } else stack[stack.length - 1].push(token);
+  }
+  if (stack.length !== 1) throw Error('Truncated Z3 response');
+  return root;
+}
+
+function unquote(token: string): string {
+  return token
+    .slice(1, -1)
+    .replace(
+      /""|\\u\{([\da-f]{1,6})\}|\\u([\da-f]{4})/gi,
+      (match, braced: string | undefined, fixed: string | undefined) =>
+        match === '""' ? '"' : String.fromCodePoint(parseInt((braced ?? fixed)!, 16)),
+    );
+}
+
+function attribute(expr: SExpr | undefined, key: string): string | undefined {
+  if (
+    Array.isArray(expr) &&
+    expr.length === 2 &&
+    expr[0] === key &&
+    typeof expr[1] === 'string' &&
+    expr[1].startsWith('"')
+  ) {
+    return unquote(expr[1]);
+  }
+  return undefined;
+}
+
+function modelValue(expr: SExpr): string | boolean | number {
+  if (typeof expr === 'string') {
+    if (expr === 'true' || expr === 'false') return expr === 'true';
+    if (expr.startsWith('"')) return unquote(expr);
+  }
+  const integer =
+    Array.isArray(expr) && expr.length === 2 && expr[0] === '-' && typeof expr[1] === 'string'
+      ? `-${expr[1]}`
+      : expr;
+  if (typeof integer === 'string' && /^-?\d+$/.test(integer)) {
+    const n = Number(integer);
+    return Number.isSafeInteger(n) ? n : integer;
+  }
+  throw Error(`Unsupported Z3 model value ${JSON.stringify(expr)}`);
+}
+
+function modelValues(model: SExpr | undefined, labels: Map<string, string>): Record<string, unknown> {
+  if (!Array.isArray(model) || model.length !== labels.size) throw Error('Incomplete Z3 model values');
+  const values = new Map<string, unknown>();
+  for (const pair of model) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string')
+      throw Error('Malformed Z3 model entry');
+    const label = labels.get(pair[0]);
+    if (label === undefined || values.has(label)) throw Error(`Unexpected Z3 model alias ${pair[0]}`);
+    values.set(label, modelValue(pair[1]));
+  }
+  return Object.fromEntries(values);
+}
+
+export class Solver {
+  constructor(
+    private readonly ctx: RunContext,
+    private readonly fn: Fn,
+  ) {}
+
+  async check(
+    declarations: Map<string, Sort>,
+    conditions: string[],
+    observed: Record<string, string>,
+    loc: Loc,
+  ): Promise<QueryResult> {
+    const timeout = this.ctx.config.timeoutMs;
+    if (timeout === 0) {
+      return {
+        status: 'unknown',
+        values: {},
+        artifact: null,
+        version: 'unavailable',
+        reason: 'Z3 timeout is 0 ms',
+      };
+    }
+    const base = [
+      '(get-info :version)',
+      '(set-option :produce-models true)',
+      `(set-option :timeout ${timeout})`,
+    ];
+    for (const [name, sort] of declarations) base.push(`(declare-const ${name} ${sort})`);
+    for (const condition of conditions) base.push(`(assert ${condition})`);
+    const check = ['(check-sat)', '(get-info :reason-unknown)'];
+    const first = this.execute([...base, ...check], loc);
+    const observations = Object.entries(observed);
+    if (first.status !== 'sat' || !observations.length) return first;
+
+    const labels = new Map<string, string>();
+    let index = 0;
+    for (const [label, term] of observations) {
+      let alias: string;
+      do {
+        alias = `vv_observe_${index++}`;
+      } while (declarations.has(alias));
+      labels.set(alias, label);
+      // :named defines the term with its inferred sort. Reflexivity preserves satisfiability.
+      base.push(`(assert (= (! ${term} :named ${alias}) ${alias}))`);
+    }
+    return this.execute(
+      [...base, ...check, `(get-value (${[...labels.keys()].join(' ')}))`],
+      loc,
+      labels,
+      first.resultArtifact,
+    );
+  }
+
+  private execute(
+    lines: string[],
+    loc: Loc,
+    labels?: Map<string, string>,
+    checkResultArtifact?: string,
+  ): QueryResult {
+    const stage = labels ? 'model' : 'check';
+    const name = `${this.fn.name}-${loc.line}-${loc.column}-${stage}`;
+    // Z3 reads raw non-ASCII bytes in string literals independently.
+    const query =
+      lines
+        .join('\n')
+        .replace(/"(?:[^"]|"")*"/g, (literal) =>
+          literal.replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`),
+        ) + '\n';
+    const result: QueryResult = {
+      status: 'unknown',
+      values: {},
+      artifact: null,
+      version: 'unavailable',
+      reason: '',
+    };
+    let reply: Reply | undefined;
+    try {
+      result.artifact = this.ctx.artifact(`${name}.smt2`, query);
+      reply = run(query, this.ctx.config.timeoutMs);
+      if (reply.error) throw Error(reply.error);
+      if (reply.signal || reply.code === null)
+        throw Error(`Z3 terminated (${reply.signal ?? 'no exit status'})`);
+      const responses = parseOutput(reply.stdout);
+      const [version, status, why, model] = responses;
+      result.version = attribute(version, ':version') ?? 'unavailable';
+      const errors = responses
+        .map((expr) => attribute(expr, 'error'))
+        .filter((message) => message !== undefined);
+      if (reply.stderr.trim()) errors.push(reply.stderr.trim());
+      if (errors.length) throw Error(errors.join('\n'));
+      if (reply.code !== 0) throw Error(`Z3 exited with code ${reply.code}`);
+      const reason = attribute(why, ':reason-unknown');
+      if (
+        result.version === 'unavailable' ||
+        reason === undefined ||
+        responses.length !== (labels ? 4 : 3) ||
+        (status !== 'sat' && status !== 'unsat' && status !== 'unknown')
+      )
+        throw Error('Unexpected Z3 response');
+      if (labels) {
+        if (status !== 'sat') throw Error(`Z3 model query returned ${status} after sat`);
+        result.values = modelValues(model, labels);
+      }
+      result.status = status;
+      result.reason = status === 'unknown' ? reason || 'Z3 returned unknown' : status;
+    } catch (err) {
+      result.reason = errorMessage(err);
+    }
+    if (result.artifact !== null) {
+      try {
+        result.resultArtifact = this.ctx.artifact(
+          `${name}.result.json`,
+          JSON.stringify(
+            {
+              stage,
+              query_artifact: result.artifact,
+              check_result_artifact: checkResultArtifact,
+              source_origin: loc,
+              stdout: reply?.stdout ?? '',
+              stderr: reply?.stderr ?? '',
+              exit_code: reply?.code ?? null,
+              signal: reply?.signal ?? null,
+              status: result.status,
+              version: result.version,
+              reason: result.reason,
+              values: result.values,
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      } catch (err) {
+        return { ...result, status: 'unknown', values: {}, reason: errorMessage(err) };
+      }
+    }
+    return result;
+  }
+}

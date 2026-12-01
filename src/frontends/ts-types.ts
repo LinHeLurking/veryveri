@@ -1,0 +1,74 @@
+import ts from 'typescript';
+import type { Type } from '../ir.js';
+
+export function describeType(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  site: ts.Node,
+  seen = new Set<ts.Type>(),
+): Type {
+  const flags = type.flags;
+  if (flags & ts.TypeFlags.BigIntLike) return { kind: 'Int' };
+  if (flags & ts.TypeFlags.NumberLike) return { kind: 'Float64' };
+  if (flags & ts.TypeFlags.BooleanLike) return { kind: 'Bool' };
+  if (flags & ts.TypeFlags.StringLiteral)
+    return { kind: 'Literal', values: [(type as ts.StringLiteralType).value] };
+  if (flags & ts.TypeFlags.StringLike) return { kind: 'String' };
+  if (flags & ts.TypeFlags.Never) return { kind: 'Never' };
+  if (seen.has(type) || seen.size >= 12) return { kind: 'Opaque' };
+  const visited = new Set(seen).add(type);
+  const recur = (item: ts.Type) => describeType(checker, item, site, visited);
+  if (type.isUnion()) {
+    const defined = type.types.filter((t) => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
+    if (defined.length < type.types.length) return { kind: 'Option', items: defined.map(recur) };
+    const parts = defined.map(recur);
+    if (parts.every((t) => t.kind === 'Literal'))
+      return { kind: 'Literal', values: parts.flatMap((t) => t.values) };
+    return { kind: 'Union', items: parts };
+  }
+  if (!(flags & ts.TypeFlags.Object) && !type.isIntersection()) return { kind: 'Unknown' };
+  if (checker.isArrayType(type) || checker.isTupleType(type)) {
+    return { kind: 'Seq', items: checker.getTypeArguments(type as ts.TypeReference).map(recur) };
+  }
+  const symbol = type.getSymbol();
+  const generic = symbol?.name;
+  if (
+    generic &&
+    ['Map', 'ReadonlyMap', 'Set', 'ReadonlySet', 'ReadonlyArray'].includes(generic) &&
+    symbol?.declarations?.some((d) => d.getSourceFile().hasNoDefaultLib)
+  ) {
+    return {
+      kind: generic.endsWith('Map') ? 'Map' : generic.endsWith('Set') ? 'Set' : 'Seq',
+      items: checker.getTypeArguments(type as ts.TypeReference).map(recur),
+    };
+  }
+  if (
+    (symbol?.flags && symbol.flags & ts.SymbolFlags.Class) ||
+    type.getCallSignatures().length ||
+    type.getConstructSignatures().length ||
+    type.getStringIndexType() ||
+    type.getNumberIndexType()
+  )
+    return { kind: 'Opaque' };
+  const properties = type.getProperties();
+  if (!properties.length || properties.length > 128) return { kind: 'Opaque' };
+  if (
+    properties.some(
+      (p) => p.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor),
+    )
+  )
+    return { kind: 'Opaque' };
+  const fields: Record<string, Type> = Object.create(null);
+  for (const property of properties)
+    fields[property.name] = recur(checker.getTypeOfSymbolAtLocation(property, site));
+  const mapped = symbol?.declarations?.find(ts.isMappedTypeNode)?.readonlyToken;
+  const readonly = mapped
+    ? mapped.kind !== ts.SyntaxKind.MinusToken
+    : properties.every((property) =>
+        property.declarations?.some(
+          (d) =>
+            ts.canHaveModifiers(d) && ts.getModifiers(d)?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword),
+        ),
+      );
+  return { kind: 'Record', fields, mutable: !readonly };
+}
