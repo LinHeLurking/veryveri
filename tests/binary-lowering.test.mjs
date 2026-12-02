@@ -43,7 +43,7 @@ function prove(rows) {
     JSON.stringify(rows.map((r) => [r.predicate, r.policy_result, r.coverage_gaps])),
   );
 }
-async function replayAdapter(file, adapter, program) {
+async function replayAdapter(file, adapter, program, programFile) {
   if (file === pyFile) {
     return JSON.parse(
       execFileSync(
@@ -56,10 +56,14 @@ import json,sys
 payload=json.load(sys.stdin)
 code={'__name__':'adapter_under_test'}
 exec(compile(payload['adapter'],'python.py','exec'),code)
-print(json.dumps(code['extract']({'subtract.py':payload['program']})))
+print(json.dumps(code['extract']({payload['file']:payload['program']})))
 `,
         ],
-        { encoding: 'utf8', maxBuffer: 4096 * 1024, input: JSON.stringify({ adapter, program }) },
+        {
+          encoding: 'utf8',
+          maxBuffer: 4096 * 1024,
+          input: JSON.stringify({ adapter, program, file: programFile }),
+        },
       ),
     )[0];
   }
@@ -73,7 +77,7 @@ print(json.dumps(code['extract']({'subtract.py':payload['program']})))
     return 'from ' + JSON.stringify(target);
   });
   const mod = await import('data:text/javascript;base64,' + Buffer.from(linked).toString('base64'));
-  return mod.extractTypeScript(new Map([['subtract.ts', program]]))[0];
+  return mod.extractTypeScript(new Map([[programFile, program]]))[0];
 }
 function mutant(source, py, change) {
   if (change === 'dispatch') {
@@ -130,7 +134,7 @@ for (const py of [false, true])
             if (!py || change !== 'swap')
               assert.ok(failing.some((row) => row.policy_result === 'violated' && row.counterexample));
           }
-          const lowered = await replayAdapter(file, adapter, probes.get(userfile));
+          const lowered = await replayAdapter(file, adapter, probes.get(userfile), userfile);
           // Mutating an adapter can corrupt a user's contract too. Check its body
           // against an independently retained, explicitly inspected specification.
           const subject = lowered.functions.find((f) => f.name === 'subtract');
@@ -175,4 +179,107 @@ function copied() {
     ['copies.py', pySource],
   ]);
   prove(await check(extract([...sources.keys()], sources), sources));
+});
+
+for (const py of [false, true])
+  test(
+    (py ? 'Python' : 'TypeScript') + ' conditional lowering preserves child order and lazy division',
+    async (t) => {
+      const file = py ? pyFile : tsFile;
+      const target = py ? 'conditional_children' : 'conditionalChildren';
+      const programFile = py ? 'choose.py' : 'choose.ts';
+      const program = py
+        ? `def choose(n:int):
+    """
+    @contract
+    ensure n != 0 or result == 7
+    ensure n == 0 or result == 42 // n
+    ensure n != 1 or result == 42
+    """
+    return 7 if n == 0 else 42 // n
+`
+        : `/** @contract
+ * ensure n !== 0n || result === 7n
+ * ensure n === 0n || result === 42n / n
+ * ensure n !== 1n || result === 42n
+ */
+function choose(n:bigint) {return n === 0n ? 7n : 42n / n;}
+`;
+      const source = new Map([[programFile, program]]);
+      const specification = extract([programFile], source)[0].functions[0].clauses;
+      const before = py
+        ? 'return (node.test, node.body, node.orelse)'
+        : 'return [node.condition, node.whenTrue, node.whenFalse]';
+      const after = py
+        ? 'return (node.test, node.orelse, node.body)'
+        : 'return [node.condition, node.whenFalse, node.whenTrue]';
+      for (const swap of [false, true])
+        await t.test(swap ? 'swapped branches' : 'original', async () => {
+          const original = originals.get(file);
+          assert.equal(original.split(before).length, 2);
+          const adapter = swap ? original.replace(before, after) : original;
+          const files = new Map(originals).set(file, adapter);
+          const lowering = extract([...files.keys()], files)
+            .filter((ir) => ir.file === file)
+            .map((ir) => ({ ...ir, functions: ir.functions.filter((f) => f.name === target) }));
+          const direct = await check(lowering, files);
+          assert.equal(new Set(direct.map((r) => r.predicate)).size, 4);
+          if (swap) {
+            const order = direct.filter((r) => /result\[1\]|result\[2\]/.test(r.predicate));
+            assert.equal(order.length, 2);
+            assert.ok(order.every((r) => r.policy_result !== 'satisfied'));
+          } else prove(direct);
+          const lowered = await replayAdapter(file, adapter, program, programFile);
+          const rows = finalizeEvidence(
+            await analyzeFunctions(
+              [{ ...lowered, functions: lowered.functions.map((f) => ({ ...f, clauses: specification })) }],
+              { sources: source, config, artifact: (n) => n },
+            ),
+            config,
+          );
+          const exits = rows.filter((r) => r.judgment === 'normal_postcondition');
+          const division = rows.filter((r) => r.judgment === 'division_domain');
+          assert.ok(division.length);
+          if (!swap) {
+            prove(exits);
+            prove(division);
+          } else {
+            const wrong = exits.find(
+              (r) => r.policy_result === 'violated' && Number(r.counterexample?.inputs.n) === 1,
+            );
+            assert.equal(Number(wrong?.counterexample?.result), 7);
+            const byZero = division.find((r) => r.policy_result === 'violated');
+            assert.equal(byZero?.counterexample?.inputs.n, 0);
+          }
+        });
+    },
+  );
+
+test('a possibly zero divisor in a reachable contract branch retains its definedness gap', async () => {
+  const sources = new Map([
+    [
+      'partial.ts',
+      `/** @contract
+ * ensure n !== 0n || result === 42n / n
+ */
+function partial(n:bigint) { return 7n; }
+`,
+    ],
+    [
+      'partial.py',
+      `def partial(n:int):
+    """
+    @contract
+    ensure n != 0 or result == 42 // n
+    """
+    return 7
+`,
+    ],
+  ]);
+  const rows = await check(extract([...sources.keys()], sources), sources);
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.policy_result, 'unknown');
+    assert.match(row.coverage_gaps.join(' '), /partial arithmetic.*definedness/);
+  }
 });

@@ -26,8 +26,11 @@ function pathTruth(conditions: readonly string[]): (term:string)=>boolean|undefi
   const facts = new Set<string>();
   const exact = new Map<string,bigint>();
   const render = (e:SExpr):string => typeof e==='string' ? e : '('+e.map(render).join(' ')+')';
-  const integer = (e:SExpr):bigint|undefined =>
-    typeof e==='string' && /^\d+$/.test(e) ? BigInt(e) : undefined;
+  const integer = (e:SExpr):bigint|undefined => {
+    if (typeof e==='string' && /^\d+$/.test(e)) return BigInt(e);
+    if (Array.isArray(e) && e.length===2 && e[0]==='-' && typeof e[1]==='string' && /^\d+$/.test(e[1]))
+      return -BigInt(e[1]);
+  };
   const remember = (e:SExpr) => {
     if (Array.isArray(e) && e[0]==='and') {e.slice(1).forEach(remember);return;}
     if (Array.isArray(e) && e[0]==='not' && Array.isArray(e[1])) {
@@ -75,8 +78,14 @@ export function purePredicate(e: Expr, env: Map<string, Value>, old: Map<string,
   const value = evalExpr(e, env, old, {
     language,pathConditions,
     pathTruth:pathConditions?.length ? pathTruth(pathConditions) : undefined,
-    division: () => {
-      partial = true;
+    division: (_expr, divisor, when) => {
+      const term = divisor.term;
+      if (!term || divisor.sort !== 'Int') { partial = true; return; }
+      // An operation reached through a logical operand or conditional branch
+      // inherits the guards of that operand in addition to the execution path.
+      const known = pathTruth([...(pathConditions ?? []), ...when]);
+      if (known(`(= ${term} 0)`) !== false && known(`(distinct ${term} 0)`) !== true &&
+          known(`(> ${term} 0)`) !== true && known(`(< ${term} 0)`) !== true) partial = true;
     },
   });
   if (partial) return { gap: 'partial arithmetic in contract or guard requires a definedness proof', deps: [] };

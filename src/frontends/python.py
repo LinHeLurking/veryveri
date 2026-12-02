@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 UNKNOWN = {"kind": "Unknown"}
 # These ASDL constructors are disjoint on standard, well-formed CPython trees.
 AST_CLASSES = {'Name','Attribute','Constant','UnaryOp','USub','UAdd','Add','Sub','Not','Invert','AnnAssign',
-               'Assign','ClassDef','FunctionDef','AsyncFunctionDef','Expr','Call','Import','ImportFrom',
+               'Assign','ClassDef','FunctionDef','AsyncFunctionDef','Expr','IfExp','Call','Import','ImportFrom',
                'Pass','Tuple','Module','Return','arg'}
 
 PRIMITIVES = {"int": "Int", "bool": "Bool", "float": "Float64", "str": "String",
@@ -106,6 +106,17 @@ def binary_node(op: str, left: dict, right: dict, loc: dict):
     ensure result['loc'] is loc
     """
     return {'op': op, 'args': [left, right], 'loc': loc}
+
+
+def conditional_children(node: ast.IfExp):
+    """
+    @contract
+    ensure len(result) == 3
+    ensure result[0] is node.test
+    ensure result[1] is node.body
+    ensure result[2] is node.orelse
+    """
+    return (node.test, node.body, node.orelse)
 
 
 def binary_operator(token):
@@ -589,7 +600,7 @@ class Lowerer:
                 left = right
             return result
         if isinstance(node, ast.IfExp):
-            return expr('ite', loc, [self.expression(n) for n in (node.test, node.body, node.orelse)])
+            return expr('ite', loc, [self.expression(n) for n in conditional_children(node)])
         if isinstance(node, ast.Call):
             return self.call(node, loc)
         return self.unsupported(node, 'unsupported Python expression ' + type(node).__name__)

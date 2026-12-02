@@ -15,6 +15,8 @@ export function compilerNodeShapes(kind: number): NodeRecord[] {
   const text: Type = { kind: 'String' };
   if ([ts.SyntaxKind.Identifier, ts.SyntaxKind.PrivateIdentifier, ts.SyntaxKind.StringLiteral].includes(kind))
     return [node(kind, { text })];
+  if (kind === ts.SyntaxKind.ConditionalExpression)
+    return [node(kind, { condition: node('other'), whenTrue: node('other'), whenFalse: node('other') })];
   if (kind === ts.SyntaxKind.PrefixUnaryExpression) {
     const operator: Type = {
       kind: 'Literal',
@@ -71,6 +73,11 @@ export function pythonNodeShapes(
       const children = nested('value');
       if (!children) return;
       for (const value of children) rows.push(record(kind, { attr: text, value }));
+    } else if (kind === 'IfExp') {
+      const conditions = nested('test'), yes = nested('body'), no = nested('orelse');
+      if (!conditions || !yes || !no || conditions.length * yes.length * no.length > limit) return;
+      for (const test of conditions) for (const body of yes) for (const orelse of no)
+        rows.push(record(kind, { test, body, orelse }));
     } else if (kind === 'UnaryOp') {
       const operators = nested('op', ['USub', 'UAdd', 'Not', 'Invert']);
       const operands = nested('operand');

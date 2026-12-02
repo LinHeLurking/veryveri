@@ -51,6 +51,16 @@ function additiveOperator(token: ts.Node): string {
   return '';
 }
 
+/** @contract
+ * ensure result.length === 3
+ * ensure result[0] === node.condition
+ * ensure result[1] === node.whenTrue
+ * ensure result[2] === node.whenFalse
+ */
+function conditionalChildren(node: ts.ConditionalExpression): [ts.Expression, ts.Expression, ts.Expression] {
+  return [node.condition, node.whenTrue, node.whenFalse];
+}
+
 function staticPath(node: ts.Expression): string | undefined {
   if (ts.isIdentifier(node)) return node.text;
   if (node.kind === ts.SyntaxKind.ThisKeyword) return 'this';
@@ -239,7 +249,7 @@ class Lowering {
       return;
     const name = annotation.typeName.right.text;
     if (['Node', 'Expression', 'Statement'].includes(name)) return { kind: 'TypeScriptNode', kinds: [] };
-    if (name === 'Identifier' || name === 'StringLiteral')
+    if (name === 'Identifier' || name === 'StringLiteral' || name === 'ConditionalExpression')
       return { kind: 'TypeScriptNode', kinds: [ts.SyntaxKind[name]] };
   }
 
@@ -429,7 +439,7 @@ class Lowering {
       return op ? make(op, [lower(node.operand)]) : unsupported('Unsupported prefix operator');
     }
     if (ts.isConditionalExpression(node))
-      return make('ite', [lower(node.condition), lower(node.whenTrue), lower(node.whenFalse)]);
+      return make('ite', conditionalChildren(node).map(lower));
     if (ts.isPropertyAccessExpression(node)) {
       if (
         ts.isPropertyAccessExpression(node.expression) &&
