@@ -594,6 +594,12 @@ class Lowerer:
                     return expr('pathParent',loc,[self.expression(call.args[0])])
         if target == 'ast.parse' and 'ast' not in self.project.modules:
             return self.parse_tree(node,loc)
+        if (target == 'functools.reduce' and 'functools' not in self.project.modules and not node.keywords
+                and len(node.args)==3 and isinstance(node.args[0],ast.Lambda)
+                and not any(isinstance(a,ast.Starred) for a in node.args)):
+            callback=self.expression(node.args[0])
+            if callback['op']=='closure':
+                return expr('fold',loc,[self.expression(node.args[1]),dict(callback,op='lambda'),self.expression(node.args[2])])
         method = target[3:] if target.startswith('re.') and 're' not in self.project.modules else ''
         if (method in ('match','fullmatch','search','split','findall','sub') and not node.keywords
                 and len(node.args) == (3 if method == 'sub' else 2)

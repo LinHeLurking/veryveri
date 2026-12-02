@@ -1,0 +1,47 @@
+[
+  {
+    "id": "claim-83e190d8741b69188324d747-7f7634be7e",
+    "scope": "declared input types (model: {\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Opaque\"}]}]})",
+    "path": "(not false)",
+    "site": {
+      "file": "src/function/solver.ts",
+      "line": 143,
+      "column": 3,
+      "endLine": 143,
+      "endColumn": 104,
+      "version": "b7209606013db7327a09b40563f16e315fa4b9c2e49cacf9aee5b90f9dbfda96"
+    },
+    "symbol": "src/function/solver.ts::modelValues",
+    "reason": "Unsupported type Map at labels"
+  },
+  {
+    "id": "claim-3a6188e2dca3780eb762215d-0b76604065",
+    "scope": "declared input types (labels: {\"kind\":\"Map\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"String\"}]}, checkResultArtifact: {\"kind\":\"String\"})",
+    "path": "true",
+    "site": {
+      "file": "src/function/solver.ts",
+      "line": 252,
+      "column": 11,
+      "endLine": 252,
+      "endColumn": 45,
+      "version": "b7209606013db7327a09b40563f16e315fa4b9c2e49cacf9aee5b90f9dbfda96"
+    },
+    "symbol": "src/function/solver.ts::Solver.execute",
+    "reason": "Unsupported type Map at labels"
+  },
+  {
+    "id": "claim-2bf8740c8227ee32d0cfe260-63b640b33f",
+    "scope": "declared input types (labels: {\"kind\":\"Map\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"String\"}]}, checkResultArtifact: {\"kind\":\"Undefined\"})",
+    "path": "true",
+    "site": {
+      "file": "src/function/solver.ts",
+      "line": 252,
+      "column": 11,
+      "endLine": 252,
+      "endColumn": 45,
+      "version": "b7209606013db7327a09b40563f16e315fa4b9c2e49cacf9aee5b90f9dbfda96"
+    },
+    "symbol": "src/function/solver.ts::Solver.execute",
+    "reason": "Unsupported type Map at labels"
+  }
+]

@@ -30,6 +30,11 @@ function pathTruth(conditions: readonly string[]): (term:string)=>boolean|undefi
     typeof e==='string' && /^\d+$/.test(e) ? BigInt(e) : undefined;
   const remember = (e:SExpr) => {
     if (Array.isArray(e) && e[0]==='and') {e.slice(1).forEach(remember);return;}
+    if (Array.isArray(e) && e[0]==='not' && Array.isArray(e[1])) {
+      const inner = e[1];
+      if (inner[0] === 'not' && inner.length === 2) { remember(inner[1]); return; }
+      if (inner[0] === 'and' && inner.length === 2) { remember(['not',inner[1]]); return; }
+    }
     facts.add(render(e));
     if (Array.isArray(e) && e[0]==='=' && e.length===3 && typeof e[1]==='string') {
       const v=integer(e[2]);

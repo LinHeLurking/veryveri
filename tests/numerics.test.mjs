@@ -60,3 +60,58 @@ test('domain slicing follows a chain of cardinality constraints', async () => {
   );
   assert.equal(result.status, 'unsat', result.reason);
 });
+
+test('concurrent solver queries isolate declarations, contradictions and output boundaries', async () => {
+  const { Solver } = await import('../dist/function/solver.js');
+  const loc = { file: 'isolated.ts', line: 1, column: 1, endLine: 1, endColumn: 2 };
+  const solver = new Solver({ config: { timeoutMs: 2000 }, artifact: (name) => name }, { name: 'isolated' });
+  const [integer, impossible, string] = await Promise.all([
+    solver.check(new Map([['term', 'Int']]), ['(= term 7)'], { answer: 'term' }, loc),
+    solver.check(new Map([['term', 'Bool']]), ['term', '(not term)'], {}, loc),
+    solver.check(new Map([['term', 'String']]), ['(= term "sat (end)")'], { answer: 'term' }, loc),
+  ]);
+  assert.deepEqual(
+    [integer.status, integer.values.answer, impossible.status, string.status, string.values.answer],
+    ['sat', 7, 'unsat', 'sat', 'sat (end)'],
+  );
+});
+
+test('sequence length truth uses integer zero in both languages', async () => {
+  const { analyze, proved } = await import('./helpers/analysis.mjs');
+  for (const [ext, source] of [
+    [
+      'ts',
+      '/** @contract\n * ensure result === (xs.length !== 0)\n */\nfunction nonempty(xs: string[]) { return !!xs.length; }',
+    ],
+    [
+      'py',
+      'def nonempty(xs:list[str]):\n    """@contract\n    ensure result == (len(xs) != 0)\n    """\n    return bool(len(xs))',
+    ],
+  ]) {
+    const rows = (await analyze(source, 'length.' + ext))('nonempty');
+    proved(rows);
+    const broken = (
+      await analyze(
+        source.replace(
+          ext === 'ts' ? '!!xs.length' : 'bool(len(xs))',
+          ext === 'ts' ? '!xs.length' : 'not bool(len(xs))',
+        ),
+        'length.' + ext,
+      )
+    )('nonempty');
+    assert.ok(broken.some((row) => row.policy_result === 'violated' && row.counterexample));
+  }
+});
+
+test('losing the solver before the delimiter leaves the next query independent', async () => {
+  const { Z3Session } = await import('../dist/function/z3-session.js');
+  const bundled = fileURLToPath(new URL('../.venv/bin/z3', import.meta.url));
+  const session = new Z3Session(existsSync(bundled) ? bundled : 'z3');
+  const [interrupted, recovered] = await Promise.all([
+    session.run('(exit)\n', 1000),
+    session.run('(assert false)\n(check-sat)\n', 1000),
+  ]);
+  assert.match(interrupted.error, /before the query delimiter|broken pipe|EPIPE/i);
+  assert.equal(recovered.delimited, true);
+  assert.equal(recovered.stdout.trim(), 'unsat');
+});

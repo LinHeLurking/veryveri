@@ -581,6 +581,7 @@ class Lowering {
             'split',
             'trim',
             'join',
+            'reduce',
             'includes',
             'has',
             'get',
@@ -687,6 +688,8 @@ class Lowering {
             for (const name of introduced) this.locals.delete(name);
             return { op: 'lambda', value: names[0] ?? '', argNames: names, args: [body], loc: locate(arg) };
           });
+          if (method.name.text === 'reduce' && args.length === 2)
+            return make('fold', [lower(method.expression), ...args]);
           if (method.name.text === 'sort' && !predicate) {
             this.effects.add('input_mutation');
             return make('sortSequence',[lower(method.expression),...args]);

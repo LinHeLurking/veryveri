@@ -1,6 +1,8 @@
 import type { Expr, Fn, Loc, Stmt } from '../ir.js';
 import { bindLambda, booleanValue, callbackMethods, containsCollection, hasConcreteDictionary, lambdaNames, projectionCoverage, readOnlyCallback, seqType } from './callbacks.js';
 import { processOutcomes } from './process.js';
+import { splitItem } from './split.js';
+import { constructorFold, unfold } from './fold.js';
 import { nativeInputLiterals } from './native.js';
 import { applyCall, type CallCase, type CallServices } from './calls.js';
 import {
@@ -119,7 +121,7 @@ function handlesException(handler: string, raised: string, language: Fn['languag
 const divisors = new Set(['//', '%', 'truncdiv', 'truncmod', '/']);
 const effectful = (e: Expr): boolean =>
   e.op !== 'lambda' &&
-  (e.op === 'call' || e.op === 'closure' || e.op === 'namedClosure' || e.op === 'invoke' ||
+  (e.op === 'call' || e.op === 'fold' || e.op === 'closure' || e.op === 'namedClosure' || e.op === 'invoke' ||
     e.op === 'callback' ||
     e.op === 'coalesce' ||
     e.op === 'defaultValue' ||
@@ -309,6 +311,66 @@ export class Flow {
       }
     }
     return out;
+  }
+  private async fold(e: Expr, p: Path): Promise<Step[]> {
+    const [source, callback, initial] = e.args;
+    const python=this.svc.fn.language==='python';
+    const supported = new Set(['var','str','int','float','num','bool','null','undefined','record','dict',
+      'fieldInit','field','sequence','index','template','+','-','*','==','!=','<','<=','>','>=','ite','and','or','not']);
+    const pure = (expr:Expr): boolean => supported.has(expr.op) && expr.args.every(pure);
+    if (callback.op!=='lambda' || !pure(callback.args[0]))
+      return [{p:stopped(p,'Fold needs a read-only inline callback'),v:unknown}];
+    const names=lambdaNames(callback);
+    if (python ? names.length!==2 : names.length>3)
+      return [{p:stopped(p,'Fold callback signature needs modeled argument binding'),v:unknown}];
+    const frame='#fold'+this.work.callbackFrames+++'_';
+    const slots=names.map((_,i)=>frame+i);
+    const body=bindLambda(callback.args[0],new Map(names.map((name,i)=>[name,slots[i]])));
+    const exits:Step[]=[];
+    for (const seq of await this.expression(source,p)) {
+      if(seq.p.status!=='active' || seq.v.gap) {exits.push(seq);continue;}
+      for(const init of await this.expression(initial,seq.p)){
+        if(init.p.status!=='active' || init.v.gap) {exits.push(init);continue;}
+        const inputs:{p:Path;items:Value[]}[]=[];
+        if(seq.v.items && seq.v.plain) inputs.push({p:init.p,items:seq.v.items});
+        else if(seq.v.splitSource){
+          const fold=constructorFold(this.svc.fn,seq.v,initial,init.v,callback.args[0],names,init.p.env,
+            (expr,env)=>evalExpr(expr,env,env,{language:this.svc.fn.language}));
+          if (fold) {
+            for (const part of unfold(fold)) exits.push({p:this.branch(init.p,part.condition),v:part.value});
+            continue;
+          }
+          const limit=Math.min(4,this.svc.maxDepth,this.svc.maxStates);
+          const n=seq.v.sequenceLength!.term!;
+          const prefix:Value[]=[];
+          for(let i=0;i<=limit;i++){
+            inputs.push({p:this.branch(init.p,`(= ${n} ${i})`),items:[...prefix]});
+            prefix.push(splitItem(seq.v,String(i)));
+          }
+          exits.push({p:stopped(this.branch(init.p,`(> ${n} ${limit})`),'Fold over a longer sequence needs an inductive accumulator model'),v:unknown});
+        } else {exits.push({p:stopped(init.p,'Fold needs a locally constructed sequence with modeled elements'),v:unknown});continue;}
+        for(const input of inputs){
+          let states:Step[]=[{p:input.p,v:init.v}];
+          for(const [i,item] of input.items.entries()){
+            if(item.hole && !python) continue;
+            const next:Step[]=[];
+            for(const state of states){
+              if(state.p.status!=='active' || state.v.gap) {next.push(state);continue;}
+              const invocation=copy(state.p);
+              const args=[state.v,item,floating(i)];
+              slots.forEach((slot,j)=>invocation.env.set(slot,args[j]));
+              for(const result of await this.expression(body,invocation)){
+                slots.forEach(slot=>result.p.env.delete(slot));
+                next.push(result);
+              }
+            }
+            states=next;
+          }
+          exits.push(...states);
+        }
+      }
+    }
+    return exits;
   }
   private async arrayCallback(e: Expr, p: Path): Promise<Step[]> {
     const [receiver, callback] = e.args;
@@ -806,6 +868,7 @@ export class Flow {
       }
       return out;
     }
+    if (e.op === 'fold') return this.fold(e,p);
     if (e.op === 'index') {
       const out: Step[] = [];
       for (const receiver of await this.expression(e.args[0], p)) {
@@ -915,7 +978,8 @@ export class Flow {
       return out;
     }
     let states: { p: Path; args: Value[] }[] = [{ p, args: [] }];
-    for (const arg of e.args) {
+    const mappingMethod = e.op === 'pyDictGet' || e.op === 'method' && ['get','has'].includes(String(e.value));
+    for (const [index,arg] of e.args.entries()) {
       const next: typeof states = [];
       for (const state of states) {
         if (state.p.status !== 'active') {
@@ -926,7 +990,21 @@ export class Flow {
           next.push({ p: state.p, args: [...state.args, unknown] });
           continue;
         }
-        for (const step of await this.expression(['fieldInit', 'spread', 'dictSpread', 'recordSpread'].includes(arg.op) ? arg.args[0] : arg, state.p))
+        let p = state.p;
+        // Method lookup precedes argument evaluation. An overridden getter can
+        // run even when evaluating the key itself throws.
+        if (mappingMethod && index === 1 && e.args.slice(1).some(effectful)) {
+          const receiver = state.args[0];
+          const cardinality = receiver.mapCardinality ?? (e.op === 'pyDictGet' ? receiver.ownKeyCount : undefined);
+          if (cardinality) {
+            const ordinary = cardinality().ordinary.term!;
+            const reason = receiver.mapCardinality ? 'Map lookup may invoke a custom method or proxy trap' :
+              'Dictionary lookup may invoke a getter, proxy trap or custom mapping protocol';
+            next.push({p:stopped(this.branch(p,opposite(ordinary)),reason), args:state.args});
+            p = this.branch(p,ordinary);
+          }
+        }
+        for (const step of await this.expression(['fieldInit', 'spread', 'dictSpread', 'recordSpread'].includes(arg.op) ? arg.args[0] : arg, p))
           next.push({
             p: step.v.gap && step.p.status === 'active' ? stopped(step.p, step.v.gap) : step.p,
             args: [...state.args, step.v],
@@ -1031,7 +1109,7 @@ export class Flow {
       }
       if (
         e.awaited &&
-        [...this.svc.terms.initial.values()].some((v) => v.fields || v.items || v.entries || v.sequenceLength)
+        [...this.svc.terms.initial.values()].some((v) => v.fields || v.items || v.entries || v.sequenceLength || v.mapCardinality || v.stringLookup)
       ) {
         out.push({ p: stopped(q, 'Shared objects may change while awaiting settlement'), v: unknown });
         continue;

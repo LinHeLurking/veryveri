@@ -391,7 +391,7 @@ function postState(summary: CallSummary, e: Expr, entry: Map<string, Value>, svc
     const receivers = new Set<Value['fields']>();
     for (const [index, param] of summary.fn.params.entries()) {
       const actual = entry.get(param.name)!;
-      if (actual.borrowedElement || actual.items || actual.sequenceLength || actual.entries) {
+      if (actual.borrowedElement || actual.items || actual.sequenceLength || actual.entries || actual.mapCardinality || actual.stringLookup) {
         gap = 'Unmodeled collection effects at ' + summary.fn.symbol + ' on ' + param.name;
         continue;
       }
@@ -403,7 +403,7 @@ function postState(summary: CallSummary, e: Expr, entry: Map<string, Value>, svc
       receivers.add(actual.fields);
       const callerPath = pathName(e.args[index]);
       for (const [key, field] of Object.entries(actual.fields)) {
-        if (field.fields || field.items || field.sequenceLength || field.entries) {
+        if (field.fields || field.items || field.sequenceLength || field.entries || field.mapCardinality || field.stringLookup) {
           gap = `Unsupported nested heap effects at ${summary.fn.symbol} argument ${param.name}.${key}`;
           continue;
         }

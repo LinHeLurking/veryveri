@@ -1,4 +1,5 @@
 import { replaySequence } from './sequences.js';
+import { replayFold } from './fold.js';
 import { createHash } from 'node:crypto';
 import type { Clause, Evidence, Expr, Fn, Loc, RunContext, SourceIR } from '../ir.js';
 import { makeEvidence, trustedScope } from '../evidence/index.js';
@@ -26,6 +27,18 @@ function backend(q: Pick<QueryResult, 'artifact' | 'resultArtifact' | 'version' 
 }
 function observe(value: Value | undefined, path: string, observed: Record<string, string>) {
   if (value?.term) observed[path] = value.term;
+  if (value?.foldState) {
+    observe(value.foldState.sequence,path+'.#source',observed);
+    observe(value.foldState.seed,path+'.#seed',observed);
+    observe(value.foldState.template,path+'.#template',observed);
+    return;
+  }
+  if (value?.type?.kind==='Map' && value.entries?.every(x=>typeof x.key.constant==='string' && !x.deleted))
+    value.entries.forEach((x,i)=>observe(x.value,path+'.#entry'+i,observed));
+  if(value?.splitSource){
+    observed[path+'.#splitText']=value.splitSource.text.term!;
+    observed[path+'.length']=value.sequenceLength!.term!;
+  }
   value?.items?.forEach((v, i) => observe(v, path + '[' + i + ']', observed));
   for (const [key, field] of Object.entries(value?.fields ?? {})) observe(field, `${path}.${key}`, observed);
 }
@@ -222,6 +235,15 @@ class Analyzer {
   private model(q: QueryResult, p: Path) {
     const inputs = Object.fromEntries(Object.keys(this.terms.inputs).map((k) => [k, q.values[k]]));
     const read = (v: Value, key: string): unknown => {
+      if(v.foldState) return replayFold(v.foldState,key,q.values,read);
+      if(v.type?.kind==='Map' && v.entries?.every(x=>typeof x.key.constant==='string' && !x.deleted))
+        return Object.fromEntries(v.entries.map((x,i)=>[x.key.constant,read(x.value,key+'.#entry'+i)]));
+      if(v.splitSource && typeof q.values[key+'.#splitText']==='string'){
+        const source=q.values[key+'.#splitText'] as string, start=v.sequenceOffset??0;
+        const length=Number(q.values[key+'.length']);
+        if (length>128) return {split:source,separator:v.splitSource.separator,start,length};
+        return source.split(v.splitSource.separator).slice(start,start+length);
+      }
       const tag = q.values[key + '.#tag'];
       if (v.alternatives && typeof tag === 'number' && v.alternatives[tag])
         return read(v.alternatives[tag].value, key + '.#' + tag);
@@ -240,6 +262,7 @@ class Analyzer {
             const extra = 'unused_' + i;
             if (!observed.has(extra)) object[extra] = '';
           }
+          if (v.mapCardinality) return { type:'map', entries:Object.entries(object) };
           if (
             q.values[key + '.#standardPrototype'] === false &&
             [...observed].some((k) => typeof k === 'string' && k in Object.prototype && !Object.hasOwn(object, k))
@@ -247,7 +270,7 @@ class Analyzer {
             return { properties: object, prototype: null };
           return object;
         }
-        return { entries: object, keyCount: length };
+        return v.mapCardinality ? { type:'map', entries:Object.entries(object), size:length } : { entries: object, keyCount: length };
       }
       if (v.sequenceLookup && q.values[key+'.#ordinarySequence'] === true &&
           (q.values[key+'.#distinct'] === undefined || q.values[key+'.length'] === 1))
@@ -281,6 +304,8 @@ class Analyzer {
       if (v.type?.kind === 'NonNumber') return { type: 'non-number' };
       if (v.type?.kind === 'Null') return null;
       if (v.type?.kind === 'Undefined') return { type: 'undefined' };
+      if (v.mapCardinality) return { type:'map', size:q.values[key + '.#keyCount'] ?? 0 };
+      if (v.type?.kind === 'RuntimeTag' && v.type.tag === 'function') return {type:'function'};
       if (v.ownKeyCount) {
         const kind = v.type?.kind === 'Map' ? 'dict' : q.values[key + '.#kind'];
         const count = q.values[key + '.#keyCount'];
@@ -294,7 +319,7 @@ class Analyzer {
       return q.values[key];
     };
     for (const [key, v] of this.terms.initial)
-      if (v.fields || v.items || (v.sequenceLookup && q.values[key+'.#ordinarySequence'] !== undefined) || v.singleRecord && q.values[key+'[0].#ordinaryRecord'] !== undefined || v.stringLookup?.reads.length || (v.distinctCount && q.values[key + '.#distinct'] !== undefined) || ['Null', 'Undefined'].includes(v.type?.kind ?? ''))
+      if (v.fields || v.items || v.mapCardinality || v.type?.kind === 'RuntimeTag' && v.type.tag === 'function' || (v.sequenceLookup && q.values[key+'.#ordinarySequence'] !== undefined) || v.singleRecord && q.values[key+'[0].#ordinaryRecord'] !== undefined || v.stringLookup?.reads.length || (v.distinctCount && q.values[key + '.#distinct'] !== undefined) || ['Null', 'Undefined'].includes(v.type?.kind ?? ''))
         inputs[key] = read(v, key);
     return {
       inputs,

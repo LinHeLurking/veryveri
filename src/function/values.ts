@@ -1,5 +1,7 @@
 import { toInteger } from './integers.js';
 import { encodedValue, serializeJson, stringValue } from './text.js';
+import { rejoinSplit, splitIndex, splitSequence } from './split.js';
+import { unfold, type FoldState } from './fold.js';
 import { depend, dependencies, floating, gap, integer, literal, scalar } from './scalars.js';
 export { floating } from './scalars.js';
 import { astKindTest, type Expr, type Fn, type Loc, type Type } from '../ir.js';
@@ -22,6 +24,7 @@ export interface Value {
     read: (key: Value) => {ordinary:Value; present:Value; value:Value; standard?:Value};
   };
   ownKeyCount?: () => { ordinary: Value; length: Value };
+  mapCardinality?: () => { ordinary: Value; length: Value };
   constant?: string | number | boolean;
   sort?: Sort;
   fields?: Record<string, Value>;
@@ -37,6 +40,9 @@ export interface Value {
   sequenceLength?: Value;
   sequenceLookup?: SequenceLookup;
   sequenceOffset?: number;
+  splitSource?: {text:Value;separator:string;trimmed?:boolean};
+  foldState?: FoldState;
+  foldSlot?: 'previous'|'item';
   callbackElements?: {present?: Value; ordinary?: Value}[];
   borrowedElement?: boolean;
   singleRecord?: () => {value:Value; ordinary:Value; present?:Value};
@@ -45,6 +51,8 @@ export interface Value {
   setSource?: Value;
   // JS array lengths are exactly representable in both Int and Float64.
   integerLength?: Value;
+  safeIntegerLength?: boolean;
+  roundedCardinality?: Value;
   pythonMatch?: Value[];
   pythonFunctionClass?: 'ordinary' | (() => Value);
   alternatives?: { condition: string; value: Value }[];
@@ -188,13 +196,8 @@ export class Terms {
       if (input) this.entryRecords.add(record);
       return record;
     }
-    if (
-      input &&
-      type.kind === 'Map' &&
-      (type.stringDictionary || this.language === 'python') &&
-      type.items.length === 2 &&
-      type.items.every((t) => t.kind === 'String')
-    ) {
+    const nativeMap = type.kind === 'Map' && !type.stringDictionary && this.language === 'typescript';
+    if (input && type.kind === 'Map' && (nativeMap || type.items.length === 2 && type.items.every(t => t.kind === 'String'))) {
       let ordinary: Value | undefined;
       let length: Value | undefined;
       let prototype: Value | undefined;
@@ -210,11 +213,15 @@ export class Terms {
         }
         return { ordinary: plain(), length };
       };
+      const mapCardinality = nativeMap ? size : undefined;
+      if (nativeMap && !(type.items.length === 2 && type.items.every(t => t.kind === 'String')))
+        return { type, deps: [], mapCardinality };
       const reads: NonNullable<Value['stringLookup']>['reads'] = [];
       return {
         type,
         deps: [],
-        ownKeyCount: size,
+        ownKeyCount: nativeMap ? undefined : size,
+        mapCardinality,
         stringLookup: {
           reads,
           read: (key) => {
@@ -314,6 +321,7 @@ function collectionSize(base: Value): Value {
 
 function field(base: Value, name: string): Value {
   if (base.gap) return base;
+  if (base.foldState) return observeChoices({deps:base.deps,alternatives:unfold(base.foldState)}, v=>field(v,name));
   if (name === 'kind' && base.type?.kind === 'Record' && typeof base.type.syntaxKind === 'number')
     return floating(base.type.syntaxKind);
   if (name === 'size' && (base.entries || base.setSize)) {
@@ -325,7 +333,7 @@ function field(base: Value, name: string): Value {
     return { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${size.term}))`, [base]), integerLength: size };
   }
   if (name === 'length' && base.sequenceLength)
-    return { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${base.sequenceLength.term}))`, [base]), integerLength: base.sequenceLength };
+    return { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${base.sequenceLength.term}))`, [base]), integerLength: base.sequenceLength, safeIntegerLength:true };
   if (name === 'length' && base.items) return floating(base.items.length);
   if (base.plain && base.fields && !Object.hasOwn(base.fields, name) && !(name in Object.prototype))
     return { type: { kind: 'Undefined' }, deps: base.deps };
@@ -438,6 +446,23 @@ function observeChoices(
   );
 }
 
+function ordinaryMapping(guard: string, reason: string, hooks: Hooks, loc: Loc): Value | undefined {
+  if (hooks.pathConditions?.includes(guard) || hooks.pathTruth?.(guard) === true) return;
+  if (!hooks.onGap) return gap(reason);
+  hooks.onGap(reason, [...(hooks.when ?? []), `(not ${guard})`], loc);
+}
+
+function mappingRead(base: Value, key: Value, fallback: Value | undefined, hooks: Hooks, loc: Loc): Value {
+  if (!base.stringLookup || key.sort !== 'String' || !key.term)
+    return gap('Mapping lookup requires a modeled string key', [base,key]);
+  const {ordinary,present,value} = base.stringLookup.read(key);
+  const reason = base.mapCardinality
+    ? 'Map lookup may invoke a custom method or proxy trap'
+    : 'Dictionary lookup may invoke a getter, proxy trap or custom mapping protocol';
+  return ordinaryMapping(ordinary.term!, reason, hooks, loc) ??
+    depend(fallback ? selectValue(present,value,fallback) : present, [base,key]);
+}
+
 function binary(e: Expr, a: Value, b: Value, hooks: Hooks): Value {
   const args = [a, b];
   const { op } = e;
@@ -481,6 +506,15 @@ function binary(e: Expr, a: Value, b: Value, hooks: Hooks): Value {
     if ((op === '==' || op === '!=') && a.constant !== undefined && b.constant !== undefined)
       return scalar('Bool', String((a.constant === b.constant) === (op === '==')), args);
     if (a.sort === 'Float64') {
+      // Rounding a cardinality to Number preserves its order against any safe
+      // integer. A JavaScript array length is at most 2^32-1.
+      if ((a.roundedCardinality || b.roundedCardinality) && ['==','!=','<','>','<=','>='].includes(op)) {
+        const bounded = a.roundedCardinality ? b : a;
+        if (bounded.safeIntegerLength || Number.isSafeInteger(bounded.constant)) {
+          const left = a.roundedCardinality ?? exactInteger(a), right = b.roundedCardinality ?? exactInteger(b);
+          if (left && right) return depend(binary(e,left,right,hooks), args);
+        }
+      }
       if ((a.integerLength || b.integerLength) && ['==', '!=', '<', '>', '<=', '>='].includes(op)) {
         const left = exactInteger(a), right = exactInteger(b);
         if (left && right) return depend(binary(e, left, right, hooks), args);
@@ -552,6 +586,8 @@ function runtimeTest(op: string, tagName: Expr['value'], x: Value): Value {
     return scalar('String', `(ite (= ${k.term} "null") "object" ${k.term})`, [x, k]);
   }
   if (x.gap) return x;
+  if (x.mapCardinality && (op === 'typeof' || op === 'isArray'))
+    return gap('Structural Map annotation does not determine the runtime class or callable tag', [x]);
   if (x.alternatives) {
     const cases = x.alternatives.map(({ condition, value }) => ({
       condition,
@@ -617,6 +653,10 @@ export function truth(v: Value, python: boolean): Value {
   if (v.sort === 'Int' && /^-?\d+$/.test(v.term ?? '')) return depend(literal(v.term !== '0'), [v]);
   if (v.sort === 'String') return scalar('Bool', `(distinct ${v.term} "")`, [v]);
   if (v.sort === 'Int') return scalar('Bool', `(distinct ${v.term} 0)`, [v]);
+  // Converting a nonzero integer length to IEEE-754 cannot produce zero or NaN.
+  // Keep length truth tests in integer arithmetic instead of mixing Real and FloatingPoint.
+  if (v.sort === 'Float64' && v.integerLength?.term)
+    return scalar('Bool', `(distinct ${v.integerLength.term} 0)`, [v,v.integerLength]);
   if (v.sort === 'Float64')
     return scalar(
       'Bool',
@@ -629,7 +669,7 @@ export function truth(v: Value, python: boolean): Value {
     return gap('Python callable instance truth may invoke __bool__ or __len__', [v]);
   if (v.type?.kind === 'Set' && (v.entries || v.setSize))
     return python ? truth(collectionSize(v), true) : literal(true);
-  if (!python && (v.fields || v.items || v.entries || v.sequenceLength || v.type?.kind === 'RuntimeTag'))
+  if (!python && (v.fields || v.items || v.entries || v.mapCardinality || v.sequenceLength || v.type?.kind === 'RuntimeTag'))
     return literal(true);
   if (python && v.type?.kind === 'Seq' && v.type.pythonList && v.sequenceLength) return scalar('Bool', `(distinct ${v.sequenceLength.term} 0)`, [v]);
   if (python && v.items) return literal(v.items.length !== 0);
@@ -680,6 +720,15 @@ export function indexCases(
   index: Value,
   python: boolean,
 ): { condition: string; value: Value; error?: string }[] | undefined {
+  if (base.foldState) {
+    const options: {condition:string; value:Value; error?:string}[]=[];
+    for (const branch of unfold(base.foldState)){
+      const parts=indexCases(branch.value,index,python);
+      if (!parts) return;
+      for (const part of parts) options.push({...part,condition:part.condition==='true' ? branch.condition : `(and ${branch.condition} ${part.condition})`});
+    }
+    return options;
+  }
   if (index.sort === 'String' && index.term && (python && base.type?.kind === 'Map' && base.entries ||
       !python && base.plain && base.fields)) {
     let entries: Map<string, Value> | undefined;
@@ -700,11 +749,12 @@ export function indexCases(
       }
     }
   }
+  if (base.splitSource) return splitIndex(base,index,python);
   if (base.sequenceLookup && !base.items) return readSequence(base,index,python);
   if (
     index.sort === 'String' &&
     index.term &&
-    (base.stringLookup || (!python && base.plain && base.fields))
+    (base.stringLookup && !base.mapCardinality || (!python && base.plain && base.fields))
   ) {
     const deps = dependencies([base, index]);
     const absent: Value = { type: { kind: python ? 'Null' : 'Undefined' }, deps };
@@ -950,6 +1000,11 @@ export function evalExpr(
       }
       if (python && typeof seq.constant === 'string')
         return depend(literal(Array.from(seq.constant).slice(...indexes).join('')),[seq,...bounds]);
+      if (seq.splitSource && (indexes[0]??0)>=0 && indexes[1]===undefined) {
+        const start=indexes[0]??0, n=seq.sequenceLength!.term;
+        return {...seq,sequenceOffset:(seq.sequenceOffset??0)+start,
+          sequenceLength:scalar('Int',`(ite (< ${n} ${start}) 0 (- ${n} ${start}))`,[seq])};
+      }
       if (!seq.items) return gap('Slicing requires a known sequence',[seq,...bounds]);
       const items = seq.items.slice(...indexes);
       const type: Type = {kind:'Seq',items:seq.type?.kind === 'Seq' ? seq.type.items : [],
@@ -978,6 +1033,11 @@ export function evalExpr(
     case 'field': {
       if (args.length !== 1 || typeof value !== 'string') return gap('Invalid field selector');
       const base = evaluate(args[0]);
+      if (value === 'size' && base.mapCardinality) {
+        const {ordinary,length} = base.mapCardinality();
+        return ordinaryMapping(ordinary.term!, 'Map size may invoke a custom getter or proxy trap', hooks, e.loc) ??
+          { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${length.term}))`, [base,length]), roundedCardinality:length };
+      }
       if (hooks.language === 'python' && (base.type?.kind === 'Seq' || base.sort === 'String' || base.type?.kind === 'Set'))
         return gap('Unsupported Python sequence attribute ' + value);
       if (base.bytesLength && hooks.language === 'typescript' && (value === 'length' || value === 'byteLength')) {
@@ -1026,7 +1086,9 @@ export function evalExpr(
       if (seq.items) return {type,plain:true,items:seq.items.slice(start,tail?-tail:undefined),deps:seq.deps};
       if (!seq.sequenceLength) return gap(seq.gap ?? 'Rest binding needs a sequence length');
       const n = seq.sequenceLength.term, consumed = start+tail;
-      return {type,plain:true,sequenceLookup:seq.sequenceLookup,sequenceOffset:(seq.sequenceOffset??0)+start,sequenceLength:scalar('Int',`(ite (< ${n} ${consumed}) 0 (- ${n} ${consumed}))`,[seq]),deps:seq.deps};
+      return {type,plain:true,sequenceLookup:seq.sequenceLookup,sequenceOffset:(seq.sequenceOffset??0)+start,
+        splitSource:seq.splitSource && {...seq.splitSource,trimmed:seq.splitSource.trimmed || tail>0},
+        sequenceLength:scalar('Int',`(ite (< ${n} ${consumed}) 0 (- ${n} ${consumed}))`,[seq]),deps:seq.deps};
     }
     case 'objectRest': {
       const base = evaluate(args[0]);
@@ -1060,6 +1122,7 @@ export function evalExpr(
     case 'spread':
     case 'arrayFrom': {
       const source = evaluate(args[0]);
+      if (source.splitSource) return source;
       if (source.sequenceLookup && !source.items) {
         const reason='Copying a sequence may invoke custom iteration or indexed access';
         if (!hooks.onGap) return gap(reason,[source]);
@@ -1112,6 +1175,19 @@ export function evalExpr(
     case 'index': {
       const base = evaluate(args[0]);
       if (base.gap) return base;
+      if (base.foldState) {
+        const index=evaluate(args[1]);
+        return observeChoices({deps:base.deps,alternatives:unfold(base.foldState)}, branch=>{
+          const parts=indexCases(branch,index,hooks.language==='python');
+          const option=parts?.find(o=>!o.error && (o.condition==='true' || hooks.pathTruth?.(o.condition)));
+          return option?.value ?? gap('Fold subtree subscription needs a defined index',[base,index]);
+        });
+      }
+      if (base.splitSource) {
+        const options=splitIndex(base,evaluate(args[1]),hooks.language==='python');
+        const choice=options?.find(o=>!o.error && (o.condition==='true' || hooks.pathConditions?.includes(o.condition) || hooks.pathTruth?.(o.condition)));
+        if (choice) return choice.value;
+      }
       if (base.sequenceLookup && !base.items && hooks.pathConditions) {
         const options = readSequence(base,evaluate(args[1]),hooks.language==='python');
         const selected = options?.find(o=>!o.error && (hooks.pathConditions!.includes(o.condition) || hooks.pathTruth?.(o.condition)));
@@ -1330,6 +1406,12 @@ export function evalExpr(
     case 'pyDictValues':
     case 'pyDictItems': {
       const d = evaluate(args[0]);
+      if (op === 'pyDictGet' && d.stringLookup && args.length >= 2 && args.length <= 3) {
+        const key = evaluate(args[1]);
+        const fallback = args[2] ? evaluate(args[2]) : {type:{kind:'Null'} as Type, deps:[]};
+        if (fallback.gap) return fallback;
+        return mappingRead(d,key,fallback,hooks,e.loc);
+      }
       if (d.type?.kind !== 'Map' || !d.entries) return gap(d.gap ?? 'Dictionary needs modeled entries');
       if (op === 'pyDictGet') {
         const key = args[1] && evaluate(args[1]);
@@ -1365,6 +1447,7 @@ export function evalExpr(
       const [key,base] = args.map(evaluate);
       let match: Value;
       if (base.sort === 'String' && key.sort === 'String') match = scalar('Bool', `(str.contains ${base.term} ${key.term})`,[base,key]);
+      else if (hooks.language === 'python' && base.stringLookup) match = mappingRead(base,key,undefined,hooks,e.loc);
       else {
         const items = base.entries ? base.entries.map(e=>e.key) : base.items;
         if (!items || items.some(v => !v.sort || (v.sort !== key.sort && !(v.sort === 'String' || key.sort === 'String')) || v.sort === 'Float64'))
@@ -1388,12 +1471,10 @@ export function evalExpr(
       if (op === 'len' && typeof x.constant === 'string') return depend(integer(String(Array.from(x.constant).length)),[x]);
       if (op === 'len' && x.iterableItems) return depend(integer(String(x.iterableItems.length)),[x]);
       if (op === 'len' && x.type?.kind === 'Set') return collectionSize(x);
-      if (x.type?.kind === 'Map' && x.ownKeyCount && hooks.onGap && /^\d+$/.test(String(value))) {
+      if (x.type?.kind === 'Map' && x.ownKeyCount && /^\d+$/.test(String(value))) {
         const { ordinary, length } = x.ownKeyCount();
         const modeled = `(and ${ordinary.term} (<= ${length.term} ${value}))`;
-        hooks.onGap('Dictionary length outside the built-in dict model (custom keys or length)',
-          [...(hooks.when ?? []), `(not ${modeled})`], e.loc);
-        return length;
+        return ordinaryMapping(modeled, 'Dictionary length outside the built-in dict model (custom keys or length)', hooks, e.loc) ?? length;
       }
       if (
         x.type?.kind === 'Map' &&
@@ -1518,8 +1599,12 @@ function collectionMethod(e: Expr, env: Map<string, Value>, old: Map<string, Val
   const actual = params.map((x) => evalExpr(x, env, old, hooks));
   const failed = actual.find((x) => x.gap);
   if (failed) return failed;
+  if (base.mapCardinality && ['has','get'].includes(name) && actual.length === 1)
+    return mappingRead(base,actual[0],name === 'has' ? undefined : {type:{kind:'Undefined'},deps:[]},hooks,e.loc);
   const sequence = name === 'join' && actual.length <= 1 ? base :
     name === 'pyJoin' && actual.length === 1 ? actual[0] : undefined;
+  if (sequence?.splitSource) return rejoinSplit(sequence, name === 'pyJoin' ? base :
+    !actual[0] || actual[0].type?.kind === 'Undefined' ? literal(',') : actual[0]);
   if (sequence?.sequenceLookup && !sequence.items) {
     const separator = name === 'pyJoin' ? base :
       !actual[0] || actual[0].type?.kind === 'Undefined' ? literal(',') : actual[0];
@@ -1531,6 +1616,15 @@ function collectionMethod(e: Expr, env: Map<string, Value>, old: Map<string, Val
     return joinSequence(sequence, separator);
   }
   if (base.sort === 'String') {
+    if ((name==='split' || name==='pySplit') && actual.length===1 && typeof actual[0].constant==='string') {
+      const sep = actual[0].constant;
+      if (name === 'pySplit' && !sep) {
+        if (!hooks.onRaise) return gap('Python split with an empty separator raises ValueError');
+        hooks.onRaise('ValueError',hooks.when ?? [],e.loc);
+        return {type:{kind:'Seq',items:[],pythonList:true},items:[],deps:base.deps};
+      }
+      if (typeof base.constant!=='string') return splitSequence(base,sep,name==='pySplit');
+    }
     if (['startsWith','endsWith'].includes(name) && actual.length === 1 && actual[0].sort === 'String')
       return scalar('Bool', `(${name === 'startsWith' ? 'str.prefixof' : 'str.suffixof'} ${actual[0].term} ${base.term})`, [base,...actual]);
     if (typeof base.constant === 'string') {

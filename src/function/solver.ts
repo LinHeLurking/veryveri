@@ -1,5 +1,8 @@
 import { separatorCountDefinition } from './sequences.js';
+import { splitDefinitions } from './split.js';
 import { createHash } from 'node:crypto';
+import { accessSync, constants } from 'node:fs';
+import { Z3Session, type SolverReply } from './z3-session.js';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type { Fn, Loc, RunContext } from '../ir.js';
@@ -15,16 +18,21 @@ export interface QueryResult {
 
 import type { Sort } from './values.js';
 export type SExpr = string | SExpr[];
-interface Reply {
-  stdout: string;
-  stderr: string;
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  error?: string;
-}
 
 const setupExecutable = fileURLToPath(new URL('../../.venv/bin/z3', import.meta.url));
-function run(query: string, timeout: number): Reply {
+let session: Z3Session | undefined;
+const checkedPrograms = new Map<string, SolverReply>();
+function run(query: string, timeout: number): SolverReply | Promise<SolverReply> {
+  if (!process.env.VERYVERI_Z3) {
+    // Explicit overrides retain the one-shot protocol, including custom executables waiting for EOF.
+    if (!session) {
+      try {
+        accessSync(setupExecutable, constants.X_OK);
+        session = new Z3Session(setupExecutable);
+      } catch { /* Use the configured search order below. */ }
+    }
+    if (session) return session.run(query, timeout);
+  }
   for (const executable of new Set([process.env.VERYVERI_Z3, setupExecutable, 'z3'])) {
     if (!executable) continue;
     const reply = spawnSync(executable, ['-in', '-smt2'], {
@@ -186,7 +194,9 @@ export class Solver {
     ];
     // Include connected domain constraints: a distinct count also constrains its source length.
     // A requested witness is then solved with all input domains restored.
-    if (domain.some(term => term.includes('(vv_separator_count '))) base.push(separatorCountDefinition);
+    const terms=[...domain,...conditions,...Object.values(observed)];
+    if (terms.some(term => term.includes('(vv_separator_count '))) base.push(separatorCountDefinition);
+    if (terms.some(term => term.includes('(vv_split_'))) base.push(splitDefinitions);
     const variables = (s: string) => s.replace(/"(?:[^"]|"")*"/g, '').match(/\bv[0-9]+_[a-zA-Z0-9_]+/g) ?? [];
     const used = new Set(conditions.flatMap(variables));
     const declaration = (name: string, sort: Sort) =>
@@ -227,7 +237,7 @@ export class Solver {
       ? createHash('sha256').update(script.join('\n')).digest('hex') : undefined;
     const prior=fingerprint && this.reachability.get(fingerprint);
     if (prior) return prior;
-    const first=this.execute(script,loc);
+    const first=await this.execute(script,loc);
     if (fingerprint && first.status!=='unknown') this.reachability.set(fingerprint,first);
     const observations = Object.entries(observed);
     if (first.status !== 'sat' || !observations.length) return first;
@@ -253,12 +263,12 @@ export class Solver {
     );
   }
 
-  private execute(
+  private async execute(
     lines: string[],
     loc: Loc,
     labels?: Map<string, string>,
     checkResultArtifact?: string,
-  ): QueryResult {
+  ): Promise<QueryResult> {
     const stage = labels ? 'model' : 'check';
     const name = `${this.fn.name}-${loc.line}-${loc.column}-${stage}`;
     // Z3 reads raw non-ASCII bytes in string literals independently.
@@ -275,12 +285,13 @@ export class Solver {
       version: 'unavailable',
       reason: '',
     };
-    let reply: Reply | undefined;
+    let reply: SolverReply | undefined;
     try {
       result.artifact = this.ctx.artifact(`${name}.smt2`, query);
-      reply = run(query, this.ctx.config.timeoutMs);
+      const reusable = !process.env.VERYVERI_Z3 ? createHash('sha256').update(query).digest('hex') : undefined;
+      reply = (reusable && checkedPrograms.get(reusable)) || await run(query, this.ctx.config.timeoutMs);
       if (reply.error) throw Error(reply.error);
-      if (reply.signal || reply.code === null)
+      if (reply.signal || (!reply.delimited && reply.code === null))
         throw Error(`Z3 terminated (${reply.signal ?? 'no exit status'})`);
       const responses = parseOutput(reply.stdout);
       const [version, status, why, model] = responses;
@@ -290,7 +301,7 @@ export class Solver {
         .filter((message) => message !== undefined);
       if (reply.stderr.trim()) errors.push(reply.stderr.trim());
       if (errors.length) throw Error(errors.join('\n'));
-      if (reply.code !== 0) throw Error(`Z3 exited with code ${reply.code}`);
+      if (!reply.delimited && reply.code !== 0) throw Error(`Z3 exited with code ${reply.code}`);
       const reason = attribute(why, ':reason-unknown');
       if (
         result.version === 'unavailable' ||
@@ -304,6 +315,12 @@ export class Solver {
         result.values = modelValues(model, labels);
       }
       result.status = status;
+      if (reusable && reply.delimited && status !== 'unknown' && reply.stdout.length <= 65536) {
+        // Keep the checked reply, not its source location or model labels. Each caller still archives
+        // its own query/result pair and decodes the values against its own observation map.
+        if (checkedPrograms.size >= 4096) checkedPrograms.delete(checkedPrograms.keys().next().value!);
+        checkedPrograms.set(reusable, reply);
+      }
       result.reason = status === 'unknown' ? reason || 'Z3 returned unknown' : status;
     } catch (err) {
       result.reason = errorMessage(err);
@@ -315,6 +332,7 @@ export class Solver {
           JSON.stringify(
             {
               stage,
+              ...(reply?.delimited ? { protocol: 'reset-delimited' } : {}),
               query_artifact: result.artifact,
               check_result_artifact: checkResultArtifact,
               source_origin: loc,
