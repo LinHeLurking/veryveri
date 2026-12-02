@@ -465,10 +465,11 @@ class Lowering {
         if (binding?.valueDeclaration && this.program.isSourceFileDefaultLibrary(binding.valueDeclaration.getSourceFile()))
           return make('toString', node.arguments.map(lower));
       }
-      if (!predicate && spelling === 'Number' && ts.isIdentifier(node.expression) && node.arguments.length === 1) {
+      if (!predicate && (spelling === 'BigInt' || spelling === 'Number') && ts.isIdentifier(node.expression) &&
+          (node.arguments.length === 1 && !ts.isSpreadElement(node.arguments[0]) || spelling === 'BigInt' && !node.arguments.length)) {
         const decl = this.checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
         if (decl && this.program.isSourceFileDefaultLibrary(decl.getSourceFile()))
-          return make('numberFromString', node.arguments.map(lower));
+          return make(spelling === 'BigInt' ? 'toInteger' : 'numberFromString', node.arguments.length ? node.arguments.map(lower) : [make('undefined')]);
       }
       if (!predicate && ts.isIdentifier(node.expression)) {
         const binding = this.checker
@@ -520,7 +521,7 @@ class Lowering {
         const objectBuiltins: Record<string,string> = {
           'Object.keys':'objectKeys', 'Object.entries':'objectEntries', 'Object.values':'objectValues',
           'Object.hasOwn':'hasOwn', 'Object.create':'createObject', 'Object.fromEntries':'objectFromEntries',
-          'Array.from':'arrayFrom', 'JSON.stringify':'jsonStringify', 'Number.isInteger':'isInteger',
+          'Array.from':'arrayFrom', 'JSON.stringify':'jsonStringify',
         };
         if (!predicate && spelling && Object.hasOwn(objectBuiltins,spelling) && ts.isIdentifier(method.expression) &&
             this.checker.getSymbolAtLocation(method.expression)?.valueDeclaration?.getSourceFile().hasNoDefaultLib &&
@@ -701,14 +702,15 @@ class Lowering {
             .hasNoDefaultLib
         )
           return make('objectKeys', [lower(node.arguments[0])]);
-        if (
-          spelling === 'Number.isSafeInteger' &&
-          (predicate ||
-            this.checker.getSymbolAtLocation(method.expression)?.valueDeclaration?.getSourceFile()
-              .hasNoDefaultLib) &&
-          node.arguments.length === 1
-        )
-          return make('safeInteger', [lower(node.arguments[0])]);
+        if ((spelling === 'Number.isSafeInteger' || spelling === 'Number.isInteger') &&
+            ts.isIdentifier(method.expression) && node.arguments.length === 1 && !ts.isSpreadElement(node.arguments[0])) {
+          const symbol = predicate
+            ? this.checker.resolveName('Number', this.binding.declaration.body, ts.SymbolFlags.Value, false)
+            : this.checker.getSymbolAtLocation(method.expression);
+          const decl = symbol?.valueDeclaration;
+          if (decl && this.program.isSourceFileDefaultLibrary(decl.getSourceFile()))
+            return make(spelling === 'Number.isSafeInteger' ? 'safeInteger' : 'isInteger', [lower(node.arguments[0])]);
+        }
         if (
           !predicate &&
           ts.isIdentifier(method.expression) &&

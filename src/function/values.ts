@@ -1,3 +1,4 @@
+import { toInteger } from './integers.js';
 import { encodedValue, serializeJson, stringValue } from './text.js';
 import { depend, dependencies, floating, gap, integer, literal, scalar } from './scalars.js';
 export { floating } from './scalars.js';
@@ -963,15 +964,12 @@ export function evalExpr(
       if (typeof key !== 'number' || !seq.items) return gap('Optional indexing needs a concrete array index',[seq]);
       return depend(seq.items[key] ?? {type:{kind:'Undefined'},deps:[]},[seq]);
     }
+    case 'toInteger':
+      return toInteger(evaluate(args[0]), hooks, e.loc);
     case 'numberFromString': {
       const arg = evaluate(args[0]);
       if (arg.gap) return arg;
-      if (hooks.language === 'python') {
-        if (arg.sort === 'Int') return arg;
-        if (typeof arg.constant === 'string' && arg.constant.length <= 64 && /^[+-]?[0-9]+$/.test(arg.constant))
-          return depend(integer(arg.constant),[arg]);
-        return gap('Python int conversion requires a modeled integer or decimal string',[arg]);
-      }
+      if (hooks.language === 'python') return toInteger(arg, hooks, e.loc);
       if (arg.sort === 'Float64') return arg;
       return typeof arg.constant === 'string' ? depend(floating(Number(arg.constant)),[arg]) : gap('Number conversion requires a modeled primitive',[arg]);
     }

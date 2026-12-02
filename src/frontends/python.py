@@ -623,8 +623,11 @@ class Lowerer:
                 return expr('isInteger', loc, [self.expression(receiver)])
             if node.func.attr == 'encode' and len(node.args) <= 2 and self.infer(receiver)['kind'] == 'String':
                 return expr('encodeText', loc, [self.expression(receiver)] + [self.expression(arg) for arg in node.args])
-        if raw == 'int' and builtin(raw) and len(node.args)==1 and not node.keywords:
-            return expr('numberFromString',loc,[self.expression(node.args[0])])
+        if raw == 'int' and builtin(raw) and len(node.args) <= 1 and not node.keywords:
+            if not node.args:
+                return expr('int', loc, value='0')
+            if not isinstance(node.args[0], ast.Starred):
+                return expr('toInteger', loc, [self.expression(node.args[0])])
         if isinstance(node.func, ast.Attribute) and not node.keywords and not any(isinstance(a, ast.Starred) for a in node.args):
             receiver = node.func.value
             if self.infer(receiver).get('pythonList'):
