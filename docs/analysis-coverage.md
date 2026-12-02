@@ -2,7 +2,9 @@
 
 ## 2026-12-02 同源复跑
 
-用归档基线的同一批 23 个源码文件复跑，仍有 `unknown` 的函数从 181 个减到 177 个。清掉最后一条诊断的四个函数是 `report.ts::isSource`、`report.ts::archive`、`machine/spec.ts::int` 和 `Analyzer.facts`。这些函数中有些没有显式后置条件。基线有 253 条 `unknown`、70 条 `satisfied`，本轮为 434 条和 76 条。普通读取、缺项、异常、自定义迭代等现在分别出报告，同一函数可能多出几条路径。[逐条基线](../tests/fixtures/unknowns/baseline.jsonl)
+对归档基线的同一批 23 个源码文件，提交 `fb2af87` 复跑后，仍有 `unknown` 的函数从 181 个减到 176 个。清掉最后一条诊断的五个函数是 `report.ts::isSource`、`report.ts::archive`、`machine/spec.ts::int`、`guards.ts::variable` 和 `Analyzer.facts`。部分函数没有显式后置条件。基线有 253 条 `unknown`、70 条 `satisfied`，本轮为 490 条和 76 条，0 条 `violated`。普通读取、缺项、异常、自定义迭代以及 switch 中各个分支现在分别出报告。[逐条基线](../tests/fixtures/unknowns/baseline.jsonl)
+
+原来 `graph.ts::evaluate` 和 `tlc.ts::predicate` 都停在第一条 `switch`。两种语言现通过同一套分支选择规则识别对应的 `switch` 和 `match`。在这两个函数的真实代码中，后续仍会遇到递归表达式缺少摘要、读取动态下标等问题。双语测试验证分支的求值顺序，改错后回放具体的 TS 和 Python 输入。机器模型也用相同的分支展开规则。[双语分支测试](../tests/selection.test.mjs) · [机器测试](../tests/machine.test.mjs)
 
 `isSource` 的双语契约用任意长度的文件名检查五种后缀，并排除 `.d.ts`。工作区中的真实 `src/report.ts::isSource` 也有这条契约，自检结果为 `proved`。删掉对 `.mts` 的支持后，两种语言都能给出具体错判的文件名。Python 的正则还会在末尾换行前匹配，测试单独覆盖了这项差异。[正则回归](../tests/regex.test.mjs)
 
