@@ -231,18 +231,29 @@ export class Solver {
         ...assertions,
         ...check,
     ];
-    // Reachability probes have no caller-visible model or location-specific evidence. Hash the
-    // sliced SMT program: allocating an unrelated term cannot invalidate or duplicate this check.
-    const fingerprint = internalReachability && !Object.keys(observed).length
-      ? createHash('sha256').update(script.join('\n')).digest('hex') : undefined;
-    const prior=fingerprint && this.reachability.get(fingerprint);
-    if (prior) return prior;
-    const first=await this.execute(script,loc);
-    if (fingerprint && first.status!=='unknown') this.reachability.set(fingerprint,first);
     const observations = Object.entries(observed);
-    if (first.status !== 'sat' || !observations.length) return first;
+    const probe = async (program: string[]) => {
+      if (!internalReachability || observations.length) return this.execute(program, loc);
+      const key = createHash('sha256').update(program.join('\n')).digest('hex');
+      const cached = this.reachability.get(key);
+      if (cached) return cached;
+      const result = await this.execute(program, loc);
+      if (result.status !== 'unknown') this.reachability.set(key, result);
+      return result;
+    };
+    const first = await probe(script);
+    // UNSAT survives adding assumptions. A satisfying assignment for a slice
+    // can be incompatible with omitted domains, even when no model is requested.
+    const complete = relevant.size === domain.length;
+    if (first.status === 'unsat' || (complete && (!observations.length || first.status === 'unknown'))) return first;
     for (const [name, sort] of declarations) base.push(declaration(name, sort));
     base.push(...domain.map((term) => `(assert ${term})`), ...assertions);
+    let support = first;
+    if (!observations.length || first.status !== 'sat' || !complete) {
+      const full = await probe([...base, ...check]);
+      if (full.status !== 'sat' || !observations.length) return full;
+      support = full;
+    }
 
     const labels = new Map<string, string>();
     let index = 0;
@@ -259,7 +270,7 @@ export class Solver {
       [...base, ...check, `(get-value (${[...labels.keys()].join(' ')}))`],
       loc,
       labels,
-      first.resultArtifact,
+      support.resultArtifact,
     );
   }
 
