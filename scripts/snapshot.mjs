@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { exec, parallel } from './parallel.mjs';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -51,11 +52,66 @@ function index(directory) {
 }
 try {
   mkdirSync(bundle, { recursive: true });
-  function check(directory, args, cwd=root) {
-    run(process.execPath, [cli, 'check', ...args, '--out', join(bundle, directory)],cwd);
-    return index(directory);
+  function check(directory, args, cwd = root) {
+    return exec(process.execPath, [cli, 'check', ...args, '--out', join(bundle, directory)],
+      { cwd, timeout: 900000, maxBuffer: 64 * 1024 * 1024 });
   }
-  run(process.execPath, ['scripts/bootstrap.mjs', '--out', join(bundle, 'bootstrap')]);
+  const bounds=join(scratch,'rows.json');
+  writeFileSync(bounds, JSON.stringify({targets:{'src/evidence/index.ts::finalizeEvidence':{bounds:{'rows.length':[0,2]}}}}));
+  function mutation(label,file,before,after) {
+    const original=readFileSync(join(root,file),'utf8');
+    assert.equal(original.split(before).length,2,'expected a unique mutation site in '+file);
+    const cwd=join(scratch,'mutants',label);
+    mkdirSync(join(cwd,dirname(file)),{recursive:true});
+    writeFileSync(join(cwd,file),original.replace(before,after));
+    return check(label,[file],cwd);
+  }
+  const config = join(scratch, 'fairness.json');
+  writeFileSync(config, '{"fairness":false}');
+  const acceptance = join(bundle, 'acceptance');
+  const acceptanceTests = readdirSync(join(root, 'tests/acceptance'))
+    .filter((name) => name.endsWith('.test.mjs'))
+    .sort()
+    .map((name) => `tests/acceptance/${name}`);
+  async function testLog(name, files, env = process.env) {
+    const { stdout: log } = await exec(process.execPath, ['--test', '--test-reporter=tap', ...files], {
+      cwd: root,
+      env,
+      encoding: 'utf8',
+      timeout: 900000,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    writeFileSync(join(bundle, name), log);
+    const match = log.match(/^# pass (\d+)$/m);
+    assert.ok(match && /^# fail 0$/m.test(log) && /^# skipped 0$/m.test(log));
+    console.log(`${name}: ${match[1]} passed`);
+    return { file: name, passed: Number(match[1]), sha256: sha(log) };
+  }
+  const suites = [
+    () => testLog(
+      'unit.tap',
+      readdirSync(join(root, 'tests'))
+        .filter((name) => name.endsWith('.test.mjs'))
+        .sort()
+        .map((name) => `tests/${name}`),
+    ),
+    () => testLog('acceptance.tap', [...acceptanceTests, 'tests/machine.test.mjs'], {
+      ...process.env,
+      VERYVERI_ACCEPTANCE_OUT: acceptance,
+      VERYVERI_BOOTSTRAP_OUT: join(bundle, 'bootstrap'),
+    }),
+  ];
+  const [unit, acceptanceLog] = await parallel([
+    ...suites,
+    () => check('finalizer-static',['src/evidence','src/ir.ts','--config',bounds]),
+    () => mutation('mutant-and','src/function/calls.ts',"terms.join(' ')}","terms.join(',')}"),
+    () => mutation('mutant-interval','src/config.ts',
+    '!Number.isSafeInteger(value[0]) ||\n    !Number.isSafeInteger(value[1])','!value.every(Number.isSafeInteger)'),
+    () => check('functions', ['examples/functions']),
+    () => check('machines', ['examples/machines']),
+    () => check('unfair', ['examples/machines/request.py', '--config', config]),
+  ]);
+  const tests = [unit, acceptanceLog];
   renameSync(join(bundle, 'bootstrap/finalizer'), join(bundle, 'repository'));
   const self = index('repository');
   assert.ok(
@@ -73,26 +129,15 @@ try {
     const claims=self.evidence.filter(row=>row.symbol.endsWith('::'+name) && row.judgment==='normal_postcondition');
     assert.ok(claims.some(row=>row.effective_level==='bounded_proved' && row.applicability==='normal return on legal inputs'),name);
   }
-  const bounds=join(scratch,'rows.json');
-  writeFileSync(bounds, JSON.stringify({targets:{'src/evidence/index.ts::finalizeEvidence':{bounds:{'rows.length':[0,2]}}}}));
-  const graphShapes=check('finalizer-static',['src/evidence','src/ir.ts','--config',bounds]);
+  const graphShapes = index('finalizer-static');
   const lengthChecks=graphShapes.evidence.filter(row=>row.symbol.endsWith('::finalizeEvidence') && row.judgment==='normal_postcondition');
   assert.ok(lengthChecks.some(row=>row.bounds['rows.length'][1]===0 && row.effective_level==='bounded_proved'));
-  function mutation(label,file,before,after) {
-    const original=readFileSync(join(root,file),'utf8');
-    assert.equal(original.split(before).length,2,'expected a unique mutation site in '+file);
-    const cwd=join(scratch,'mutants',label);
-    mkdirSync(join(cwd,dirname(file)),{recursive:true});
-    writeFileSync(join(cwd,file),original.replace(before,after));
-    return check(label,[file],cwd);
-  }
-  const joinMutant=mutation('mutant-and','src/function/calls.ts',"terms.join(' ')}","terms.join(',')}");
+  const joinMutant = index('mutant-and');
   assert.ok(joinMutant.evidence.some(e=>e.symbol.endsWith('::and') && e.counterexample?.inputs.terms?.length===2));
-  const intervalMutant=mutation('mutant-interval','src/config.ts',
-    '!Number.isSafeInteger(value[0]) ||\n    !Number.isSafeInteger(value[1])','!value.every(Number.isSafeInteger)');
+  const intervalMutant = index('mutant-interval');
   assert.ok(intervalMutant.evidence.some(e=>e.symbol.endsWith('::interval') &&
     e.counterexample?.inputs.value?.length===2 && e.counterexample.inputs.value.every(v=>v?.type==='hole')));
-  const functions = check('functions', ['examples/functions']);
+  const functions = index('functions');
   assert.ok(functions.evidence.some((e) => e.policy_result === 'violated' && e.judgment === 'division_domain'));
   assert.ok(
     functions.evidence.some(
@@ -104,14 +149,12 @@ try {
       (e) => e.symbol.endsWith('withdraw.py::withdraw') && e.effective_level === 'bounded_proved',
     ),
   );
-  const machines = check('machines', ['examples/machines']);
+  const machines = index('machines');
   const machineRows = machines.evidence.filter((e) => ['Invariant', 'Temporal'].includes(e.judgment));
   assert.ok(machineRows.some((e) => e.counterexample?.steps === 0));
   assert.ok(machineRows.some((e) => e.counterexample?.steps === 2));
   assert.ok(machineRows.some((e) => e.judgment === 'Temporal' && e.effective_level === 'bounded_proved'));
-  const config = join(scratch, 'fairness.json');
-  writeFileSync(config, '{"fairness":false}');
-  const unfair = check('unfair', ['examples/machines/request.py', '--config', config]);
+  const unfair = index('unfair');
   assert.ok(unfair.evidence.some((e) => e.counterexample?.cycle?.length));
   for (const label of [
     'implementation',
@@ -121,38 +164,6 @@ try {
     'composition',
   ])
     index(`bootstrap/${label}`);
-  const acceptance = join(bundle, 'acceptance');
-  const acceptanceTests = readdirSync(join(root, 'tests/acceptance'))
-    .filter((name) => name.endsWith('.test.mjs'))
-    .sort()
-    .map((name) => `tests/acceptance/${name}`);
-  function testLog(name, files, env = process.env) {
-    const log = execFileSync(process.execPath, ['--test', '--test-reporter=tap', ...files], {
-      cwd: root,
-      env,
-      encoding: 'utf8',
-      timeout: 900000,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    writeFileSync(join(bundle, name), log);
-    const match = log.match(/^# pass (\d+)$/m);
-    assert.ok(match && /^# fail 0$/m.test(log) && /^# skipped 0$/m.test(log));
-    console.log(`${name}: ${match[1]} passed`);
-    return { file: name, passed: Number(match[1]), sha256: sha(log) };
-  }
-  const tests = [
-    testLog(
-      'unit.tap',
-      readdirSync(join(root, 'tests'))
-        .filter((name) => name.endsWith('.test.mjs'))
-        .sort()
-        .map((name) => `tests/${name}`),
-    ),
-    testLog('acceptance.tap', [...acceptanceTests, 'tests/machine.test.mjs'], {
-      ...process.env,
-      VERYVERI_ACCEPTANCE_OUT: acceptance,
-    }),
-  ];
   for (const name of readdirSync(acceptance).sort()) index(`acceptance/${name}`);
   for (const [path, source] of Object.entries(self.sources))
     assert.equal(sha(readFileSync(join(root, path))), source.sha256, `source changed during checks: ${path}`);

@@ -11,14 +11,16 @@ export interface Loc {
 export type Type =
   | { kind: 'Int' | 'Bool' | 'Float64' | 'String' | 'Unknown' | 'Opaque' | 'Never' | 'Null' | 'Undefined' }
   | { kind: 'TypeScriptNode'; kinds: number[] }
-  | { kind: 'PythonAST' | 'NonNumber' | 'Hole' }
+  | { kind: 'PythonAST'; classes?: string[] }
+  | { kind: 'NonNumber' | 'Hole' }
   | { kind: 'RuntimeTag'; tag: 'function' | 'symbol' | 'object' }
   | { kind: 'Literal'; values: (string | number | boolean)[] }
   | {
       kind: 'Record';
       fields: Record<string, Type>;
       mutable: boolean;
-      astClass?: 'Name' | 'Attribute' | 'Other';
+      astClass?: string;
+      excludedAstClasses?: string[];
       syntaxKind?: number | 'other';
       excludedKinds?: number[];
     }
@@ -29,17 +31,46 @@ export type Type =
       length?: number;
       elements?: Type[];
       pythonList?: boolean;
+      stringDictionary?: boolean;
     };
+
+export type AstKindTest =
+  | { language: 'typescript'; kinds: number[] }
+  | { language: 'python'; classes: string[] };
+
+export interface RegexSpec {
+  method: string;
+  pattern: string;
+  flags?: string;
+  replacement?: 'text' | 'spaces' | 'hexCodePoint';
+}
+
+export interface AstParseOptions {
+  mode?: 'eval' | 'exec' | 'single';
+  feature_version?: [number,number];
+}
 
 /** Integers retain their decimal spelling. Field and call nodes carry a name in value. */
 export interface Expr {
+  /** Distinguish adjacent Python surrogate code points from a single astral scalar in JSON. */
+  codePoints?: number[];
   argNames?: string[];
   awaited?: boolean;
   op: string;
   args: Expr[];
+  regex?: RegexSpec;
+  nodeTest?: AstKindTest;
+  parseOptions?: AstParseOptions;
   value?: string | boolean;
   type?: Type;
   loc: Loc;
+}
+
+// Older emitted IR stores the same predicate as a comma-separated op argument.
+export function astKindTest(e: Expr): AstKindTest | undefined {
+  if (e.op === 'nodeIs') return e.nodeTest;
+  if (e.op === 'tsKind') return {language:'typescript',kinds:String(e.value).split(',').map(Number)};
+  if (e.op === 'astIs') return {language:'python',classes:String(e.value).split(',')};
 }
 
 export interface Stmt {
@@ -102,7 +133,15 @@ export interface Fn {
   effect: string;
 }
 
+export interface ModuleBinding {
+  initializer: Expr;
+  exported: boolean;
+  uses: ('readMember' | 'other')[];
+}
+
 export interface SourceIR {
+  globals?: Record<string, Expr>;
+  moduleBindings?: Record<string, ModuleBinding>;
   version: 1;
   sourceVersion?: string;
   file: string;

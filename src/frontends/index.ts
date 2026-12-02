@@ -1,3 +1,4 @@
+import { resolveModuleBindings } from '../function/module-bindings.js';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -66,6 +67,7 @@ export function extract(files: string[], sources: Map<string, string>): SourceIR
     const version = createHash('sha256')
       .update(snapshots.get(path.resolve(file))!)
       .digest('hex');
+    resolveModuleBindings(result);
     stampRanges(result, version);
     return Object.assign(result, { sourceVersion: version });
   });

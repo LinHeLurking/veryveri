@@ -1,0 +1,27 @@
+{
+  "source": "src/function/values.ts",
+  "sha256": "2c720c8e73748c0763764439a1bd3472e8125dc80ee3ee6c869d0bb3f4b66871",
+  "site": 500,
+  "symbol": "src/function/values.ts::runtimeTest",
+  "reason": "Unsupported type Option at x.runtimeKind",
+  "examples": [
+    {
+      "id": "claim-25657cc979ad5aa2c6711f5f-19dc6f0072",
+      "path": "(= v0_op \"typeof\")",
+      "scope": "declared input types (tagName: {\"kind\":\"String\"})",
+      "tagType": "String"
+    },
+    {
+      "id": "claim-657f2fff2454f05fa5962959-74b6043116",
+      "path": "(= v0_op \"typeof\")",
+      "scope": "declared input types (tagName: {\"kind\":\"Bool\"})",
+      "tagType": "Bool"
+    },
+    {
+      "id": "claim-4d82baced3caaef163382072-a0c2a07e43",
+      "path": "(= v0_op \"typeof\")",
+      "scope": "declared input types (tagName: {\"kind\":\"Undefined\"})",
+      "tagType": "Undefined"
+    }
+  ]
+}

@@ -9,6 +9,11 @@ from pathlib import PurePosixPath
 
 
 UNKNOWN = {"kind": "Unknown"}
+# These ASDL constructors are disjoint on standard, well-formed CPython trees.
+AST_CLASSES = {'Name','Attribute','Constant','UnaryOp','USub','UAdd','Not','Invert','AnnAssign',
+               'Assign','ClassDef','FunctionDef','AsyncFunctionDef','Expr','Call','Import','ImportFrom',
+               'Pass','Tuple','Module','Return','arg'}
+
 PRIMITIVES = {"int": "Int", "bool": "Bool", "float": "Float64", "str": "String",
               "typing.Never": "Never", "typing.NoReturn": "Never"}
 CONTAINERS = {"list": "Seq", "typing.List": "Seq", "typing.Sequence": "Seq",
@@ -20,7 +25,8 @@ DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 # The exception executor matches these built-ins by name. User constructors and
 # more specific class hierarchies can run arbitrary code or change dispatch.
 EXCEPTIONS = {'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'TypeError',
-              'AssertionError', 'ZeroDivisionError', 'IndexError', 'KeyError', 'OverflowError'}
+              'AssertionError', 'ArithmeticError', 'ZeroDivisionError', 'LookupError', 'IndexError', 'KeyError',
+              'OverflowError', 'UnicodeError', 'UnicodeEncodeError', 'StopIteration'}
 
 
 def spelling(node: ast.AST) -> str:
@@ -45,7 +51,10 @@ def scope_nodes(fn):
     while pending:
         node = pending.pop()
         yield node
-        if not isinstance(node, DEFS + (ast.ClassDef, ast.Lambda)):
+        if isinstance(node, ast.comprehension):
+            # The target binds in the comprehension's own scope.
+            pending.extend([node.iter, *node.ifs])
+        elif not isinstance(node, DEFS + (ast.ClassDef, ast.Lambda)):
             pending.extend(ast.iter_child_nodes(node))
 
 
@@ -76,6 +85,29 @@ def expr(op, loc, args=(), **props):
 
 def utf16(text):
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def regex_replacement(node, builtin):
+    if not isinstance(node, ast.Lambda):
+        return 'text'
+    args = node.args
+    if (len(args.args) != 1 or args.defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs):
+        return None
+    name = args.args[0].arg
+    def group(term, index):
+        return (isinstance(term, ast.Subscript) and isinstance(term.value, ast.Name) and term.value.id == name
+                and isinstance(term.slice, ast.Constant) and type(term.slice.value) is int and term.slice.value == index)
+    def call(term, func, arity):
+        return (isinstance(term, ast.Call) and isinstance(term.func, ast.Name) and term.func.id == func and name != func
+                and builtin(func) and len(term.args) == arity and not term.keywords)
+    body = node.body
+    if (isinstance(body, ast.BinOp) and isinstance(body.op, ast.Mult) and isinstance(body.left, ast.Constant)
+            and body.left.value == ' ' and call(body.right,'len',1) and group(body.right.args[0],0)):
+        return 'spaces'
+    if call(body,'chr',1) and call(body.args[0],'int',2):
+        code, base = body.args[0].args
+        if group(code,1) and isinstance(base,ast.Constant) and type(base.value) is int and base.value == 16:
+            return 'hexCodePoint'
 
 
 class Source:
@@ -183,6 +215,7 @@ class Project:
     def __init__(self, sources):
         self.functions = {}
         self.records = {}
+        self.modules = {src.module for src in sources}
         for src in sources:
             src.index()
             for name, fn in src.definitions.items():
@@ -205,9 +238,17 @@ class Project:
                 node = ast.parse(node.value, mode='eval').body
             except (SyntaxError, ValueError):
                 return UNKNOWN
+        if isinstance(node, ast.Constant) and node.value is None:
+            return dict(kind='Null')
         name = src.expand(spelling(node))
-        if name == 'ast.AST':
-            return dict(kind='PythonAST')
+        base = src.expand(spelling(node.value)) if isinstance(node, ast.Subscript) else name
+        if base in ('typing.Callable', 'collections.abc.Callable') and base.split('.')[0] not in self.modules:
+            return dict(kind='RuntimeTag', tag='function')
+        if 'ast' not in self.modules:
+            if name == 'ast.AST':
+                return dict(kind='PythonAST')
+            if name.startswith('ast.') and name[4:] in AST_CLASSES:
+                return dict(kind='PythonAST',classes=[name[4:]])
         if name in PRIMITIVES:
             return dict(kind=PRIMITIVES[name])
         if name in self.records and name not in seen:
@@ -254,8 +295,12 @@ class Lowerer:
         self.locals = set()
         self.globals = set()
         self.effects = set()
+        self.parsed_literal = False
         self.callees = set()
         self.synthetic = []
+        self.nested = []
+        self.local_calls = {}
+        self.lambda_names = set()
         self.generator = False
         if fn:
             self.params = [dict(name=p.arg, type=project.type(src, p.annotation)) for p in
@@ -269,6 +314,9 @@ class Lowerer:
             self.types.update({p['name']: p['type'] for p in self.params})
             self.locals.update(self.types)
             for item in scope_nodes(fn):
+                if isinstance(item, (ast.Assign, ast.AnnAssign)) and isinstance(item.value, ast.Lambda):
+                    targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+                    self.lambda_names.update(target.id for target in targets if isinstance(target, ast.Name))
                 if isinstance(item, (ast.Yield, ast.YieldFrom)):
                     self.generator = True
                 if isinstance(item, DEFS + (ast.ClassDef,)):
@@ -307,6 +355,104 @@ class Lowerer:
             return dict(kind='unsupported', loc=loc, reason=message)
         return expr('unsupported', loc, value=message)
 
+    def comprehension(self, node, mode, level=0):
+        gen = node.generators[level]
+        enumerated = (isinstance(gen.iter, ast.Call) and spelling(gen.iter.func) == 'enumerate'
+                      and 'enumerate' not in self.locals | self.src.bindings and not gen.iter.keywords
+                      and len(gen.iter.args) == 1 and isinstance(gen.target, (ast.Tuple, ast.List))
+                      and len(gen.target.elts) == 2 and all(isinstance(t, ast.Name) for t in gen.target.elts))
+        unpacked = (not enumerated and isinstance(gen.target, (ast.Tuple, ast.List))
+                    and all(isinstance(t, ast.Name) for t in gen.target.elts))
+        if gen.is_async or not (isinstance(gen.target, ast.Name) or enumerated or unpacked):
+            return self.unsupported(node, 'comprehension needs a synchronous iterator and a modeled target')
+        # The iterable is evaluated before binding this level's target.
+        iterator = gen.iter.args[0] if enumerated else gen.iter
+        iterable = self.expression(iterator)
+        element_types = self.infer(iterator).get('items', [])
+        if enumerated:
+            names = [t.id for t in reversed(gen.target.elts)]
+        elif unpacked:
+            names = [t.id for t in gen.target.elts]
+        else:
+            names = [gen.target.id]
+        if len(set(names)) != len(names):
+            return self.unsupported(node, 'repeated comprehension target')
+        loc = self.src.loc(gen.target)
+        prior_locals, prior_types, prior_calls = self.locals, self.types, self.local_calls
+        self.locals = prior_locals | set(names)
+        self.types = dict(prior_types)
+        for name in names:
+            self.types[name] = UNKNOWN
+        if not unpacked:
+            self.types[names[0]] = element_types[0] if len(element_types) == 1 else UNKNOWN
+        if enumerated:
+            self.types[names[1]] = dict(kind='Int')
+        self.local_calls = {k: v for k, v in prior_calls.items() if k not in names}
+        seq = lambda items: expr('sequence', loc, items, type=dict(kind='Seq', items=[], pythonList=True))
+        terminal = level + 1 == len(node.generators)
+        guards = [self.expression(test) for test in gen.ifs]
+        if terminal:
+            body = self.expression(node.elt)
+            if mode in ('set', 'dict'):
+                body = expr('hashableItem' if mode == 'set' else 'mappingItem', self.src.loc(node.elt), [body])
+        else:
+            body = self.comprehension(node, mode, level + 1)
+        if mode in ('every', 'some'):
+            method = mode
+            skipped = expr('bool', loc, value=mode == 'every')
+        else:
+            if mode == 'firstMatch':
+                method = 'firstMatch'
+            else:
+                method = 'map' if terminal and not guards else 'flatMap'
+            if terminal and method != 'map':
+                body = seq([body])
+            skipped = seq([])
+        for guard in reversed(guards):
+            body = expr('callbackIf', guard['loc'], [guard, body, skipped])
+        if unpacked:
+            name = '#tuple' + str(loc['line']) + '_' + str(loc['column'])
+            unpack = expr('lambda', loc, [body], argNames=names)
+            body = expr('unpackCallback', loc, [expr('var', loc, value=name), unpack])
+            names = [name]
+        if isinstance(node, ast.GeneratorExp):
+            # PEP 479 turns StopIteration escaping the generator body into RuntimeError.
+            body = expr('generatorYield', loc, [body])
+        callback = expr('lambda', loc, [body], value=names[0], argNames=names)
+        self.locals, self.types, self.local_calls = prior_locals, prior_types, prior_calls
+        return expr('method', self.src.loc(node), [iterable, callback], value=method)
+
+    def mapped(self, node, method):
+        if (not isinstance(node, ast.Call) or spelling(node.func) != 'map' or 'map' in self.locals | self.src.bindings
+                or node.keywords or len(node.args) != 2 or not isinstance(node.args[0], (ast.Name, ast.Lambda))):
+            return
+        fn, items = node.args
+        loc = self.src.loc(node)
+        if isinstance(fn, ast.Lambda) or fn.id in self.lambda_names:
+            callback = self.expression(fn)
+        elif fn.id == 'str' and fn.id not in self.locals | self.src.bindings:
+            body = expr('toString', loc, [expr('var', loc, value='#item')])
+            callback = expr('lambda', loc, [body], value='#item')
+        else:
+            name = self.local_calls.get(fn.id)
+            if not name:
+                target = self.project.functions.get(self.resolve(fn))
+                if not target or target[2].decorator_list:
+                    return
+                name = target[0].file + '::' + target[1]
+            self.callees.add(name)
+            callback = expr('callback', self.src.loc(fn), value=name)
+        return expr('method', loc, [self.expression(items), callback], value=method)
+
+    def materialize(self, node):
+        if isinstance(node, ast.Call) and spelling(node.func) in ('enumerate','reversed') and len(node.args) == 1 and not node.keywords:
+            name = spelling(node.func)
+            if name not in self.locals | self.src.bindings:
+                return expr('pyEnumerate' if name == 'enumerate' else 'reverseCopy', self.src.loc(node), [self.expression(node.args[0])])
+        if isinstance(node, ast.GeneratorExp):
+            return self.comprehension(node, 'list')
+        return self.mapped(node, 'map') or self.expression(node)
+
     def expression(self, node):
         loc = self.src.loc(node)
         if isinstance(node, ast.Constant):
@@ -323,9 +469,39 @@ class Lowerer:
             if type(value) == float:
                 return expr('float', loc, value=repr(value), type=dict(kind='Float64'))
             if type(value) == str:
+                if re.search(r'[\ud800-\udbff][\udc00-\udfff]', value):
+                    return expr('str', loc, value=value, codePoints=[ord(c) for c in value])
                 return expr('str', loc, value=value)
+        if isinstance(node, ast.SetComp):
+            return expr('fromIterable', loc, [self.comprehension(node, 'set')], type=dict(kind='Set', items=[]))
+        if isinstance(node, ast.Lambda):
+            params = node.args
+            if not (params.vararg or params.kwarg or params.defaults or params.kwonlyargs):
+                names = [p.arg for p in params.posonlyargs + params.args]
+                saved = self.locals, self.types, self.local_calls
+                self.locals = self.locals | set(names)
+                self.types = {**self.types, **{name: UNKNOWN for name in names}}
+                self.local_calls = {n:symbol for n,symbol in self.local_calls.items() if n not in names}
+                body = self.expression(node.body)
+                self.locals, self.types, self.local_calls = saved
+                return expr('closure', loc, [body], argNames=names)
+        if isinstance(node, ast.ListComp):
+            return self.comprehension(node, 'list')
+        if isinstance(node, ast.Set):
+            return expr('fromIterable', loc, [expr('sequence', loc, [self.expression(v) for v in node.elts])], type=dict(kind='Set', items=[]))
+        if isinstance(node, ast.Dict) and all(k is None or isinstance(k, ast.Constant) and type(k.value) is str for k in node.keys):
+            return expr('dict', loc, [expr('dictSpread', self.src.loc(v), [self.expression(v)]) if k is None else expr('fieldInit', self.src.loc(k), [self.expression(v)], value=k.value)
+                                      for k, v in zip(node.keys, node.values)])
+        if isinstance(node, ast.Starred):
+            return expr('spread', loc, [self.expression(node.value)])
+        if isinstance(node, ast.Tuple):
+            return expr('sequence', loc, [self.expression(v) for v in node.elts], type=dict(kind='Seq', items=[]))
         if isinstance(node, ast.List):
             return expr('sequence', loc, [self.expression(v) for v in node.elts], type=dict(kind='Seq', items=[], pythonList=True))
+        if isinstance(node, ast.Subscript) and isinstance(node.slice,ast.Slice) and node.slice.step is None:
+            start = self.expression(node.slice.lower) if node.slice.lower else expr('null',loc)
+            stop = self.expression(node.slice.upper) if node.slice.upper else expr('null',loc)
+            return expr('sequenceSlice',loc,[self.expression(node.value),start,stop])
         if isinstance(node, ast.Subscript):
             return expr('index', loc, [self.expression(node.value), self.expression(node.slice)], value='python')
         if isinstance(node, ast.Await):
@@ -340,8 +516,12 @@ class Lowerer:
         if isinstance(node, ast.Name):
             if not self.contract and node.id not in self.locals and node.id in self.src.bindings:
                 self.effects.add('global_state')
+            if node.id not in self.locals and node.id not in self.globals and node.id not in self.src.rebound and node.id in self.src.result['globals']:
+                return expr('moduleRef', loc, value=node.id)
             return expr('var', loc, value=node.id)
         if isinstance(node, ast.Attribute):
+            if node.attr == '__name__' and isinstance(node.value,ast.Attribute) and node.value.attr=='__class__':
+                return expr('astClassName',loc,[self.expression(node.value.value)])
             return expr('field', loc, [self.expression(node.value)], value=node.attr)
         if isinstance(node, ast.BinOp) and type(node.op) in BINARY:
             return expr(BINARY[type(node.op)], loc, [self.expression(node.left), self.expression(node.right)])
@@ -350,11 +530,7 @@ class Lowerer:
                 return expr('not' if isinstance(node.op, ast.Not) else 'neg', loc, [self.expression(node.operand)])
         if isinstance(node, ast.BoolOp):
             op = 'and' if isinstance(node.op, ast.And) else 'or'
-            first, *rest = node.values
-            result = self.expression(first)
-            for val in rest:
-                result = expr(op, loc, [result, self.expression(val)])
-            return result
+            return expr(op, loc, [self.expression(item) for item in node.values])
         if isinstance(node, ast.Compare):
             # Desugaring a chained comparison must not repeat an effectful operand.
             if any(not isinstance(n, (ast.Constant, ast.Name, ast.Attribute)) for n in node.comparators[:-1]):
@@ -365,6 +541,8 @@ class Lowerer:
                 operator = COMPARE.get(type(op))
                 if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(right, ast.Constant) and right.value is None:
                     operator = '==' if isinstance(op, ast.Is) else '!='
+                if isinstance(op, (ast.In, ast.NotIn)):
+                    operator = 'contains' if isinstance(op, ast.In) else 'notContains'
                 if not operator:
                     return self.unsupported(node, 'unsupported comparison ' + type(op).__name__)
                 pair = expr(operator, loc, [self.expression(left), self.expression(right)])
@@ -377,15 +555,151 @@ class Lowerer:
             return self.call(node, loc)
         return self.unsupported(node, 'unsupported Python expression ' + type(node).__name__)
 
+    def parse_tree(self, node, loc):
+        if len(node.args)!=1 or isinstance(node.args[0],ast.Starred):
+            return self.unsupported(node,'ast.parse needs one source argument')
+        options = {}
+        for option in node.keywords:
+            if option.arg not in ('mode','feature_version') or option.arg in options:
+                return self.unsupported(node,'ast.parse options need a modeled literal value')
+            arg = option.value
+            if (option.arg == 'mode' and isinstance(arg,ast.Constant) and arg.value in ('eval','exec','single')):
+                options[option.arg] = arg.value
+            elif (option.arg == 'feature_version' and isinstance(arg,ast.Tuple) and len(arg.elts)==2
+                  and all(isinstance(n,ast.Constant) and type(n.value) is int and 0<=n.value<=99 for n in arg.elts)):
+                options[option.arg] = tuple(n.value for n in arg.elts)
+            else:
+                return self.unsupported(node,'ast.parse options need a modeled literal value')
+        self.parsed_literal = True
+        return expr('parseAst',loc,[self.expression(node.args[0])],parseOptions=options)
+
     def call(self, node, loc):
         target = self.resolve(node.func)
         raw = spelling(node.func)
+        if ((isinstance(node.func, ast.Lambda) or isinstance(node.func, ast.Name) and raw in self.lambda_names)
+                and not node.keywords and not any(isinstance(a, ast.Starred) for a in node.args)):
+            return expr('invoke', loc, [self.expression(node.func), *[self.expression(a) for a in node.args]])
         builtin = lambda name: name not in self.locals and name not in self.src.bindings
+        if isinstance(node.func,ast.Attribute) and node.func.attr=='hexdigest' and not node.args and not node.keywords:
+            call=node.func.value
+            if (isinstance(call,ast.Call) and self.resolve(call.func)=='hashlib.sha256' and 'hashlib' not in self.project.modules
+                    and len(call.args)==1 and not call.keywords and not isinstance(call.args[0],ast.Starred)):
+                return expr('sha256Hex',loc,[self.expression(call.args[0])])
+        if raw=='str' and builtin(raw) and len(node.args)==1 and not node.keywords:
+            parent=node.args[0]
+            if isinstance(parent,ast.Attribute) and parent.attr=='parent':
+                call=parent.value
+                if (isinstance(call,ast.Call) and self.resolve(call.func)=='pathlib.Path' and 'pathlib' not in self.project.modules
+                        and len(call.args)==1 and not call.keywords and not isinstance(call.args[0],ast.Starred)):
+                    return expr('pathParent',loc,[self.expression(call.args[0])])
+        if target == 'ast.parse' and 'ast' not in self.project.modules:
+            return self.parse_tree(node,loc)
+        method = target[3:] if target.startswith('re.') and 're' not in self.project.modules else ''
+        if (method in ('match','fullmatch','search','split','findall','sub') and not node.keywords
+                and len(node.args) == (3 if method == 'sub' else 2)
+                and isinstance(node.args[0],ast.Constant) and type(node.args[0].value) is str
+                and not any(isinstance(a, ast.Starred) for a in node.args)):
+            spec = dict(method=method,pattern=node.args[0].value)
+            args = [self.expression(node.args[-1])]
+            if method == 'sub':
+                mode = regex_replacement(node.args[1],builtin)
+                if not mode:
+                    return self.unsupported(node,'unsupported regular expression replacement callback')
+                spec['replacement'] = mode
+                if mode == 'text':
+                    # Preserve Python's evaluation order for a computed replacement.
+                    if not isinstance(node.args[1],ast.Constant) or type(node.args[1].value) is not str:
+                        return self.unsupported(node,'regular expression replacement needs a literal or modeled callback')
+                    args.append(self.expression(node.args[1]))
+            return expr('regex',loc,args,regex=spec)
+        if (target == 'json.dumps' and 'json' not in self.project.modules
+                and len(node.args) == 1 and not isinstance(node.args[0], ast.Starred)
+                and all(k.arg in ('sort_keys', 'separators') for k in node.keywords)):
+            return expr('jsonStringify', loc, [self.expression(node.args[0])] + [self.expression(k.value) for k in node.keywords],
+                        argNames=[k.arg for k in node.keywords])
+        if isinstance(node.func, ast.Attribute) and not node.keywords and not any(isinstance(a, ast.Starred) for a in node.args):
+            receiver = node.func.value
+            if node.func.attr == 'is_integer' and not node.args and self.infer(receiver)['kind'] == 'Float64':
+                return expr('isInteger', loc, [self.expression(receiver)])
+            if node.func.attr == 'encode' and len(node.args) <= 2 and self.infer(receiver)['kind'] == 'String':
+                return expr('encodeText', loc, [self.expression(receiver)] + [self.expression(arg) for arg in node.args])
+        if raw == 'int' and builtin(raw) and len(node.args)==1 and not node.keywords:
+            return expr('numberFromString',loc,[self.expression(node.args[0])])
+        if isinstance(node.func, ast.Attribute) and not node.keywords and not any(isinstance(a, ast.Starred) for a in node.args):
+            receiver = node.func.value
+            if self.infer(receiver).get('pythonList'):
+                if node.func.attr in ('append','extend') and len(node.args)==1:
+                    additions=self.expression(node.args[0])
+                    if node.func.attr == 'extend':
+                        additions=expr('spread',loc,[additions])
+                    self.effects.add('input_mutation')
+                    return expr('appendItems',loc,[self.expression(receiver),expr('sequence',loc,[additions])])
+                if node.func.attr == 'sort' and not node.args:
+                    self.effects.add('input_mutation')
+                    return expr('sortSequence',loc,[self.expression(receiver)])
+            known_dict = self.infer(receiver)['kind'] == 'Map' or isinstance(receiver, ast.Dict)
+            if isinstance(receiver, ast.Call) and spelling(receiver.func) in ('dict', 'dict.fromkeys') and builtin('dict'):
+                known_dict = True
+            if known_dict and node.func.attr in ('get','keys','values','items') and (node.func.attr == 'get' or not node.args):
+                # Only immediate get returns a snapshot; dictionary views must remain live.
+                return expr('pyDict' + node.func.attr.title(), loc, [self.expression(receiver)] + [self.expression(a) for a in node.args])
+            method = {'join':'pyJoin', 'split':'pySplit', 'startswith':'startsWith', 'endswith':'endsWith', 'strip':'pyStrip', 'partition':'pyPartition', 'removesuffix':'pyRemoveSuffix'}.get(node.func.attr)
+            if method and (self.infer(node.func.value)['kind'] == 'String' or isinstance(node.func.value, ast.Constant) and type(node.func.value.value) is str):
+                return expr('method', loc, [self.expression(node.func.value)] + [self.materialize(a) if method == 'pyJoin' else self.expression(a) for a in node.args], value=method)
+        if raw in self.local_calls and not node.keywords and not any(isinstance(a, ast.Starred) for a in node.args):
+            return expr('call', loc, [self.expression(a) for a in node.args], value=self.local_calls[raw])
         if not node.keywords and builtin(raw):
+            if raw == 'callable' and len(node.args) == 1:
+                return expr('isCallable', loc, [self.expression(node.args[0])])
+            if raw in ('list', 'any', 'all') and len(node.args) == 1:
+                arg = node.args[0]
+                mode = {'list': 'list', 'any': 'some', 'all': 'every'}[raw]
+                if isinstance(arg, ast.GeneratorExp):
+                    return self.comprehension(arg, mode)
+                mapped = self.mapped(arg, 'map' if raw == 'list' else mode)
+                if mapped:
+                    return mapped
+                if raw != 'list':
+                    item = expr('var', loc, value='#item')
+                    return expr('method', loc, [self.expression(arg), expr('lambda', loc, [item], value='#item')], value=mode)
+            if (raw == 'next' and len(node.args) in (1, 2) and isinstance(node.args[0], ast.GeneratorExp)
+                    and len(node.args[0].generators) == 1 and (len(node.args) == 1 or isinstance(node.args[1], ast.Constant))):
+                step = self.comprehension(node.args[0], 'firstMatch')
+                if step['op'] == 'method' and len(node.args) == 2:
+                    step['args'].append(self.expression(node.args[1]))
+                return step
+            if raw == 'dict' and len(node.args) <= 1:
+                entries = [self.comprehension(a, 'dict') if isinstance(a, ast.GeneratorExp) else self.expression(a) for a in node.args]
+                return expr('dictFrom' if node.args else 'dict', loc, entries)
+            if raw == 'dict.fromkeys' and builtin('dict') and 1 <= len(node.args) <= 2:
+                keys, *default = node.args
+                # Python evaluates the default before consuming the generator.
+                # A literal default permits lowering its iteration immediately.
+                if isinstance(keys, ast.GeneratorExp) and (not default or isinstance(default[0], ast.Constant)):
+                    return expr('dictFromKeys', loc, [self.comprehension(keys, 'set')] +
+                                [self.expression(a) for a in default])
+                return expr('dictFromKeys', loc, [self.expression(a) for a in node.args])
+            if raw == 'list' and len(node.args) == 1:
+                return expr('arrayFrom', loc, [self.materialize(node.args[0])])
+            if raw == 'set' and len(node.args) <= 1:
+                entries = [self.comprehension(a, 'set') if isinstance(a, ast.GeneratorExp) else self.expression(a) for a in node.args]
+                return expr('fromIterable' if node.args else 'emptySet', loc, entries,
+                            type=dict(kind='Set', items=[]))
+            if raw == 'str' and len(node.args) <= 1:
+                return expr('toString', loc, [self.expression(a) for a in node.args])
+            if raw == 'bool' and len(node.args) == 1:
+                return expr('truth', loc, [self.expression(node.args[0])])
             if raw == 'len' and len(node.args) == 1:
-                return expr('len', loc, [self.expression(node.args[0])])
-            if raw == 'isinstance' and len(node.args) == 2 and self.resolve(node.args[1]) in ('ast.Name','ast.Attribute'):
-                return expr('astIs',loc,[self.expression(node.args[0])],value=self.resolve(node.args[1]).split('.')[1])
+                arg = node.args[0]
+                if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == 'keys'
+                        and not arg.args and not arg.keywords):
+                    return expr('pyKeyCount', loc, [self.expression(arg.func.value)], value=str(sys.maxsize))
+                return expr('len', loc, [self.expression(node.args[0])], value=str(sys.maxsize))
+            if raw == 'isinstance' and len(node.args) == 2 and 'ast' not in self.project.modules:
+                kinds = node.args[1].elts if isinstance(node.args[1],ast.Tuple) else [node.args[1]]
+                classes = [self.resolve(k) for k in kinds]
+                if classes and all(c.startswith('ast.') and c[4:] in AST_CLASSES for c in classes):
+                    return expr('nodeIs',loc,[self.expression(node.args[0])],nodeTest=dict(language='python',classes=[c[4:] for c in classes]))
             if raw == 'isinstance' and len(node.args) == 2 and isinstance(node.args[1], ast.Name):
                 tag = node.args[1].id
                 if tag in ('bool', 'int', 'str', 'float', 'list') and builtin(tag):
@@ -438,10 +752,23 @@ class Lowerer:
         return expr('fieldInit', self.src.loc(node), [self.expression(node)], value=name)
 
     def infer(self, node):
+        if isinstance(node, ast.ListComp):
+            return dict(kind='Seq',items=[],pythonList=True)
+        if isinstance(node, ast.Call) and self.resolve(node.func) == 'json.dumps' and 'json' not in self.project.modules:
+            return dict(kind='String')
+        if isinstance(node, (ast.List, ast.Tuple)):
+            types = [self.infer(item) for item in node.elts]
+            items = [types[0]] if types and all(t == types[0] for t in types) else []
+            return dict(kind='Seq', items=items, pythonList=isinstance(node, ast.List))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and self.infer(node.func.value)['kind'] == 'String':
+            if node.func.attr in ('split', 'partition'):
+                return dict(kind='Seq', items=[dict(kind='String')], pythonList=node.func.attr == 'split')
         if isinstance(node, ast.Name):
             return self.types.get(node.id, UNKNOWN)
         if isinstance(node, ast.Constant):
             return dict(kind=PRIMITIVES.get(type(node.value).__name__, 'Unknown'))
+        if isinstance(node, ast.Dict):
+            return dict(kind='Map', items=[])
         if isinstance(node, ast.Attribute):
             return self.infer(node.value).get('fields', {}).get(node.attr, UNKNOWN)
         if isinstance(node, (ast.Compare, ast.UnaryOp)):
@@ -461,7 +788,7 @@ class Lowerer:
                 return self.project.type(self.src, node.func)
         return UNKNOWN
 
-    def predicate(self, text, line, col, rename=None):
+    def predicate(self, text, line, col, return_type, rename=None):
         try:
             tree = ast.parse(text, mode='eval').body
         except (SyntaxError, ValueError) as error:
@@ -481,9 +808,12 @@ class Lowerer:
             if rename and isinstance(node, ast.Name) and node.id == rename:
                 node.id = 'result'
         self.contract = True
+        scope_types = self.types
+        self.types = {**scope_types, 'result': return_type}
         try:
             return self.expression(tree), tree
         finally:
+            self.types = scope_types
             self.contract = False
 
     def contracts(self, result, doc):
@@ -513,7 +843,7 @@ class Lowerer:
                 suffix = re.search(r'\s+else\s+reject$' if kind == 'require' else r'\s+on\s+reject$', predicate)
                 if suffix:
                     predicate = predicate[:suffix.start()]
-                value, _ = self.predicate(predicate, number, base + clause.start(2))
+                value, _ = self.predicate(predicate, number, base + clause.start(2), result['returns'])
                 result['clauses'].append(dict(kind=kind, text=text, loc=loc, reject=bool(suffix), expr=value))
                 continue
             self.directive(result, text, loc)
@@ -570,7 +900,7 @@ class Lowerer:
         loc = self.src.loc(call)
         scope = self.src.range(*self.src.coordinates(call)[:2], *tok.end)
         clause_loc = self.src.range(line, col, line, col + len(predicate))
-        clause, tree = self.predicate(predicate, line, col, target.id)
+        clause, tree = self.predicate(predicate, line, col, kind, target.id)
         name = f"{self.name}@{loc['line']}:{loc['column']}"
         symbol = self.src.file + '::' + name
         params = []
@@ -614,14 +944,89 @@ class Lowerer:
         return expr('call', loc, args, value=symbol)
 
     def statements(self, nodes):
-        return [self.statement(node) for node in nodes]
+        out = []
+        for node in nodes:
+            step = self.statement(node)
+            out.extend(step if isinstance(step, list) else [step])
+        return out
+
+    def unpack(self, target, source):
+        loc = self.src.loc(target)
+        if isinstance(target, ast.Name):
+            self.effects.add('global_state' if target.id in self.globals else 'local_mutation')
+            return [dict(kind='assign', target=target.id, expr=source, loc=loc)]
+        if not isinstance(target, (ast.Tuple, ast.List)):
+            return [self.unsupported(target, 'unsupported unpack assignment target', stmt=True)]
+        temp = '#unpack' + str(loc['line']) + '_' + str(loc['column'])
+        ref = expr('var', loc, value=temp)
+        star = next((i for i, el in enumerate(target.elts) if isinstance(el, ast.Starred)), None)
+        n = len(target.elts)
+        size = expr('len', loc, [ref])
+        test = expr('!=' if star is None else '<', loc, [size,expr('int', loc, value=str(n if star is None else n-1))])
+        steps = [dict(kind='assign',target=temp,expr=expr('arrayFrom',loc,[source]),loc=loc),
+                 dict(kind='if',expr=test,body=[dict(kind='raise',reason='ValueError',loc=loc)],otherwise=[],loc=loc)]
+        for i, el in enumerate(target.elts):
+            if i == star:
+                access = expr('sliceRest',loc,[ref],value=str(i)+','+str(n-i-1))
+                el = el.value
+            else:
+                access = expr('index',loc,[ref,expr('int',loc,value=str(i if star is None or i<star else i-n))],value='python')
+            steps.extend(self.unpack(el,access))
+        return steps
+
+    def local_function(self, node):
+        name = node.name
+        params = node.args
+        if (node not in self.fn.body or self.local_calls.get(self.fn.name) or node.decorator_list
+                or params.defaults or any(params.kw_defaults) or params.kwonlyargs or params.vararg or params.kwarg
+                or name in self.globals or name in (p['name'] for p in self.params)):
+            return None
+        # Only bind a direct definition with one stable name in this lexical scope.
+        for part in scope_nodes(self.fn):
+            if part is node:
+                continue
+            if (isinstance(part, DEFS + (ast.ClassDef, ast.ExceptHandler)) and part.name == name
+                    or isinstance(part, ast.Name) and part.id == name and isinstance(part.ctx, (ast.Store, ast.Del))
+                    or isinstance(part, ast.alias) and (part.asname or part.name.split('.')[0]) == name):
+                return None
+        # Evaluating arbitrary annotations at the def statement can call user code.
+        annotations = [node.returns] + [p.annotation for p in params.posonlyargs + params.args]
+        if any(a and not isinstance(a, (ast.Name, ast.Constant)) for a in annotations):
+            return None
+        inner = Lowerer(self.project, self.src, self.name + '.' + name + '@' + str(node.lineno), node)
+        captures = sorted({n.id for n in scope_nodes(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                           and n.id in self.locals and n.id not in inner.locals | inner.globals | {name}})
+        inner.locals.update(captures)
+        inner.types.update({key: self.types.get(key, UNKNOWN) for key in captures})
+        symbol = self.src.file + '::' + inner.name
+        if name not in inner.locals and name not in inner.globals:
+            inner.local_calls[name] = symbol
+        fn = inner.function()
+        fn['captures'] = captures
+        self.nested.append(fn)
+        self.synthetic.extend(inner.synthetic)
+        self.effects.add(fn['effect'])
+        self.callees.update(inner.callees)
+        self.local_calls[name] = symbol
+        loc = self.src.loc(node)
+        return dict(kind='assign', target=name, loc=loc, expr=expr('namedClosure', loc, value=symbol))
 
     def statement(self, node):
         loc = self.src.loc(node)
+        if isinstance(node, ast.FunctionDef):
+            local = self.local_function(node)
+            if local:
+                return local
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             if isinstance(node, ast.Assign) and len(node.targets) != 1:
                 return self.unsupported(node, 'multiple assignment targets', stmt=True)
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, (ast.Tuple, ast.List)) and not isinstance(node, ast.AugAssign):
+                return self.unpack(target, self.expression(node.value))
+            if isinstance(node, ast.Assign) and isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                self.effects.add('input_mutation' if target.value.id in {p['name'] for p in self.params} else 'local_mutation')
+                return dict(kind='expr', loc=loc, expr=expr('pyDictAssign', loc, [
+                    self.expression(node.value), self.expression(target.value), self.expression(target.slice)]))
             name = spelling(target)
             if not name:
                 return self.unsupported(node, 'unsupported assignment target', stmt=True)
@@ -689,15 +1094,23 @@ class Lowerer:
                         otherwise=otherwise, final=self.statements(node.finalbody))
         if isinstance(node, (ast.Break, ast.Continue)):
             return dict(kind='break' if isinstance(node, ast.Break) else 'continue', loc=loc)
+        if isinstance(node, ast.For) and isinstance(node.target,(ast.Tuple,ast.List)) and not node.orelse:
+            temp = '#iteration' + str(loc['line'])
+            return dict(kind='each', target=temp, expr=self.materialize(node.iter), loc=loc,
+                        body=self.unpack(node.target,expr('var',loc,value=temp)) + self.statements(node.body))
         if isinstance(node, ast.For) and isinstance(node.target, ast.Name) and not node.orelse:
-            return dict(kind='each', loc=loc, target=node.target.id, expr=self.expression(node.iter), body=self.statements(node.body))
+            return dict(kind='each', loc=loc, target=node.target.id, expr=self.materialize(node.iter), body=self.statements(node.body))
         if isinstance(node, ast.Raise):
             cls = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
             reason = self.exception(cls)
-            if not reason or node.cause or (isinstance(node.exc, ast.Call) and
-                    (node.exc.keywords or any(not isinstance(a, ast.Constant) for a in node.exc.args))):
+            if (not reason or node.cause or reason == 'UnicodeEncodeError' or isinstance(node.exc, ast.Call)
+                    and (node.exc.keywords or any(isinstance(a, ast.Starred) for a in node.exc.args))):
                 return self.unsupported(node, 'unsupported exception construction or chaining', stmt=True)
-            return dict(kind='raise', reason=reason, loc=loc)
+            # Exception construction evaluates each argument. The analyzed handlers observe the class.
+            args = node.exc.args if isinstance(node.exc, ast.Call) else []
+            checked = [dict(kind='expr', expr=expr('discard', self.src.loc(a), [self.expression(a)]), loc=self.src.loc(a))
+                       for a in args if not isinstance(a, ast.Constant)]
+            return [*checked, dict(kind='raise', reason=reason, loc=loc)]
         if isinstance(node, ast.Expr):
             return dict(kind='expr', loc=loc, expr=self.expression(node.value))
         if isinstance(node, (ast.Global, ast.Pass)):
@@ -718,12 +1131,17 @@ class Lowerer:
         positional = node.args.posonlyargs + node.args.args
         defaults = list(zip(positional[len(positional)-len(node.args.defaults):], node.args.defaults))
         defaults += [(p, v) for p, v in zip(node.args.kwonlyargs, node.args.kw_defaults) if v is not None]
-        result['defaults'] = {p.arg: self.expression(v) for p, v in defaults if isinstance(v, ast.Constant)}
+        result['defaults'] = {p.arg: self.expression(v) for p, v in defaults if immutable_default(v)}
         self.contracts(result, doc)
         result['body'] = self.statements(node.body[1:] if doc else node.body)
         if (self.generator or node.args.vararg or node.args.kwarg or
                 any(spelling(d) != 'staticmethod' for d in node.decorator_list)):
             result['body'].insert(0, self.unsupported(node, 'unsupported Python signature or decorator', stmt=True))
+        if self.nested:
+            result['nested'] = self.nested
+        if self.parsed_literal:
+            version = '.'.join(str(n) for n in sys.version_info[:3])
+            result.setdefault('assumptions',[]).append('ast.parse uses the standard CPython '+version+' ast module')
         result['effect'] = strongest(self.effects)
         return result
 
@@ -732,13 +1150,17 @@ def strongest(effects):
     return next((e for e in ('unknown', 'global_state', 'input_mutation', 'foreign', 'local_mutation') if e in effects), 'pure')
 
 
+def immutable_default(node):
+    return isinstance(node, ast.Constant) or isinstance(node, ast.Tuple) and not node.elts
+
+
 def module_effect(node, src):
     """Keep effects outside operation bodies visible to module verification."""
     if isinstance(node, (ast.Import, ast.ImportFrom, ast.Pass)):
         return False
     if isinstance(node, DEFS):
         defaults = node.args.defaults + [d for d in node.args.kw_defaults if d is not None]
-        return bool(node.decorator_list or any(not isinstance(d, ast.Constant) for d in defaults))
+        return bool(node.decorator_list or any(not immutable_default(d) for d in defaults))
     if isinstance(node, ast.ClassDef):
         for decorator in node.decorator_list:
             func = decorator.func if isinstance(decorator, ast.Call) else decorator

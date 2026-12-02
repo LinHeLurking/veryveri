@@ -207,3 +207,17 @@ test('only standard Map constructors lower to collection operations', () => {
   assert.equal(iterable.body[0].expr.op,'fromIterable');
   assert.equal(shadow.body[0].expr.op,'unsupported');
 });
+
+test('both languages lower native predicates and regular expressions to shared IR', () => {
+  const files = parse({
+    'native.ts': "import ts from 'typescript'; function node(n: ts.Node){ return ts.isIdentifier(n); } function digits(s:string){ return /^\\d+$/.test(s); }",
+    'native.py': "import ast,re\ndef node(n:ast.AST): return isinstance(n,ast.Name)\ndef digits(s:str): return re.fullmatch(r'\\d+',s)\ndef tree(): return ast.parse('x=1')",
+  });
+  for (const file of files) {
+    const body = name => file.functions.find(f => f.name === name).body[0].expr;
+    assert.equal(body('node').op, 'nodeIs');
+    assert.equal(body('digits').op, 'regex');
+    assert.equal(body('digits').args[0].op, 'var');
+    if (file.file.endsWith('.py')) assert.equal(body('tree').op,'parseAst');
+  }
+});

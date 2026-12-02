@@ -6,6 +6,7 @@ export function describeType(
   type: ts.Type,
   site: ts.Node,
   seen = new Set<ts.Type>(),
+  records = new Set<ts.Type>(),
 ): Type {
   const flags = type.flags;
   if (flags & ts.TypeFlags.BigIntLike) return { kind: 'Int' };
@@ -19,7 +20,7 @@ export function describeType(
   if (flags & ts.TypeFlags.Never) return { kind: 'Never' };
   if (seen.has(type) || seen.size >= 12) return { kind: 'Opaque' };
   const visited = new Set(seen).add(type);
-  const recur = (item: ts.Type) => describeType(checker, item, site, visited);
+  const recur = (item: ts.Type) => describeType(checker, item, site, visited, records);
   if (type.isUnion()) {
     const defined = type.types.filter((t) => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
     if (defined.length < type.types.length)
@@ -59,9 +60,12 @@ export function describeType(
       items: checker.getTypeArguments(type as ts.TypeReference).map(recur),
     };
   }
+  if (type.getCallSignatures().length) return { kind: 'RuntimeTag', tag: 'function' };
+  if (type.getStringIndexType()?.flags === ts.TypeFlags.String && !type.getProperties().length &&
+      !type.getConstructSignatures().length)
+    return {kind:'Map',items:[{kind:'String'},{kind:'String'}],stringDictionary:true};
   if (
     (symbol?.flags && symbol.flags & ts.SymbolFlags.Class) ||
-    type.getCallSignatures().length ||
     type.getConstructSignatures().length ||
     type.getStringIndexType() ||
     type.getNumberIndexType()
@@ -76,8 +80,14 @@ export function describeType(
   )
     return { kind: 'Opaque' };
   const fields: Record<string, Type> = Object.create(null);
+  // Recursive records terminate at a repeated record definition. An enclosing
+  // sequence is only the route to the record, not part of its field schema.
+  // Thus Node and the element of Node[] describe the same Node.children.
+  const recordPath = new Set(records).add(type);
   for (const property of properties)
-    fields[property.name] = recur(checker.getTypeOfSymbolAtLocation(property, site));
+    fields[property.name] = describeType(
+      checker, checker.getTypeOfSymbolAtLocation(property, site), site, recordPath, recordPath,
+    );
   const mapped = symbol?.declarations?.find(ts.isMappedTypeNode)?.readonlyToken;
   const readonly = mapped
     ? mapped.kind !== ts.SyntaxKind.MinusToken

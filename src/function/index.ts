@@ -1,7 +1,8 @@
+import { replaySequence } from './sequences.js';
 import { createHash } from 'node:crypto';
 import type { Clause, Evidence, Expr, Fn, Loc, RunContext, SourceIR } from '../ir.js';
 import { makeEvidence, trustedScope } from '../evidence/index.js';
-import { type CallSummary, type SummaryFact } from './calls.js';
+import { projectCollectionConditions, type CallSummary, type SummaryFact } from './calls.js';
 import { Flow, type Fact, type Path } from './flow.js';
 import { display, GuardMatcher, project, purePredicate, variable } from './guards.js';
 import { Solver, type QueryResult } from './solver.js';
@@ -30,8 +31,16 @@ function observe(value: Value | undefined, path: string, observed: Record<string
 }
 function calleeNames(fn: Fn): Set<string> {
   const names = new Set<string>();
+  const locals = new Map((fn.nested ?? []).map(local => [local.symbol,local]));
   function expr(e: Expr) {
-    if (e.op === 'call') names.add(String(e.value));
+    if (e.op === 'call' || e.op === 'callback') {
+      const symbol = String(e.value);
+      if (!names.has(symbol)) {
+        names.add(symbol);
+        const local = locals.get(symbol);
+        if (local) body(local.body);
+      }
+    }
     e.args.forEach(expr);
   }
   function body(ss: Fn['body']) {
@@ -74,7 +83,7 @@ class Analyzer {
     this.guards = new GuardMatcher(this.terms, fn);
     this.requires = fn.clauses.filter((c) => c.kind === 'require');
     for (const c of this.requires) {
-      const v = purePredicate(c.expr, this.terms.initial, this.terms.initial);
+      const v = purePredicate(c.expr, this.terms.initial, this.terms.initial, this.fn.language);
       if (v.term) this.pre.push(v.term);
       else this.preGaps.push(v.gap ?? 'unknown precondition');
     }
@@ -103,6 +112,7 @@ class Analyzer {
           this.terms.declarations.get(term) !== 'Int' ||
           (structural && !overrides[name]) ||
           name.endsWith('.#tag') ||
+          name.endsWith('.#keyCount') || name.endsWith('.#distinct') ||
           (name.endsWith('.length') && !overrides[name])
         )
           continue;
@@ -132,6 +142,8 @@ class Analyzer {
       this.baseline.push('Standard ECMAScript values and built-ins');
     if (Object.keys(shape.lengths).some((k) => k.endsWith('.attributeDepth')))
       this.baseline.push('Well-formed standard CPython AST nodes, bounded consecutive Attribute.value links');
+    else if ([...shape.types.values()].some(t => t.kind === 'Record' && t.astClass))
+      this.baseline.push('Well-formed standard CPython AST nodes with their declared fields');
     this.baseline.push(...shape.descriptions, ...(fn.assumptions ?? []));
     if (fn.language === 'typescript' && Object.keys(shape.lengths).length)
       this.baseline.push(
@@ -178,12 +190,13 @@ class Analyzer {
     conditions: string[],
     loc: Loc,
     observed: Record<string, string> = {},
+    internalReachability = false,
   ): Promise<QueryResult> => {
     const assertions = unique([...conditions].filter((s) => s !== 'true'));
-    const key = JSON.stringify([this.terms.declarations.size, assertions, observed, loc]);
+    const key = JSON.stringify([this.terms.declarations.size,this.terms.domain.length, assertions, observed,internalReachability ? null : loc]);
     let q = this.cache.get(key);
     if (!q) {
-      q = this.solver.check(this.terms.declarations, assertions, observed, loc, this.terms.domain);
+      q = this.solver.check(this.terms.declarations, assertions, observed, loc, this.terms.domain,internalReachability);
       this.cache.set(key, q);
     }
     return q;
@@ -200,35 +213,97 @@ class Analyzer {
   }
   private observed(p: Path) {
     const observed = { ...this.terms.inputs, ...p.environment };
+    for (const [name, state] of this.terms.moduleStates)
+      observed['module ' + name + ' matches initializer'] = state.term!;
     observe(p.result, 'result', observed);
     for (const param of this.fn.params) observe(p.env.get(param.name), `exit.${param.name}`, observed);
     return observed;
   }
   private model(q: QueryResult, p: Path) {
     const inputs = Object.fromEntries(Object.keys(this.terms.inputs).map((k) => [k, q.values[k]]));
-    const read = (v: Value, key: string): unknown =>
-      v.items
-        ? v.items.map((item, i) => read(item, key + '[' + i + ']'))
-        : v.fields
-          ? Object.fromEntries(
-              Object.entries(v.fields).map(([name, item]) => [name, read(item, key + '.' + name)]),
-            )
-          : v.hole
-            ? { type: 'hole' }
-            : v.type?.kind === 'NonNumber'
-              ? { type: 'non-number' }
-              : v.type?.kind === 'Null'
-                ? null
-                : v.type?.kind === 'Undefined'
-                  ? { type: 'undefined' }
-                  : q.values[key];
+    const read = (v: Value, key: string): unknown => {
+      const tag = q.values[key + '.#tag'];
+      if (v.alternatives && typeof tag === 'number' && v.alternatives[tag])
+        return read(v.alternatives[tag].value, key + '.#' + tag);
+      if (v.stringLookup?.reads.length && q.values[key + '.#ordinary'] === true) {
+        const entries: [string, unknown][] = [];
+        for (let i = 0; i < v.stringLookup.reads.length; i++) {
+          const name = key + '.#lookup' + i;
+          if (q.values[name + '.present'] === true && typeof q.values[name + '.key'] === 'string')
+            entries.push([String(q.values[name + '.key']), q.values[name + '.value']]);
+        }
+        const length = q.values[key + '.#keyCount'];
+        const object = Object.fromEntries(entries);
+        if (typeof length === 'number' && length <= 128) {
+          const observed = new Set(v.stringLookup.reads.map((_, i) => q.values[key + '.#lookup' + i + '.key']));
+          for (let i = 0; Object.keys(object).length < length; i++) {
+            const extra = 'unused_' + i;
+            if (!observed.has(extra)) object[extra] = '';
+          }
+          if (
+            q.values[key + '.#standardPrototype'] === false &&
+            [...observed].some((k) => typeof k === 'string' && k in Object.prototype && !Object.hasOwn(object, k))
+          )
+            return { properties: object, prototype: null };
+          return object;
+        }
+        return { entries: object, keyCount: length };
+      }
+      if (v.sequenceLookup && q.values[key+'.#ordinarySequence'] === true &&
+          (q.values[key+'.#distinct'] === undefined || q.values[key+'.length'] === 1))
+        return replaySequence(v,key,q.values,read);
+      if (v.singleRecord && q.values[key+'.length'] === 1 && q.values[key+'[0].#ordinaryRecord'] !== undefined) {
+        if (q.values[key+'[0].#present'] === false) return [{type:'hole'}];
+        if (q.values[key+'[0].#ordinaryRecord'] === true) return [read(v.singleRecord().value,key+'[0]')];
+      }
+      if (v.distinctCount && v.type?.kind === 'Seq') {
+        const length = q.values[key + '.length'], count = q.values[key + '.#distinct'];
+        if (typeof length === 'number' && typeof count === 'number' && length <= 128) {
+          const kind = v.type.items[0].kind;
+          return Array.from({ length }, (_, i) => {
+            const index = i % count;
+            if (kind === 'Bool') return index === 2 ? {type:'hole'} : Boolean(index);
+            return kind === 'String' ? String(index) : index;
+          });
+        }
+        if (count !== undefined) return { length, distinct: count };
+      }
+      if (v.items) return v.items.map((item, i) => read(item, key + '[' + i + ']'));
+      if (v.fields) {
+        const fields = Object.fromEntries(Object.entries(v.fields).map(([name, item]) =>
+          [name, read(item, key + '.' + name)]));
+        if (v.type?.kind === 'Record' && typeof v.type.syntaxKind === 'number')
+          fields.kind = v.type.syntaxKind;
+        if (v.type?.kind === 'Record' && v.type.astClass) fields['#astClass'] = v.type.astClass;
+        return fields;
+      }
+      if (v.hole) return { type: 'hole' };
+      if (v.type?.kind === 'NonNumber') return { type: 'non-number' };
+      if (v.type?.kind === 'Null') return null;
+      if (v.type?.kind === 'Undefined') return { type: 'undefined' };
+      if (v.ownKeyCount) {
+        const kind = v.type?.kind === 'Map' ? 'dict' : q.values[key + '.#kind'];
+        const count = q.values[key + '.#keyCount'];
+        if ((kind === 'object' || kind === 'dict') && q.values[key + '.#ordinary'] === true && typeof count === 'number') {
+          if (count > 32 || kind === 'dict') return { type: kind, keyCount: count };
+          return Object.fromEntries(Array.from({ length: count }, (_, i) => [String(i), null]));
+        }
+        if (kind === 'null') return null;
+        if (kind !== undefined) return { type: kind };
+      }
+      return q.values[key];
+    };
     for (const [key, v] of this.terms.initial)
-      if (v.items || ['Null', 'Undefined'].includes(v.type?.kind ?? '')) inputs[key] = read(v, key);
+      if (v.fields || v.items || (v.sequenceLookup && q.values[key+'.#ordinarySequence'] !== undefined) || v.singleRecord && q.values[key+'[0].#ordinaryRecord'] !== undefined || v.stringLookup?.reads.length || (v.distinctCount && q.values[key + '.#distinct'] !== undefined) || ['Null', 'Undefined'].includes(v.type?.kind ?? ''))
+        inputs[key] = read(v, key);
     return {
       inputs,
-      ...(p.environment
-        ? { environment: Object.fromEntries(Object.keys(p.environment).map((k) => [k, q.values[k]])) }
-        : {}),
+      ...((p.environment || this.terms.moduleStates.size) ? {
+        environment: Object.fromEntries([
+          ...Object.keys(p.environment ?? {}),
+          ...[...this.terms.moduleStates.keys()].map(name => 'module ' + name + ' matches initializer'),
+        ].map(k => [k, q.values[k]])),
+      } : {}),
       result: p.result ? read(p.result, 'result') : q.values.result,
       state: Object.fromEntries(Object.entries(q.values).filter(([k]) => !(k in this.terms.inputs))),
       path: p.trace,
@@ -447,7 +522,10 @@ class Analyzer {
     return !contradictory;
   }
   private projectInputs(p: Path): Expr[] {
-    return p.decisions.map((g) => project(g, p, this.terms, true)).filter((expr): expr is Expr => !!expr);
+    return [
+      ...p.decisions.map((g) => project(g, p, this.terms, true)).filter((expr): expr is Expr => !!expr),
+      ...projectCollectionConditions(p.conditions, this.terms, this.fn.loc),
+    ];
   }
   private async postcondition(c: Clause, paths: Path[], inferred = false) {
     const reject = c.reject,
@@ -457,7 +535,7 @@ class Analyzer {
     for (const p of paths.filter((p) => p.status === event || p.status === 'gap')) {
       const env = new Map(p.env);
       if (p.result) env.set('result', p.result);
-      const pred = purePredicate(c.expr, env, this.terms.initial);
+      const pred = purePredicate(c.expr, env, this.terms.initial, this.fn.language,p.conditions);
       const judgment = inferred
         ? 'implicit_postcondition'
         : reject
@@ -534,7 +612,7 @@ class Analyzer {
     return allRows;
   }
   private async rejection(c: Clause, paths: Path[]) {
-    const pred = purePredicate(c.expr, this.terms.initial, this.terms.initial);
+    const pred = purePredicate(c.expr, this.terms.initial, this.terms.initial, this.fn.language);
     const rows: Evidence[] = [];
     const base = {
       judgment: 'rejection',
@@ -675,7 +753,7 @@ class Analyzer {
     for (const [predicate, expr] of candidates) {
       let holds = true;
       for (const p of exits) {
-        const value = purePredicate(expr, p.env, this.terms.initial);
+        const value = purePredicate(expr, p.env, this.terms.initial, this.fn.language,p.conditions);
         if (
           !value.term ||
           (await this.query([...p.conditions, ...this.facts(p), `(not ${value.term})`], expr.loc)).status !==
@@ -768,7 +846,7 @@ class Analyzer {
       fn: this.fn,
       proofLevel: this.level,
       resolve: this.resolve,
-      query: (conditions, loc) => this.query(conditions, loc, this.terms.inputs),
+      query: (conditions, loc, observeInputs = true) => this.query(conditions, loc, observeInputs ? this.terms.inputs : {}, !observeInputs),
       emit: this.emit,
       asserts: this.ctx.config.asserts,
       maxStates: this.ctx.config.maxStates,
@@ -793,7 +871,7 @@ class Analyzer {
               applicability: 'supported body of trusted implementation',
             },
             p,
-            purePredicate(c.expr, env, this.terms.initial),
+            purePredicate(c.expr, env, this.terms.initial, this.fn.language,p.conditions),
             c.reject ? [] : this.pre,
           );
         }
@@ -806,6 +884,8 @@ class Analyzer {
       if (q.status !== 'unsat') feasible.push(p);
     }
     this.summary.complete = !this.preGaps.length && feasible.every((p) => p.status !== 'gap');
+    if (!this.summary.complete && !this.preGaps.length)
+      this.summary.modeledReturns = feasible.filter(p => p.status === 'return').map(p => this.projectInputs(p));
     if (!this.preGaps.length)
       this.summary.incompleteInputs = feasible
         .filter((p) => p.status === 'gap')

@@ -5,6 +5,9 @@ import type { Config, Evidence, SourceIR } from './ir.js';
 
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const ignored = new Set(['node_modules', 'dist', '__pycache__']);
+/** @contract
+ * ensure result === ((name.endsWith('.py') || name.endsWith('.ts') || name.endsWith('.mts') || name.endsWith('.cts') || name.endsWith('.tsx')) && !name.endsWith('.d.ts'))
+ */
 const isSource = (name: string) => /\.(?:py|(?:m|c)?ts|tsx)$/.test(name) && !name.endsWith('.d.ts');
 
 export function discover(inputs: string[], out: string): string[] {

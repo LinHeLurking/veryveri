@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { archive } from '../dist/report.js';
 import { makeEvidence } from '../dist/evidence/index.js';
+import { exec, parallel } from './parallel.mjs';
 import { checkFinalizer, domain } from './finalizer-domain.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -37,6 +38,11 @@ function run(command, argv, cwd) {
   return proc.stdout;
 }
 
+const configFile = join(scratch, 'config.json');
+function runCheck(args, cwd) {
+  return exec(process.execPath, [cli, 'check', ...args], { cwd, timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
+}
+
 function write(path, text) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
@@ -47,11 +53,9 @@ function replaceOnce(text, before, after) {
   return text.replace(before, after);
 }
 
-function check(label, cwd, source) {
+async function check(label, cwd, source) {
   const out = join(output, label);
-  const configFile = join(scratch, 'config.json');
-  write(configFile, JSON.stringify({ max_downgrade: 1, trust: 'allow' }));
-  run(process.execPath, [cli, 'check', source, '--config', configFile, '--out', out], cwd);
+  await runCheck([source, '--config', configFile, '--out', out], cwd);
   const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8'));
   assert.equal(report.schema_version, 1);
   assert.deepEqual(report.diagnostics, []);
@@ -227,7 +231,7 @@ async function checkRuntime(cwd, text, broken) {
 // Execute only this repository's two self-check modules, compiled from the archived inputs.
 async function checkGraphs(label, cwd, inputs) {
   const out = join(output, label);
-  run(process.execPath, [cli, 'check', ...inputs, '--out', out], cwd);
+  await runCheck([...inputs, '--out', out], cwd);
   const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8'));
   const stored = ref => {
     const text = readFileSync(join(out, ref), 'utf8');
@@ -336,8 +340,7 @@ function checkChain(data, names, policies, level) {
   return groups.at(-1);
 }
 
-try {
-  assert.equal(await checkGraphs('finalizer', root, ['src']), null);
+async function checkMutantGraph() {
   const mutant = join(scratch, 'mutant-propagation');
   write(join(mutant, policyFile), policy);
   // Keep direct trust, but drop a path already inherited by the child.
@@ -351,21 +354,25 @@ try {
   );
   const failure = await checkGraphs('mutant-propagation', mutant, [indexFile, policyFile]);
   assert.deepEqual(failure?.chain, ['root', 'mid', 'leaf']);
-  for (const [name, broken, before, after] of [
+}
+
+const policies = [
     ['implementation', undefined],
     ['mutant-budget', 'withinBudget', 'return actual + budget >= target;', 'return actual + budget > target;'],
     ['mutant-trust', 'carriesTrust', 'return direct || inherited;', 'return direct;'],
-  ]) {
+];
+async function checkPolicyVariant([name, broken, before, after]) {
     const cwd = broken ? join(scratch, name) : root;
     const text = broken ? replaceOnce(policy, before, after) : policy;
     if (broken) write(join(cwd, policyFile), text);
-    const data = check(name, cwd, policyFile);
+    const data = await check(name, cwd, policyFile);
     checkPolicy(data, broken);
     await checkRuntime(cwd, text, broken);
     console.log(`${name} verified in ${join(data.out, 'report.json')}`);
   }
+async function checkComposition() {
   write(join(scratch, 'calls.ts'), calls);
-  const data = check('composition', scratch, 'calls.ts');
+  const data = await check('composition', scratch, 'calls.ts');
   const low = checkChain(
     data,
     ['checked', 'viaChecked', 'needsTwoSteps'],
@@ -397,6 +404,16 @@ try {
     replay(data, row, 'unsat');
   }
   console.log(`composition verified in ${join(data.out, 'report.json')}`);
+}
+
+try {
+  write(configFile, JSON.stringify({ max_downgrade: 1, trust: 'allow' }));
+  await parallel([
+    async () => assert.equal(await checkGraphs('finalizer', root, ['src']), null),
+    checkMutantGraph,
+    checkComposition,
+    ...policies.map(variant => () => checkPolicyVariant(variant)),
+  ]);
 } finally {
   const target = realpathSync(scratch);
   assert.equal(target, scratch);

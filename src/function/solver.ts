@@ -1,3 +1,5 @@
+import { separatorCountDefinition } from './sequences.js';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type { Fn, Loc, RunContext } from '../ir.js';
@@ -12,7 +14,7 @@ export interface QueryResult {
 }
 
 import type { Sort } from './values.js';
-type SExpr = string | SExpr[];
+export type SExpr = string | SExpr[];
 interface Reply {
   stdout: string;
   stderr: string;
@@ -49,7 +51,7 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function parseOutput(text: string): SExpr[] {
+export function parseOutput(text: string): SExpr[] {
   const root: SExpr[] = [];
   const stack = [root];
   const tokens = /\s+|\(|\)|"(?:[^"]|"")*"|[^()"\s]+/gy;
@@ -153,6 +155,7 @@ function modelValues(model: SExpr | undefined, labels: Map<string, string>): Rec
 }
 
 export class Solver {
+  private readonly reachability = new Map<string,QueryResult>();
   constructor(
     private readonly ctx: RunContext,
     private readonly fn: Fn,
@@ -164,6 +167,7 @@ export class Solver {
     observed: Record<string, string>,
     loc: Loc,
     domain: string[] = [],
+    internalReachability = false,
   ): Promise<QueryResult> {
     const timeout = this.ctx.config.timeoutMs;
     if (timeout === 0) {
@@ -180,28 +184,51 @@ export class Solver {
       '(set-option :produce-models true)',
       `(set-option :timeout ${timeout})`,
     ];
-    // Terms emits independent, inhabited domains for each fresh variable.
-    // Slice the first query to the variables mentioned by the path and goal.
+    // Include connected domain constraints: a distinct count also constrains its source length.
     // A requested witness is then solved with all input domains restored.
+    if (domain.some(term => term.includes('(vv_separator_count '))) base.push(separatorCountDefinition);
     const variables = (s: string) => s.replace(/"(?:[^"]|"")*"/g, '').match(/\bv[0-9]+_[a-zA-Z0-9_]+/g) ?? [];
     const used = new Set(conditions.flatMap(variables));
     const declaration = (name: string, sort: Sort) =>
       `(declare-const ${name} ${sort === 'Float64' ? '(_ FloatingPoint 11 53)' : sort})`;
     const assertions = conditions.map((term) => `(assert ${term})`);
     const check = ['(check-sat)', '(get-info :reason-unknown)'];
-    const relevant = domain.filter((term) => variables(term).some((name) => used.has(name)));
-    const first = this.execute(
-      [
+    const groups = domain.map(variables);
+    const constraints = new Map<string, number[]>();
+    const relevant = new Set<number>();
+    groups.forEach((names, i) => {
+      if (!names.length) relevant.add(i);
+      for (const name of names) {
+        const indices = constraints.get(name);
+        if (indices) indices.push(i);
+        else constraints.set(name, [i]);
+      }
+    });
+    // Set iteration visits symbols added by multi-variable constraints.
+    for (const name of used) {
+      for (const i of constraints.get(name) ?? []) {
+        if (relevant.has(i)) continue;
+        relevant.add(i);
+        for (const linked of groups[i]) used.add(linked);
+      }
+    }
+    const script = [
         ...base,
         ...[...declarations]
           .filter(([name]) => used.has(name) || !/^v[0-9]+_/.test(name))
           .map(([name, sort]) => declaration(name, sort)),
-        ...relevant.map((term) => `(assert ${term})`),
+        ...domain.filter((_, i) => relevant.has(i)).map((term) => `(assert ${term})`),
         ...assertions,
         ...check,
-      ],
-      loc,
-    );
+    ];
+    // Reachability probes have no caller-visible model or location-specific evidence. Hash the
+    // sliced SMT program: allocating an unrelated term cannot invalidate or duplicate this check.
+    const fingerprint = internalReachability && !Object.keys(observed).length
+      ? createHash('sha256').update(script.join('\n')).digest('hex') : undefined;
+    const prior=fingerprint && this.reachability.get(fingerprint);
+    if (prior) return prior;
+    const first=this.execute(script,loc);
+    if (fingerprint && first.status!=='unknown') this.reachability.set(fingerprint,first);
     const observations = Object.entries(observed);
     if (first.status !== 'sat' || !observations.length) return first;
     for (const [name, sort] of declarations) base.push(declaration(name, sort));

@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
 test('生产代码的比较边界与间接信任变异均可由自举发现', (t) => {
-  const out = mkdtempSync(join(tmpdir(), 'vv-bootstrap-test-'));
-  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const out = process.env.VERYVERI_BOOTSTRAP_OUT ?? mkdtempSync(join(tmpdir(), 'vv-bootstrap-test-'));
+  if (!process.env.VERYVERI_BOOTSTRAP_OUT) t.after(() => rmSync(out, { recursive: true, force: true }));
   execFileSync(process.execPath, ['scripts/bootstrap.mjs', '--out', out], { cwd: root, timeout: 240000 });
   function read(label) {
     return JSON.parse(readFileSync(join(out, label, 'report.json'), 'utf8'));

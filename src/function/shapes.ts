@@ -1,6 +1,6 @@
 // Each alternative is a disjoint input shape. Scalar elements remain symbolic in Z3.
-import ts from 'typescript';
-import type { Bounds, Expr, Fn, Stmt, Type } from '../ir.js';
+import { compilerNodeShapes, pythonNodeShapes } from './native.js';
+import { astKindTest, type Bounds, type Expr, type Fn, type Stmt, type Type } from '../ir.js';
 
 export interface InputShape {
   types: Map<string, Type>;
@@ -8,16 +8,31 @@ export interface InputShape {
   lengths: Bounds;
 }
 
-function inspectedInputs(fn: Fn, nodeKinds: Map<string, Set<number>>): Set<string> {
+function inspectedInputs(fn: Fn, nodeKinds: Map<string, Set<number>>, astClasses: Map<string,Set<string>>): Set<string> {
   const names = new Set<string>();
   function expression(e: Expr) {
-    if (e.op === 'tsKind' && e.args[0]?.op === 'var') {
+    const test = astKindTest(e);
+    if (test?.language === 'python' || e.op === 'field') {
+      let target = test ? e.args[0] : e;
+      const parts: string[] = [];
+      while (target?.op === 'field') {
+        parts.unshift(String(target.value));
+        target = target.args[0];
+      }
+      if (target?.op === 'var') {
+        const path = [String(target.value), ...parts].join('.');
+        const kinds = astClasses.get(path) ?? new Set<string>();
+        if (test?.language === 'python') for (const kind of test.classes) kinds.add(kind);
+        astClasses.set(path,kinds);
+      }
+    }
+    if (test?.language === 'typescript' && e.args[0]?.op === 'var') {
       const name = String(e.args[0].value);
       const kinds = nodeKinds.get(name) ?? new Set<number>();
-      for (const k of String(e.value).split(',')) kinds.add(Number(k));
+      for (const k of test.kinds) kinds.add(k);
       nodeKinds.set(name, kinds);
     }
-    if (['typeof', 'isArray', 'safeInteger'].includes(e.op) && e.args[0]?.op === 'var')
+    if (['typeof', 'isCallable', 'isArray', 'safeInteger'].includes(e.op) && e.args[0]?.op === 'var')
       names.add(String(e.args[0].value));
     e.args.forEach(expression);
   }
@@ -38,19 +53,15 @@ function inspectedInputs(fn: Fn, nodeKinds: Map<string, Set<number>>): Set<strin
 export function inputShapes(fn: Fn, bounds: Bounds, limit: number): InputShape[] | string {
   let shapes: InputShape[] = [{ types: new Map(), descriptions: [], lengths: {} }];
   const nodeKinds = new Map<string, Set<number>>();
-  const inspected = inspectedInputs(fn, nodeKinds);
+  const astClasses = new Map<string,Set<string>>();
+  const inspected = inspectedInputs(fn, nodeKinds,astClasses);
   for (const param of fn.params) {
     const key = param.name + '.length';
     const alternatives: Type[] = [];
     const visit = (type: Type): boolean => {
       if (type.kind === 'TypeScriptNode') {
         const kinds = type.kinds.length ? type.kinds : [...(nodeKinds.get(param.name) ?? [])];
-        for (const k of kinds) {
-          const fields: Record<string, Type> = {};
-          if (k === ts.SyntaxKind.Identifier || k === ts.SyntaxKind.StringLiteral)
-            fields.text = { kind: 'String' };
-          alternatives.push({ kind: 'Record', mutable: false, syntaxKind: k, fields });
-        }
+        for (const kind of kinds) alternatives.push(...compilerNodeShapes(kind));
         if (!type.kinds.length)
           alternatives.push({
             kind: 'Record',
@@ -62,12 +73,12 @@ export function inputShapes(fn: Fn, bounds: Bounds, limit: number): InputShape[]
         return true;
       }
       const depth = bounds[param.name + '.attributeDepth'];
-      if (type.kind === 'PythonAST' && depth) {
+      if (type.kind === 'PythonAST' && !type.classes && depth) {
         const [lo, hi] = depth;
         if (lo < 0 || hi > Math.min(16, limit)) return false;
         let layer: Type[] = [
           { kind: 'Record', astClass: 'Name', mutable: false, fields: { id: { kind: 'String' } } },
-          { kind: 'Record', astClass: 'Other', mutable: false, fields: {} },
+          { kind: 'Record', astClass: 'Other', excludedAstClasses:['Name','Attribute'], mutable: false, fields: {} },
         ];
         for (let i = 0; i <= hi; i++) {
           if (i >= lo) alternatives.push(...layer);
@@ -78,6 +89,21 @@ export function inputShapes(fn: Fn, bounds: Bounds, limit: number): InputShape[]
             fields: { value, attr: { kind: 'String' } },
           }));
         }
+        return true;
+      }
+      if (type.kind === 'PythonAST') {
+        const records = pythonNodeShapes(param.name, astClasses, type.classes, limit);
+        if (!records) return false;
+        alternatives.push(...records);
+        return true;
+      }
+      if (type.kind === 'Unknown' && fn.language === 'python' && astClasses.get(param.name)?.size) {
+        // The annotation permits any object, including subclasses with dynamic attributes.
+        // Expose checked subdomains only if the remaining open case still fits the budget.
+        const budget = Math.floor(Math.min(limit,64) / shapes.length) - 1;
+        const records = pythonNodeShapes(param.name, astClasses, undefined, budget);
+        if (records) alternatives.push(...records);
+        alternatives.push(type);
         return true;
       }
       if (type.kind === 'Unknown' && fn.language === 'typescript' && inspected.has(param.name)) {

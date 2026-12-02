@@ -1,5 +1,6 @@
 import type { Clause, Expr, Fn } from '../ir.js';
 import { type Guard, type Path, pathName } from './flow.js';
+import { parseOutput, type SExpr } from './solver.js';
 import { evalExpr, readPath, type Terms, type Value } from './values.js';
 
 export function variable(path: string, loc: Expr['loc']): Expr {
@@ -19,9 +20,56 @@ export function display(e: Expr): string {
   if (e.args.length === 2) return `(${display(e.args[0])} ${e.op} ${display(e.args[1])})`;
   return `${e.op}(${e.args.map(display).join(', ')})`;
 }
-export function purePredicate(e: Expr, env: Map<string, Value>, old: Map<string, Value>): Value {
+// Only use facts established by the actual execution path. In particular a comparison in
+// one arm of a disjunction says nothing about the other arm.
+function pathTruth(conditions: readonly string[]): (term:string)=>boolean|undefined {
+  const facts = new Set<string>();
+  const exact = new Map<string,bigint>();
+  const render = (e:SExpr):string => typeof e==='string' ? e : '('+e.map(render).join(' ')+')';
+  const integer = (e:SExpr):bigint|undefined =>
+    typeof e==='string' && /^\d+$/.test(e) ? BigInt(e) : undefined;
+  const remember = (e:SExpr) => {
+    if (Array.isArray(e) && e[0]==='and') {e.slice(1).forEach(remember);return;}
+    facts.add(render(e));
+    if (Array.isArray(e) && e[0]==='=' && e.length===3 && typeof e[1]==='string') {
+      const v=integer(e[2]);
+      if (v!==undefined) exact.set(e[1],v);
+    }
+  };
+  const test = (e:SExpr):boolean|undefined => {
+    const text=render(e);
+    if (text==='true' || facts.has(text)) return true;
+    if (text==='false' || facts.has('(not '+text+')')) return false;
+    if (!Array.isArray(e)) return;
+    if (e[0]==='not') {const v=test(e[1]);return v===undefined ? undefined : !v;}
+    if (e[0]==='and' || e[0]==='or') {
+      const values=e.slice(1).map(test), short=e[0]==='or';
+      return values.includes(short) ? short : values.includes(undefined) ? undefined : !short;
+    }
+    const num=(arg:SExpr) => integer(arg) ?? (typeof arg==='string' ? exact.get(arg) : undefined);
+    if (e.length!==3) return;
+    const a=num(e[1]), b=num(e[2]);
+    if (a===undefined || b===undefined) return;
+    switch(e[0]) {
+      case '=': return a===b;
+      case 'distinct': return a!==b;
+      case '<': return a<b;
+      case '<=': return a<=b;
+      case '>': return a>b;
+      case '>=': return a>=b;
+    }
+  };
+  let loaded=false;
+  return term => {
+    if (!loaded) {conditions.flatMap(parseOutput).forEach(remember);loaded=true;}
+    return test(parseOutput(term)[0]);
+  };
+}
+export function purePredicate(e: Expr, env: Map<string, Value>, old: Map<string, Value>, language: Fn['language'], pathConditions?: readonly string[]): Value {
   let partial = false;
   const value = evalExpr(e, env, old, {
+    language,pathConditions,
+    pathTruth:pathConditions?.length ? pathTruth(pathConditions) : undefined,
     division: () => {
       partial = true;
     },
@@ -50,7 +98,7 @@ export function project(g: Guard, p: Path, terms: Terms, entry = false, preferRe
   function walk(e: Expr): Expr | undefined {
     if (['int', 'bool', 'str'].includes(e.op)) return e;
     const path = pathName(e);
-    const v = evalExpr(e, g.env, terms.initial);
+    const v = evalExpr(e, g.env, terms.initial, { language: terms.language });
     if (path && !entry) {
       const [root, ...fields] = path.split('.');
       const saved = p.snapshots.get(root);
@@ -93,13 +141,13 @@ export class GuardMatcher {
   ) {
     const entry = c.kind === 'require';
     const env = entry ? this.old : this.exit;
-    const target = purePredicate(c.expr, env, this.old);
+    const target = purePredicate(c.expr, env, this.old, this.terms.language);
     if (!target.term) return;
     const guards = p.guards
       .filter((g) => !entry || g.entry)
       .flatMap((g) => {
         const mapped = project(g, p, this.terms, entry, /\bresult\b/.test(display(c.expr)));
-        const term = mapped && purePredicate(mapped, env, this.old).term;
+        const term = mapped && purePredicate(mapped, env, this.old, this.terms.language).term;
         return term ? [{ g, term }] : [];
       });
     if (!guards.length) return;

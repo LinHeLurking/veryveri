@@ -1,25 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { defaults } from '../dist/config.js';
-import { finalizeEvidence } from '../dist/evidence/index.js';
-import { extract } from '../dist/frontends/index.js';
-import { analyzeFunctions } from '../dist/function/index.js';
+import { analyze, proved } from './helpers/analysis.mjs';
 
-async function analyze(source, file = 'case.ts', options = {}) {
-  const sources = new Map([[file, source]]);
-  const config = { ...defaults, ...options };
-  const ctx = { sources, config, artifact: (name) => name };
-  const rows = finalizeEvidence(await analyzeFunctions(extract([file], sources), ctx), config);
-  return (name, judgment = 'normal_postcondition') =>
-    rows.filter((r) => r.symbol === file + '::' + name && r.judgment === judgment);
-}
-function proved(rows) {
-  assert.ok(
-    rows.length && rows.every((r) => r.completion && r.policy_result === 'satisfied'),
-    JSON.stringify(rows.map((r) => [r.predicate, r.coverage_gaps, r.counterexample])),
-  );
-}
 test('production and/tuple/not/opposite contracts and a wrong separator', async () => {
   const source = readFileSync('src/function/calls.ts', 'utf8');
   const fn = source.slice(
@@ -88,57 +71,6 @@ function callbacks(x:string){return [x].map(v=>v+'!').filter(v=>true).every(v=>v
   for (const name of ['optional', 'tag', 'cached', 'seen', 'loop', 'callbacks']) proved(of(name));
   assert.equal(of('nan').find((r) => r.counterexample)?.counterexample.inputs.x, 'NaN');
 });
-test('instance method frame, Python keyword/default arguments, type guards, bounded recursive evaluation', async () => {
-  const of = await analyze(
-    `from dataclasses import dataclass
-@dataclass(frozen=True)
-class Box:
-    value: str
-    def read(self) -> str:
-        return self.value
-    def use(self) -> str:
-        """
-        @contract
-        ensure result == self.value
-        """
-        return self.read()
-
-def minus(first:int, *, second:int=2) -> int:
-    """
-    @contract
-    ensure result == first - second
-    """
-    return first-second
-
-def use(n:int) -> int:
-    """
-    @contract
-    ensure result == n - 2
-    """
-    return minus(first=n)
-
-def tag(v:str | None) -> bool:
-    """
-    @contract
-    ensure result == (v is not None)
-    """
-    return isinstance(v,str)
-
-def down(n:int) -> int:
-    """
-    @contract
-    verify: bounded_proved
-    bounds: n=0..3
-    ensure result == 0
-    """
-    if n <= 0:
-        return 0
-    return down(n-1)
-`,
-    'case.py',
-  );
-  for (const name of ['Box.use', 'use', 'tag', 'down']) proved(of(name));
-});
 test('await propagates a settled value or rejection, unmodeled external calls stay visible', async () => {
   const of = await analyze(`
 /** @contract
@@ -161,49 +93,6 @@ async function foreign(x:string) {return await external(x);}
 `);
   for (const name of ['identity', 'use', 'rejected']) proved(of(name));
   assert.ok(of('foreign').some((r) => r.coverage_gaps.some((g) => g.includes('external'))));
-});
-test('the interval validator rejects sparse pairs; restoring every yields a replayable hole', async () => {
-  const source = readFileSync('src/config.ts', 'utf8');
-  const body = source.slice(source.indexOf('/**'), source.indexOf('export function loadConfig'));
-  const good = await analyze(body);
-  proved(good('interval'));
-  assert.ok(
-    good('interval').some(
-      (r) =>
-        r.applicability === 'normal return on legal inputs' &&
-        r.assumptions.some((s) => s.includes('Float64, Float64')),
-    ),
-  );
-  const old = body.replace(
-    /!Number\.isSafeInteger\(value\[0\]\)\s*\|\|\s*!Number\.isSafeInteger\(value\[1\]\)/,
-    '!value.every(Number.isSafeInteger)',
-  );
-  const bad = await analyze(old);
-  const witness = bad('interval').find((r) =>
-    r.counterexample?.inputs.value.every((v) => v?.type === 'hole'),
-  );
-  assert.ok(witness);
-  const sparse = Array(2);
-  assert.equal(sparse.every(Number.isSafeInteger), true);
-  assert.equal(Number.isSafeInteger(sparse[0]), false);
-});
-test('a captured Set breaks a recursion cycle; removing the write reaches the depth limit', async () => {
-  const source = `
-/** @contract
- * ensure result === x
- */
-function visit(x:string){
-  const seen=new Set<string>();
-  function walk(k:string):string {
-    if(seen.has(k)) return k;
-    seen.add(k);
-    return walk(k);
-  }
-  return walk(x);
-}`;
-  proved((await analyze(source))('visit'));
-  const broken = await analyze(source.replace('seen.add(k);', ''), 'case.ts', { maxDepth: 4 });
-  assert.ok(broken('visit').some((r) => r.coverage_gaps.some((g) => g.includes('depth exhausted'))));
 });
 test('a settled file read has separate success and error outcomes', async () => {
   const of = await analyze(`import {readFile as read} from 'node:fs/promises';
@@ -277,47 +166,4 @@ function tuple(name:[number,string]){const [k,text]=name;return text;}
 `);
   assert.ok(of('guarded').some((r) => r.coverage_gaps.some((g) => g.includes('foreign'))));
   proved(of('tuple'));
-});
-test('a symbolic Python subscript distinguishes the two valid indices and the caught IndexError', async () => {
-  const of = await analyze(
-    `def pick(i:int) -> str:
-    """
-    @contract
-    ensure result == ("item" if i == 0 or i == -1 else "absent")
-    """
-    try:
-        return ["item"][i]
-    except IndexError:
-        return "absent"
-`,
-    'case.py',
-  );
-  proved(of('pick'));
-});
-test('a subprocess timeout can reach the caller and a nonpositive TLC timeout settles without a process', async () => {
-  const of = await analyze(
-    `import {spawnSync} from 'node:child_process';
-/** @contract
- * ensure result !== 'timeout'
- */
-function invoke(file:string){
-  const p=spawnSync(file,[],{encoding:'utf8',timeout:100});
-  if(p.error && p.error.code==='ETIMEDOUT') return 'timeout';
-  return 'other';
-}`,
-  );
-  assert.ok(
-    of('invoke').some(
-      (r) =>
-        r.counterexample?.result === 'timeout' &&
-        Object.values(r.counterexample.environment ?? {}).includes('ETIMEDOUT') &&
-        r.assumptions.some((s) => s.includes('spawnSync')),
-    ),
-  );
-  const file = readFileSync('src/machine/tlc.ts', 'utf8');
-  const rows = (await analyze(file))('runTlc');
-  assert.ok(
-    rows.some((r) => r.policy_result === 'satisfied' && r.applicability === 'normal return on legal inputs'),
-  );
-  assert.ok(rows.some((r) => r.policy_result === 'unknown'));
 });

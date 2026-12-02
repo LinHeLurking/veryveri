@@ -1,5 +1,8 @@
+import { moduleBindings } from './module-bindings.js';
 import path from 'node:path';
 import ts from 'typescript';
+import { compilerPredicateKinds, standardLibraryCall } from './native.js';
+import { regexCall } from './regex.js';
 import type { Expr, Fn, Loc, SourceIR, Stmt, Type } from '../ir.js';
 import { commentLines, contract } from './contracts.js';
 import { describeType } from './ts-types.js';
@@ -103,6 +106,7 @@ class Lowering {
   private readonly parameterTypes = new Map<string, Type>();
   private readonly checker: ts.TypeChecker;
   private readonly locals = new Set<string>();
+  private readonly hoistedCallables = new Map<string, Fn>();
   private readonly shadowed = new Set<string>();
   private readonly effects = new Set<string>();
   readonly callees = new Set<string>();
@@ -154,6 +158,12 @@ class Lowering {
           !member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)
         )
           fields[member.name.text] = this.typeAt(member);
+      for (const member of declaration.parent.members) {
+        if (!ts.isConstructorDeclaration(member)) continue;
+        for (const p of member.parameters) {
+          if (ts.isIdentifier(p.name) && ts.isParameterPropertyDeclaration(p, member)) fields[p.name.text] = this.typeAt(p);
+        }
+      }
       this.fn.receiver = 'this';
       params.unshift({ name: 'this', type: { kind: 'Record', mutable: true, fields } });
       this.fn.assumptions = ['Receiver has the declared class implementation and plain declared data fields'];
@@ -178,8 +188,12 @@ class Lowering {
   };
   private nodeLoc = (node: ts.Node): Loc => this.range(node.getStart(this.sf), node.end);
   private typeCache = new Map<ts.Type, Type>();
-  private compilerNamespace(node: ts.Node): boolean {
-    const declaration = this.checker.getSymbolAtLocation(node)?.declarations?.[0];
+  private compilerNamespace(node: ts.Node, predicate = false): boolean {
+    if (!ts.isIdentifier(node)) return false;
+    const symbol = predicate
+      ? this.checker.resolveName(node.text, this.binding.declaration.body, ts.SymbolFlags.Value, false)
+      : this.checker.getSymbolAtLocation(node);
+    const declaration = symbol?.declarations?.[0];
     const clause =
       declaration &&
       (ts.isImportClause(declaration)
@@ -256,6 +270,21 @@ class Lowering {
       this.result.diagnostics.push({ message: reason, loc });
       return make('unsupported', [], reason);
     };
+    if (!predicate && ts.isArrowFunction(node) && !node.modifiers?.length &&
+        node.parameters.every(p => ts.isIdentifier(p.name) && !p.initializer && !p.dotDotDotToken)) {
+      const body = ts.isBlock(node.body)
+        ? node.body.statements.length === 1 && ts.isReturnStatement(node.body.statements[0])
+          ? node.body.statements[0].expression : undefined
+        : node.body;
+      if (body) {
+        const names = node.parameters.map(p => (p.name as ts.Identifier).text);
+        const introduced = names.filter(name => !this.locals.has(name));
+        for (const name of introduced) this.locals.add(name);
+        const result: Expr = { op: 'closure', loc, argNames: names, args: [lower(body)] };
+        for (const name of introduced) this.locals.delete(name);
+        return result;
+      }
+    }
     if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node))
       return lower(node.expression);
     if (ts.isAwaitExpression(node)) {
@@ -276,19 +305,29 @@ class Lowering {
       return make('template', parts);
     }
     if (ts.isArrayLiteralExpression(node)) {
-      if (node.elements.some((el) => ts.isSpreadElement(el)))
-        return unsupported('Array spreads require a modeled iterable');
       return make(
         'sequence',
         node.elements.map((el) =>
-          ts.isOmittedExpression(el) ? { op: 'hole', args: [], loc: locate(el) } : lower(el),
+          ts.isOmittedExpression(el) ? { op: 'hole', args: [], loc: locate(el) } : ts.isSpreadElement(el) ? { op: 'spread', args: [lower(el.expression)], loc: locate(el) } : lower(el),
         ),
       );
     }
+    if (ts.isElementAccessExpression(node) && node.questionDotToken && ts.isNumericLiteral(node.argumentExpression))
+      return make('optionalIndex', [lower(node.expression), lower(node.argumentExpression)]);
     if (ts.isElementAccessExpression(node) && !node.questionDotToken)
       return make('index', [lower(node.expression), lower(node.argumentExpression)]);
     if (ts.isParenthesizedExpression(node)) return lower(node.expression);
     if (ts.isIdentifier(node)) {
+      if (!predicate && this.fn.nested?.length) {
+        const binding = ts.isShorthandPropertyAssignment(node.parent)
+          ? this.checker.getShorthandAssignmentValueSymbol(node.parent) : this.checker.getSymbolAtLocation(node);
+        const declaration = binding?.valueDeclaration;
+        const nested = declaration && this.fn.nested.find(fn => fn.symbol === this.resolved.get(declaration));
+        if (nested) {
+          this.hoistedCallables.set(node.text, nested);
+          return make('var', [], node.text);
+        }
+      }
       if (
         node.text === 'undefined' &&
         !this.locals.has(node.text) &&
@@ -296,6 +335,14 @@ class Lowering {
       )
         return make('undefined');
       if (this.shadowed.has(node.text) && !predicate) return unsupported(`Shadowed variable ${node.text}`);
+      if (!this.locals.has(node.text) && Object.hasOwn(this.result.moduleBindings ?? {}, node.text)) {
+        const symbol = predicate ? this.checker.resolveName(node.text, this.binding.declaration.body, ts.SymbolFlags.Value, false) : this.checker.getSymbolAtLocation(node);
+        const decl = symbol?.valueDeclaration;
+        if (decl && ts.isVariableDeclaration(decl) && ts.isVariableStatement(decl.parent.parent) && decl.parent.parent.parent === this.sf) {
+          if (!predicate) this.effects.add('global_state');
+          return make('moduleRef', [], node.text);
+        }
+      }
       if (!predicate && !this.locals.has(node.text)) this.effects.add('global_state');
       return make('var', [], node.text === renamed ? 'result' : node.text);
     }
@@ -329,12 +376,18 @@ class Lowering {
     if (ts.isBinaryExpression(node)) {
       if (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
         return make('coalesce', [lower(node.left), lower(node.right)]);
-      let op = operators[node.operatorToken.kind];
+      let op = node.operatorToken.kind === ts.SyntaxKind.InKeyword ? 'hasProperty' : operators[node.operatorToken.kind];
       if (!op) return unsupported(`Unsupported binary operator ${node.operatorToken.getText()}`);
       const left = lower(node.left),
         right = lower(node.right);
-      if (!predicate && (op === 'and' || op === 'or') && this.typeAt(node.left).kind !== 'Bool')
-        op = op === 'and' ? 'jsAnd' : 'jsOr';
+      if (op === '==' || op === '!=') {
+        const test = left.op === 'typeof' && right.op === 'str' && right.value === 'function' ? left :
+          right.op === 'typeof' && left.op === 'str' && left.value === 'function' ? right : undefined;
+        if (test) {
+          const callable = make('isCallable', test.args);
+          return op === '==' ? callable : make('not', [callable]);
+        }
+      }
       if (op === '/' || op === '%') {
         const type = predicate ? this.contractType(left) : this.typeAt(node);
         if (type?.kind === 'Int') op = op === '/' ? 'truncdiv' : 'truncmod';
@@ -356,13 +409,12 @@ class Lowering {
       return make('ite', [lower(node.condition), lower(node.whenTrue), lower(node.whenFalse)]);
     if (ts.isPropertyAccessExpression(node)) {
       if (
-        !predicate &&
         ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === 'SyntaxKind' &&
-        this.compilerNamespace(node.expression.expression)
+        this.compilerNamespace(node.expression.expression, predicate)
       ) {
-        const kind = ts.SyntaxKind[node.name.text as keyof typeof ts.SyntaxKind];
-        if (typeof kind === 'number') return make('float', [], String(kind));
+        const name = node.expression.name.text;
+        if (name === 'SyntaxKind' || name === 'ScriptTarget')
+          return make('compilerEnum', [], name + '.' + node.name.text);
       }
       if (
         !predicate &&
@@ -384,6 +436,10 @@ class Lowering {
           spread = lower(member.expression);
           continue;
         }
+        if (ts.isSpreadAssignment(member)) {
+          fields.push({op:'recordSpread', args:[lower(member.expression)], loc:locate(member)});
+          continue;
+        }
         if (
           !(ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member)) ||
           !(ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) ||
@@ -398,6 +454,22 @@ class Lowering {
     }
     if (ts.isCallExpression(node) && !node.questionDotToken) {
       const spelling = staticPath(node.expression);
+      if (!predicate) {
+        const native = standardLibraryCall(node,this.checker);
+        if (native) return make(native.op,[lower(native.arg)]);
+      }
+      if (ts.isIdentifier(node.expression) && spelling === 'String' && node.arguments.length <= 1) {
+        const binding = predicate
+          ? this.checker.resolveName('String', this.binding.declaration.body, ts.SymbolFlags.Value, false)
+          : this.checker.getSymbolAtLocation(node.expression);
+        if (binding?.valueDeclaration && this.program.isSourceFileDefaultLibrary(binding.valueDeclaration.getSourceFile()))
+          return make('toString', node.arguments.map(lower));
+      }
+      if (!predicate && spelling === 'Number' && ts.isIdentifier(node.expression) && node.arguments.length === 1) {
+        const decl = this.checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
+        if (decl && this.program.isSourceFileDefaultLibrary(decl.getSourceFile()))
+          return make('numberFromString', node.arguments.map(lower));
+      }
       if (!predicate && ts.isIdentifier(node.expression)) {
         const binding = this.checker
           .getSymbolAtLocation(node.expression)
@@ -436,49 +508,77 @@ class Lowering {
       }
       const method = ts.isPropertyAccessExpression(node.expression) ? node.expression : undefined;
       if (method && !method.questionDotToken) {
-        if (!predicate && this.compilerNamespace(method.expression) && node.arguments.length === 1) {
-          const kindName = method.name.text.slice(2);
-          if (
-            method.name.text.startsWith('is') &&
-            [
-              'Identifier',
-              'StringLiteral',
-              'CallExpression',
-              'VariableStatement',
-              'ObjectLiteralExpression',
-              'ArrayLiteralExpression',
-              'PropertyAccessExpression',
-              'ArrowFunction',
-              'FunctionExpression',
-              'FunctionDeclaration',
-              'BinaryExpression',
-              'PrefixUnaryExpression',
-              'ClassDeclaration',
-            ].includes(kindName)
-          )
-            return make(
-              'tsKind',
-              [lower(node.arguments[0])],
-              String(ts.SyntaxKind[kindName as keyof typeof ts.SyntaxKind]),
-            );
-          if (method.name.text === 'isLiteralExpression')
-            return make(
-              'tsKind',
-              [lower(node.arguments[0])],
-              Array.from(
-                { length: ts.SyntaxKind.LastLiteralToken - ts.SyntaxKind.FirstLiteralToken + 1 },
-                (_, i) => i + ts.SyntaxKind.FirstLiteralToken,
-              ).join(','),
-            );
+        if (!predicate && method.name.text === 'from' && ts.isIdentifier(method.expression) &&
+            node.arguments.length >= 1 && node.arguments.length <= 2) {
+          const binding = this.checker.getSymbolAtLocation(method.expression)?.declarations?.find(ts.isImportSpecifier);
+          if (binding && (binding.propertyName ?? binding.name).text === 'Buffer') {
+            const module = binding.parent.parent.parent.moduleSpecifier;
+            if (ts.isStringLiteral(module) && module.text === 'node:buffer')
+              return make('encodeText', node.arguments.map(lower));
+          }
+        }
+        const objectBuiltins: Record<string,string> = {
+          'Object.keys':'objectKeys', 'Object.entries':'objectEntries', 'Object.values':'objectValues',
+          'Object.hasOwn':'hasOwn', 'Object.create':'createObject', 'Object.fromEntries':'objectFromEntries',
+          'Array.from':'arrayFrom', 'JSON.stringify':'jsonStringify', 'Number.isInteger':'isInteger',
+        };
+        if (!predicate && spelling && Object.hasOwn(objectBuiltins,spelling) && ts.isIdentifier(method.expression) &&
+            this.checker.getSymbolAtLocation(method.expression)?.valueDeclaration?.getSourceFile().hasNoDefaultLib &&
+            node.arguments.length === (spelling === 'Object.hasOwn' ? 2 : 1))
+          return make(objectBuiltins[spelling], node.arguments.map(lower));
+        if (this.compilerNamespace(method.expression, predicate) && node.arguments.length === 1) {
+          const kinds = compilerPredicateKinds(method.name.text);
+          if (kinds !== undefined) return {...make('nodeIs',[lower(node.arguments[0])]),nodeTest:{language:'typescript',kinds}};
         }
         const native =
           predicate ||
           this.checker
             .getSymbolAtLocation(method.name)
             ?.declarations?.some((d) => this.program.isSourceFileDefaultLibrary(d.getSourceFile()));
+        if (!predicate) {
+          const modeled = regexCall(node, native === true, id => {
+            const declaration = this.checker.getSymbolAtLocation(id)?.valueDeclaration;
+            return !!declaration && this.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
+          });
+          if (modeled) return {...make('regex',modeled.args.map(lower)),regex:modeled.spec};
+          if (native && !node.arguments.length && ['keys','values','entries'].includes(method.name.text)) {
+            const parent = node.parent;
+            const consumed = ts.isSpreadElement(parent) || (ts.isForOfStatement(parent) && parent.expression === node) ||
+              (ts.isCallExpression(parent) && staticPath(parent.expression) === 'Array.from' && parent.arguments[0] === node);
+            if (consumed) return make('iteratorView', [lower(method.expression)], method.name.text);
+          }
+          if (
+            native &&
+            method.name.text === 'push' &&
+            this.checker.isArrayType(this.checker.getTypeAtLocation(method.expression))
+          ) {
+            const additions = node.arguments.map((arg) =>
+              ts.isSpreadElement(arg) ? make('spread', [lower(arg.expression)]) : lower(arg),
+            );
+            this.effects.add('input_mutation');
+            return make('appendItems', [lower(method.expression), make('sequence', additions)]);
+          }
+          if (native && method.name.text === 'reverse' && !node.arguments.length && ts.isArrayLiteralExpression(method.expression))
+            return make('reverseCopy', [lower(method.expression)]);
+          if (native && method.name.text === 'slice' && this.checker.isArrayType(this.checker.getTypeAtLocation(method.expression)) &&
+              node.arguments.length <= 2)
+            return make('sequenceSlice', [lower(method.expression), ...node.arguments.map(lower)]);
+        }
         if (
           native &&
           [
+            'entries',
+            'keys',
+            'values',
+            'flatMap',
+            'find',
+            'findIndex',
+            'forEach',
+            'sort',
+            'startsWith',
+            'endsWith',
+            'split',
+            'trim',
             'join',
             'includes',
             'has',
@@ -493,7 +593,7 @@ class Lowering {
           ].includes(method.name.text)
         ) {
           const args = node.arguments.map((arg) => {
-            if (!predicate && method.name.text === 'map' && ts.isIdentifier(arg)) {
+            if (!predicate && ['map', 'flatMap', 'filter', 'some', 'every', 'find', 'findIndex', 'forEach'].includes(method.name.text) && ts.isIdentifier(arg)) {
               const declaration = this.checker.getSymbolAtLocation(arg)?.valueDeclaration;
               const target =
                 declaration &&
@@ -524,24 +624,83 @@ class Lowering {
             }
             if (
               !ts.isArrowFunction(arg) ||
-              ts.isBlock(arg.body) ||
-              arg.parameters.length !== 1 ||
-              !ts.isIdentifier(arg.parameters[0].name) ||
-              arg.parameters[0].initializer ||
-              arg.parameters[0].dotDotDotToken ||
-              arg.modifiers?.length
+              arg.modifiers?.length ||
+              arg.parameters.length > 3 ||
+              (predicate && arg.parameters.length !== 1) ||
+              arg.parameters.some(
+                (param) =>
+                  param.initializer ||
+                  param.dotDotDotToken ||
+                  (!ts.isIdentifier(param.name) &&
+                    !(
+                      ts.isArrayBindingPattern(param.name) &&
+                      !predicate &&
+                      param.name.elements.every(
+                        (el) =>
+                          ts.isBindingElement(el) &&
+                          ts.isIdentifier(el.name) &&
+                          !el.initializer &&
+                          !el.dotDotDotToken &&
+                          !el.propertyName,
+                      )
+                    )),
+              )
             )
               return lower(arg);
-            const name = arg.parameters[0].name.text;
-            const existing = this.locals.has(name);
-            this.locals.add(name);
-            const body = lower(arg.body);
-            if (!existing) this.locals.delete(name);
-            return { op: 'lambda', value: name, args: [body], loc: locate(arg) };
+            const returned = ts.isBlock(arg.body)
+              ? arg.body.statements.length === 1 && ts.isReturnStatement(arg.body.statements[0])
+                ? arg.body.statements[0].expression
+                : undefined
+              : arg.body;
+            if (!returned) return lower(arg);
+            const names = arg.parameters.map((param, i) =>
+              ts.isIdentifier(param.name) ? param.name.text : '#tuple' + param.pos + '_' + i,
+            );
+            const patterns = arg.parameters.flatMap((param, i) =>
+              !ts.isArrayBindingPattern(param.name)
+                ? []
+                : [
+                    {
+                      name: names[i],
+                      loc: locate(param),
+                      locals: param.name.elements.map((el) => ((el as ts.BindingElement).name as ts.Identifier).text),
+                    },
+                  ],
+            );
+            const introduced = [...names, ...patterns.flatMap((pattern) => pattern.locals)].filter(
+              (name) => !this.locals.has(name),
+            );
+            for (const name of introduced) this.locals.add(name);
+            let body = lower(returned);
+            for (const pattern of patterns.reverse()) {
+              const { name, loc, locals } = pattern;
+              body = {
+                op: 'unpackCallback',
+                loc,
+                args: [
+                  { op: 'var', value: name, args: [], loc },
+                  { op: 'lambda', argNames: locals, args: [body], loc },
+                ],
+              };
+            }
+            for (const name of introduced) this.locals.delete(name);
+            return { op: 'lambda', value: names[0] ?? '', argNames: names, args: [body], loc: locate(arg) };
           });
+          if (method.name.text === 'sort' && !predicate) {
+            this.effects.add('input_mutation');
+            return make('sortSequence',[lower(method.expression),...args]);
+          }
           if (['set', 'add', 'delete'].includes(method.name.text)) this.effects.add('input_mutation');
           return make('method', [lower(method.expression), ...args], method.name.text);
         }
+        if (
+          !predicate &&
+          spelling === 'Object.keys' &&
+          node.arguments.length === 1 &&
+          this.checker.getSymbolAtLocation(method.expression)?.valueDeclaration?.getSourceFile()
+            .hasNoDefaultLib
+        )
+          return make('objectKeys', [lower(node.arguments[0])]);
         if (
           spelling === 'Number.isSafeInteger' &&
           (predicate ||
@@ -569,6 +728,13 @@ class Lowering {
           node.arguments.length === 1
         )
           return make('isArray', [lower(node.arguments[0])]);
+      }
+      if (!predicate && !node.arguments.some(ts.isSpreadElement)) {
+        const target = ts.isParenthesizedExpression(node.expression) ? node.expression.expression : node.expression;
+        const declaration = ts.isIdentifier(target) ? this.checker.getSymbolAtLocation(target)?.valueDeclaration : undefined;
+        if (ts.isArrowFunction(target) || (declaration && ts.isVariableDeclaration(declaration) &&
+            declaration.initializer && ts.isArrowFunction(declaration.initializer) && this.locals.has(declaration.name.getText())))
+          return make('invoke', [lower(target), ...node.arguments.map(lower)]);
       }
       if (!spelling) return unsupported('Dynamic call target');
       if (predicate && spelling === 'old' && node.arguments.length === 1)
@@ -603,10 +769,14 @@ class Lowering {
     return unsupported(`Unsupported TypeScript expression ${ts.SyntaxKind[node.kind]}`);
   }
 
+  moduleBindings() {
+    return moduleBindings(this.sf, this.checker, node => this.expr(node));
+  }
+
   private contractType(expr: Expr): Type | undefined {
     if (expr.op === 'var') return this.parameterTypes.get(String(expr.value));
     if (expr.op === 'int') return { kind: 'Int' };
-    if (expr.op === 'float') return { kind: 'Float64' };
+    if (expr.op === 'float' || expr.op === 'compilerEnum') return { kind: 'Float64' };
     if (expr.op === 'field') {
       const base = this.contractType(expr.args[0]);
       if (base?.kind === 'Record') return base.fields[String(expr.value)];
@@ -728,6 +898,36 @@ class Lowering {
   private statements(nodes: readonly ts.Statement[]): Stmt[] {
     return nodes.flatMap((node) => this.statement(node));
   }
+  private bindingSteps(pattern: ts.BindingName, value: Expr): Stmt[] {
+    const loc = this.nodeLoc(pattern);
+    if (ts.isIdentifier(pattern)) {
+      if (!this.shadowed.has(pattern.text)) return [{kind:'assign',target:pattern.text,expr:value,loc}];
+      return [{kind:'unsupported',reason:'Shadowed destructuring binding ' + pattern.text,loc}];
+    }
+    const array = ts.isArrayBindingPattern(pattern);
+    const temp = '#binding' + pattern.pos;
+    const ref: Expr = {op:'var',args:[],value:temp,loc};
+    const steps: Stmt[] = [{kind:'assign', target:temp, expr:array ? {op:'arrayFrom',args:[value],loc} : value, loc}];
+    const excluded: Expr[] = [];
+    for (const [index, el] of pattern.elements.entries()) {
+      if (ts.isOmittedExpression(el)) continue;
+      const key = el.propertyName ?? el.name;
+      if (!array && !ts.isIdentifier(key) && !ts.isStringLiteral(key))
+        return [{kind:'unsupported',reason:'Computed destructuring key needs a modeled property',loc}];
+      const field = !array && (ts.isIdentifier(key) || ts.isStringLiteral(key)) ? key.text : '';
+      let access: Expr;
+      if (el.dotDotDotToken) access = array ? {op:'sliceRest',args:[ref],value:String(index),loc}
+        : {op:'objectRest',args:[ref,...excluded],loc};
+      else if (array) access = {op:'index',args:[ref,{op:'float',args:[],value:String(index),loc}],loc};
+      else {
+        excluded.push({op:'str', value:field, args:[], loc});
+        access = {op:'field',args:[ref],value:field,loc};
+      }
+      if (el.initializer) access = {op:'defaultValue',args:[access,this.expr(el.initializer)],loc};
+      steps.push(...this.bindingSteps(el.name,access));
+    }
+    return steps;
+  }
   private statement(node: ts.Statement): Stmt[] {
     const loc = this.nodeLoc(node);
     const unsupported = (reason: string): Stmt[] => {
@@ -747,18 +947,20 @@ class Lowering {
         ts.isVariableDeclarationList(node.initializer) &&
         node.initializer.flags & ts.NodeFlags.BlockScoped &&
         decl &&
-        ts.isIdentifier(decl.name) &&
-        !this.shadowed.has(decl.name.text)
-      )
+        (!ts.isIdentifier(decl.name) || !this.shadowed.has(decl.name.text))
+      ) {
+        const target = ts.isIdentifier(decl.name) ? decl.name.text : '#iteration' + decl.pos;
+        const bindings = ts.isIdentifier(decl.name) ? [] : this.bindingSteps(decl.name,{op:'var',value:target,args:[],loc});
         return [
           {
             kind: 'each',
-            target: decl.name.text,
+            target,
             expr: this.expr(node.expression),
-            body: this.statement(node.statement),
+            body: [...bindings, ...this.statement(node.statement)],
             loc,
           },
         ];
+      }
       return unsupported('Unsupported iteration binding or asynchronous iterator');
     }
     if (ts.isVariableStatement(node)) {
@@ -767,35 +969,13 @@ class Lowering {
           decl.initializer &&
           (ts.isArrayBindingPattern(decl.name) || ts.isObjectBindingPattern(decl.name))
         ) {
-          const temp = '#binding' + decl.pos;
-          const steps: Stmt[] = [{ kind: 'assign', target: temp, expr: this.expr(decl.initializer), loc }];
-          for (const [i, el] of decl.name.elements.entries()) {
-            if (ts.isOmittedExpression(el)) continue;
-            if (
-              !ts.isIdentifier(el.name) ||
-              el.dotDotDotToken ||
-              el.initializer ||
-              (el.propertyName && !ts.isIdentifier(el.propertyName))
-            )
-              return unsupported('Unsupported destructuring default, rest or computed key');
-            const access: Expr = ts.isArrayBindingPattern(decl.name)
-              ? {
-                  op: 'index',
-                  args: [
-                    { op: 'var', value: temp, args: [], loc },
-                    { op: 'float', value: String(i), args: [], loc },
-                  ],
-                  loc,
-                }
-              : {
-                  op: 'field',
-                  args: [{ op: 'var', value: temp, args: [], loc }],
-                  value: el.propertyName?.getText() ?? el.name.text,
-                  loc,
-                };
-            steps.push({ kind: 'assign', target: el.name.text, expr: access, loc: this.nodeLoc(el) });
-          }
-          return steps;
+          return this.bindingSteps(decl.name,this.expr(decl.initializer));
+        }
+        if (ts.isIdentifier(decl.name) && !decl.initializer && node.declarationList.flags & ts.NodeFlags.Let &&
+            !this.shadowed.has(decl.name.text)) {
+          const loc=this.nodeLoc(decl);
+          this.effects.add('local_mutation');
+          return [{kind:'assign',target:decl.name.text,expr:{op:'undefined',args:[],loc},loc}];
         }
         if (!ts.isIdentifier(decl.name) || !decl.initializer)
           return unsupported('Unsupported binding or uninitialized declaration');
@@ -909,7 +1089,18 @@ class Lowering {
         this.range,
         this.result.diagnostics,
       );
-    const body = declaration.body!;
+    let body = declaration.body!;
+    // A tail call to a zero-argument arrow has the same return and exception exits as the enclosing body.
+    if (ts.isBlock(body) && body.statements.length === 1 && ts.isReturnStatement(body.statements[0])) {
+      const returned = body.statements[0].expression;
+      if (returned && ts.isCallExpression(returned) && !returned.arguments.length &&
+          ts.isParenthesizedExpression(returned.expression)) {
+        const invoked = returned.expression.expression;
+        if (ts.isArrowFunction(invoked) && !invoked.modifiers?.length && !invoked.parameters.length &&
+            !declaration.parameters.length)
+          body = invoked.body;
+      }
+    }
     const collect = (n: ts.Node) => {
       if (ts.isFunctionLike(n)) return;
       if ((ts.isVariableDeclaration(n) || ts.isBindingElement(n)) && ts.isIdentifier(n.name)) {
@@ -972,6 +1163,8 @@ class Lowering {
           !ts.isIdentifier(p.name) ||
           p.dotDotDotToken ||
           (p.initializer &&
+            !(ts.isArrayLiteralExpression(p.initializer) && !p.initializer.elements.length) &&
+            !(ts.isObjectLiteralExpression(p.initializer) && !p.initializer.properties.length) &&
             !['int', 'float', 'bool', 'str', 'null', 'undefined'].includes(
               this.fn.defaults![p.name.text].op,
             )),
@@ -989,6 +1182,12 @@ class Lowering {
       this.fn.body = ts.isBlock(body)
         ? this.statements(body.statements)
         : [{ kind: 'return', expr: this.expr(body), loc: this.nodeLoc(body) }];
+    if (this.hoistedCallables.size) {
+      const bindings: Stmt[] = [...this.hoistedCallables].map(([target, fn]) => ({
+        kind: 'assign', target, loc: fn.loc, expr: { op: 'namedClosure', value: fn.symbol, args: [], loc: fn.loc },
+      }));
+      this.fn.body.unshift(...bindings);
+    }
     this.fn.effect =
       ['unknown', 'global_state', 'input_mutation', 'foreign', 'local_mutation'].find((e) =>
         this.effects.has(e),
@@ -1091,6 +1290,7 @@ export function extractTypeScript(files: Map<string, string>): SourceIR[] {
           },
         });
       }
+    if (defs[0]) result.moduleBindings = new Lowering(defs[0], result, program, resolved).moduleBindings();
     for (const binding of defs) {
       const lower = new Lowering(binding, result, program, resolved);
       result.functions.push(lower.run());
