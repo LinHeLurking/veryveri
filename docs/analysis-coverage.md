@@ -1,5 +1,17 @@
 # veryveri 的自检范围
 
+## 核心翻译链上的正确性证据
+
+| 翻译步骤 | 检查的性质 | 如何发现错译 |
+| --- | --- | --- |
+| Python / TypeScript 的加减表达式 → IR | 两个前端分别检查源 AST 的加减运算符与 IR 操作一致，左右两个 IR 子树保持各自的引用和顺序。独立算术后置条件要求减法结果加上右操作数等于左操作数。 | 交换左右后，输入 `1 - 0` 会返回 `-1`。误发加法时，`0 - 1` 会返回 `1`。见[真实前端变异测试](../tests/binary-lowering.test.mjs)。 |
+| 整数除法 IR → Z3 | 对任意非零除数，商和余数能重建被除数，余数的绝对值小于除数的绝对值。非零余数在 Python 中与除数同号，在 TS bigint 中与被除数同号。这三条性质唯一确定结果。除零另行验证拒绝。 | 对生产代码输出的 SMT 表达式使用独立的数学断言，覆盖全部正负数组合。交换操作数、取错整方式、算错余数均产生可在宿主重放的反例。见[TS 契约](../examples/functions/division.ts)、[Python 契约](../examples/functions/division.py)和[编码验证](../tests/division-semantics.test.mjs)。 |
+| 状态机 IR → TLA+ | 普通变量使用正确编号和取值时刻，`old` 在入口状态求值；减法保持左右操作数的次序，边界公式分别使用对应的入口和出口谓词。 | 将真实翻译器改错后，TS 和 Python 输入生成的模型都由 TLC 在 `advance` 首次把计数从 0 改为 1 时给出轨迹。见[TLC 翻译测试](../tests/tlc-translator.test.mjs)。 |
+
+`Solver.check` 的独立回归覆盖了输入域被裁剪的情形。即使某个输入没有出现在待证公式中，它的约束也可能自相矛盾；返回有解前必须确认完整输入域可满足。[输入域回归](../tests/solver-domain.test.mjs)
+
+这些证据覆盖上表的运算和翻译步骤。递归表达式、整张机器图的生成还有未证明的路径。仓库当前实现了 Z3 和 TLA+/TLC 后端，Lean4 在设计的后续范围中。[后端范围](../README.md)
+
 ## 2026-12-02 同源复跑
 
 对归档基线的同一批 23 个源码文件，提交 `fb2af87` 复跑后，仍有 `unknown` 的函数从 181 个减到 176 个。清掉最后一条诊断的五个函数是 `report.ts::isSource`、`report.ts::archive`、`machine/spec.ts::int`、`guards.ts::variable` 和 `Analyzer.facts`。部分函数没有显式后置条件。基线有 253 条 `unknown`、70 条 `satisfied`，本轮为 490 条和 76 条，0 条 `violated`。普通读取、缺项、异常、自定义迭代以及 switch 中各个分支现在分别出报告。[逐条基线](../tests/fixtures/unknowns/baseline.jsonl)

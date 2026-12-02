@@ -291,7 +291,6 @@ expectGap('a199050',
   /^Incomplete call summary for regressions\.ts::engineObserve$/,
   /^Unmodeled collection effects at regressions\.py::engineObserve on observed$/);
 expectGap('e98d684', /^Unsupported type Option at node\.type$/);
-expectGap('abfe81b', /^Unsupported operands for ==$/, /^unsupported comparison Is$/);
 const customCallableTruth = /^Python callable instance truth may invoke __bool__ or __len__$/;
 const selectedKindCall = /^OpaqueCall observed\.runtimeKind: no verified summary$/;
 const externalKindCall = /^OpaqueCall x\.runtimeKind: no verified summary$/;

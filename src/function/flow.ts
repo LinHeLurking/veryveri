@@ -3,7 +3,8 @@ import type { Expr, Fn, Loc, Stmt } from '../ir.js';
 import { bindLambda, booleanValue, callbackMethods, containsCollection, hasConcreteDictionary, lambdaNames, projectionCoverage, readOnlyCallback, seqType } from './callbacks.js';
 import { processOutcomes } from './process.js';
 import { splitItem } from './split.js';
-import { constructorFold, unfold } from './fold.js';
+import { popSequence, rebindAfterPop, sequenceIdentity } from './pop.js';
+import { concatenateFold, constructorFold, readOnlyFoldExpression, unfold } from './fold.js';
 import { nativeInputLiterals } from './native.js';
 import { applyCall, type CallCase, type CallServices } from './calls.js';
 import {
@@ -130,7 +131,7 @@ const effectful = (e: Expr): boolean =>
     e.op === 'unpackCallback' ||
     e.op === 'hashableItem' ||
     e.op === 'mappingItem' ||
-    e.op === 'appendItems' || e.op === 'sortSequence' ||
+    e.op === 'appendItems' || e.op === 'sortSequence' || e.op === 'popSequence' ||
     e.op === 'generatorYield' ||
     e.op === 'pyDictGet' ||
     e.op === 'pyDictAssign' ||
@@ -315,60 +316,93 @@ export class Flow {
   }
   private async fold(e: Expr, p: Path): Promise<Step[]> {
     const [source, callback, initial] = e.args;
-    const python=this.svc.fn.language==='python';
-    const supported = new Set(['var','str','int','float','num','bool','null','undefined','record','dict',
-      'fieldInit','field','sequence','index','template','+','-','*','==','!=','<','<=','>','>=','ite','and','or','not']);
-    const pure = (expr:Expr): boolean => supported.has(expr.op) && expr.args.every(pure);
-    if (callback.op!=='lambda' || !pure(callback.args[0]))
-      return [{p:stopped(p,'Fold needs a read-only inline callback'),v:unknown}];
-    const names=lambdaNames(callback);
-    if (python ? names.length!==2 : names.length>3)
-      return [{p:stopped(p,'Fold callback signature needs modeled argument binding'),v:unknown}];
-    const frame='#fold'+this.work.callbackFrames+++'_';
-    const slots=names.map((_,i)=>frame+i);
-    const body=bindLambda(callback.args[0],new Map(names.map((name,i)=>[name,slots[i]])));
-    const exits:Step[]=[];
-    for (const seq of await this.expression(source,p)) {
-      if(seq.p.status!=='active' || seq.v.gap) {exits.push(seq);continue;}
-      for(const init of await this.expression(initial,seq.p)){
-        if(init.p.status!=='active' || init.v.gap) {exits.push(init);continue;}
-        const inputs:{p:Path;items:Value[]}[]=[];
-        if(seq.v.items && seq.v.plain) inputs.push({p:init.p,items:seq.v.items});
-        else if(seq.v.splitSource){
-          const fold=constructorFold(this.svc.fn,seq.v,initial,init.v,callback.args[0],names,init.p.env,
-            (expr,env)=>evalExpr(expr,env,env,{language:this.svc.fn.language}));
-          if (fold) {
-            for (const part of unfold(fold)) exits.push({p:this.branch(init.p,part.condition),v:part.value});
+    const python = this.svc.fn.language === 'python';
+    if (callback.op !== 'lambda' || !readOnlyFoldExpression(callback.args[0]))
+      return [{ p: stopped(p, 'Fold needs a read-only inline callback'), v: unknown }];
+    const names = lambdaNames(callback);
+    if (python ? names.length !== 2 : names.length > 3)
+      return [{ p: stopped(p, 'Fold callback signature needs modeled argument binding'), v: unknown }];
+    const frame = '#fold' + this.work.callbackFrames++ + '_';
+    const slots = names.map((_, i) => frame + i);
+    const body = bindLambda(callback.args[0], new Map(names.map((name, i) => [name, slots[i]])));
+    const run = async (items: Value[], initialState: Step): Promise<Step[]> => {
+      let states = [initialState],
+        applications = 0;
+      for (const [i, item] of items.entries()) {
+        if (item.hole && !python) continue;
+        const next: Step[] = [];
+        for (const state of states) {
+          if (state.p.status !== 'active' || state.v.gap) {
+            next.push(state);
             continue;
           }
-          const limit=Math.min(4,this.svc.maxDepth,this.svc.maxStates);
-          const n=seq.v.sequenceLength!.term!;
-          const prefix:Value[]=[];
-          for(let i=0;i<=limit;i++){
-            inputs.push({p:this.branch(init.p,`(= ${n} ${i})`),items:[...prefix]});
-            prefix.push(splitItem(seq.v,String(i)));
+          if (++applications > this.svc.maxStates)
+            return [{ p: stopped(initialState.p, 'Fold evaluation budget exhausted'), v: unknown }];
+          const invocation = copy(state.p);
+          const args = [state.v, item, floating(i)];
+          slots.forEach((slot, j) => invocation.env.set(slot, args[j]));
+          for (const result of await this.expression(body, invocation)) {
+            slots.forEach((slot) => result.p.env.delete(slot));
+            next.push(result);
           }
-          exits.push({p:stopped(this.branch(init.p,`(> ${n} ${limit})`),'Fold over a longer sequence needs an inductive accumulator model'),v:unknown});
-        } else {exits.push({p:stopped(init.p,'Fold needs a locally constructed sequence with modeled elements'),v:unknown});continue;}
-        for(const input of inputs){
-          let states:Step[]=[{p:input.p,v:init.v}];
-          for(const [i,item] of input.items.entries()){
-            if(item.hole && !python) continue;
-            const next:Step[]=[];
-            for(const state of states){
-              if(state.p.status!=='active' || state.v.gap) {next.push(state);continue;}
-              const invocation=copy(state.p);
-              const args=[state.v,item,floating(i)];
-              slots.forEach((slot,j)=>invocation.env.set(slot,args[j]));
-              for(const result of await this.expression(body,invocation)){
-                slots.forEach(slot=>result.p.env.delete(slot));
-                next.push(result);
-              }
-            }
-            states=next;
-          }
-          exits.push(...states);
         }
+        states = next;
+      }
+      return states;
+    };
+    const exits: Step[] = [];
+    for (const seq of await this.expression(source, p)) {
+      if (seq.p.status !== 'active' || seq.v.gap) {
+        exits.push(seq);
+        continue;
+      }
+      for (const init of await this.expression(initial, seq.p)) {
+        if (init.p.status !== 'active' || init.v.gap) {
+          exits.push(init);
+          continue;
+        }
+        const inputs: { p: Path; items: Value[] }[] = [];
+        if (seq.v.items && seq.v.plain) inputs.push({ p: init.p, items: seq.v.items });
+        else if (seq.v.splitSource) {
+          const text=concatenateFold(seq.v,init.v,callback.args[0],names);
+          if (text) {exits.push({p:init.p,v:text});continue;}
+          const fold = constructorFold(
+            this.svc.fn,
+            seq.v,
+            initial,
+            init.v,
+            callback.args[0],
+            names,
+            init.p.env,
+            (expr, env) => evalExpr(expr, env, env, { language: this.svc.fn.language }),
+          );
+          if (fold) {
+            for (const part of unfold(fold))
+              exits.push({ p: this.branch(init.p, part.condition), v: part.value });
+            continue;
+          }
+          const limit = Math.min(4, this.svc.maxDepth, this.svc.maxStates);
+          const n = seq.v.sequenceLength!.term!;
+          const prefix: Value[] = [];
+          for (let i = 0; i <= limit; i++) {
+            inputs.push({ p: this.branch(init.p, `(= ${n} ${i})`), items: [...prefix] });
+            prefix.push(splitItem(seq.v, String(i)));
+          }
+          exits.push({
+            p: stopped(
+              this.branch(init.p, `(> ${n} ${limit})`),
+              'Fold over a longer sequence needs an inductive accumulator model',
+            ),
+            v: unknown,
+          });
+        } else {
+          exits.push({
+            p: stopped(init.p, 'Fold needs a locally constructed sequence with modeled elements'),
+            v: unknown,
+          });
+          continue;
+        }
+        for (const input of inputs) exits.push(...(await run(input.items, { p: input.p, v: init.v })));
       }
     }
     return exits;
@@ -994,6 +1028,10 @@ export class Flow {
         let p = state.p;
         // Method lookup precedes argument evaluation. An overridden getter can
         // run even when evaluating the key itself throws.
+        if (e.op==='popSequence' && index===1 && !state.args[0].plain) {
+          next.push({p:stopped(state.p,'Popping a caller-owned or custom sequence needs a writable array and alias model'),args:state.args});
+          continue;
+        }
         if (mappingMethod && index === 1 && e.args.slice(1).some(effectful)) {
           const receiver = state.args[0];
           const cardinality = receiver.mapCardinality ?? (e.op === 'pyDictGet' ? receiver.ownKeyCount : undefined);
@@ -1017,6 +1055,28 @@ export class Flow {
     for (const { p: q, args } of states) {
       if (q.status !== 'active') {
         out.push({ p: q, v: unknown });
+        continue;
+      }
+      if (e.op==='popSequence') {
+        const [receiver,index]=args;
+        const identity=sequenceIdentity(receiver);
+        // Evaluating a positional argument may already have mutated the bound receiver.
+        const current=identity && [...q.env.values()].find(v=>sequenceIdentity(v)===identity);
+        if (index && effectful(e.args[1]) && !current) {
+          out.push({p:stopped(q,'Indexed pop with an effectful argument needs a live receiver binding'),v:unknown});
+          continue;
+        }
+        const base=current??receiver;
+        for(const option of popSequence(base,index,this.svc.fn.language==='python',String(e.value??''),this.svc.maxStates)){
+          const branch=option.condition==='true'?q:this.branch(q,option.condition);
+          if(option.value.gap) out.push({p:stopped(branch,option.value.gap),v:option.value});
+          else if(option.error) out.push({p:{...branch,status:'reject',reason:option.error},v:unknown});
+          else if (option.updated) {
+            const next=copy(branch), issue=rebindAfterPop(next.env,base,option.updated);
+            if(option.reconstruction) next.conditions=[...next.conditions,option.reconstruction];
+            out.push({p:issue?stopped(branch,issue):next,v:issue?unknown:option.value});
+          } else out.push({p:branch,v:option.value});
+        }
         continue;
       }
       if (e.op === 'appendItems' || e.op === 'sortSequence') {

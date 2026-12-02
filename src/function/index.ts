@@ -236,8 +236,10 @@ class Analyzer {
     const inputs = Object.fromEntries(Object.keys(this.terms.inputs).map((k) => [k, q.values[k]]));
     const read = (v: Value, key: string): unknown => {
       if(v.foldState) return replayFold(v.foldState,key,q.values,read);
-      if(v.type?.kind==='Map' && v.entries?.every(x=>typeof x.key.constant==='string' && !x.deleted))
-        return Object.fromEntries(v.entries.map((x,i)=>[x.key.constant,read(x.value,key+'.#entry'+i)]));
+      if(v.type?.kind==='Map' && v.entries?.every(x=>typeof x.key.constant==='string' && !x.deleted)) {
+        const entries=v.entries.map((x,i)=>[x.key.constant,read(x.value,key+'.#entry'+i)]);
+        return this.fn.language==='python' ? Object.fromEntries(entries) : {type:'map',entries};
+      }
       if(v.splitSource && typeof q.values[key+'.#splitText']==='string'){
         const source=q.values[key+'.#splitText'] as string, start=v.sequenceOffset??0;
         const length=Number(q.values[key+'.length']);

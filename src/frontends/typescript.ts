@@ -16,8 +16,6 @@ interface Binding {
 }
 type Locate = (node: ts.Node) => Loc;
 const operators: Partial<Record<ts.SyntaxKind, string>> = {
-  [ts.SyntaxKind.PlusToken]: '+',
-  [ts.SyntaxKind.MinusToken]: '-',
   [ts.SyntaxKind.AsteriskToken]: '*',
   [ts.SyntaxKind.SlashToken]: '/',
   [ts.SyntaxKind.PercentToken]: '%',
@@ -30,6 +28,28 @@ const operators: Partial<Record<ts.SyntaxKind, string>> = {
   [ts.SyntaxKind.GreaterThanToken]: '>',
   [ts.SyntaxKind.GreaterThanEqualsToken]: '>=',
 };
+
+/** @contract
+ * ensure result.op === op
+ * ensure result.args.length === 2
+ * ensure result.args[0] === left && result.args[1] === right
+ * ensure result.args[0].op === left.op && result.args[1].op === right.op
+ * ensure result.loc === loc
+ */
+function binaryNode(op: string, left: Expr, right: Expr, loc: Loc): Expr {
+  return { op, args: [left, right], loc };
+}
+
+/** @contract
+ * ensure (result === '+') === (token.kind === ts.SyntaxKind.PlusToken)
+ * ensure (result === '-') === (token.kind === ts.SyntaxKind.MinusToken)
+ * ensure token.kind === ts.SyntaxKind.PlusToken || token.kind === ts.SyntaxKind.MinusToken || result === ''
+ */
+function additiveOperator(token: ts.Node): string {
+  if (token.kind === ts.SyntaxKind.PlusToken) return '+';
+  if (token.kind === ts.SyntaxKind.MinusToken) return '-';
+  return '';
+}
 
 function staticPath(node: ts.Expression): string | undefined {
   if (ts.isIdentifier(node)) return node.text;
@@ -376,7 +396,8 @@ class Lowering {
     if (ts.isBinaryExpression(node)) {
       if (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
         return make('coalesce', [lower(node.left), lower(node.right)]);
-      let op = node.operatorToken.kind === ts.SyntaxKind.InKeyword ? 'hasProperty' : operators[node.operatorToken.kind];
+      let op = node.operatorToken.kind === ts.SyntaxKind.InKeyword
+        ? 'hasProperty' : additiveOperator(node.operatorToken) || operators[node.operatorToken.kind];
       if (!op) return unsupported(`Unsupported binary operator ${node.operatorToken.getText()}`);
       const left = lower(node.left),
         right = lower(node.right);
@@ -394,7 +415,9 @@ class Lowering {
         else if (type?.kind === 'Float64' && op === '/') op = 'jsdiv';
         else if (type?.kind !== 'Float64') return unsupported('Unknown numeric division semantics');
       }
-      return make(op, [left, right]);
+      const result = binaryNode(op, left, right, loc);
+      result.type = predicate ? this.contractType(result) : this.typeAt(node);
+      return result;
     }
     if (ts.isPrefixUnaryExpression(node)) {
       const op =
@@ -465,11 +488,16 @@ class Lowering {
         if (binding?.valueDeclaration && this.program.isSourceFileDefaultLibrary(binding.valueDeclaration.getSourceFile()))
           return make('toString', node.arguments.map(lower));
       }
-      if (!predicate && (spelling === 'BigInt' || spelling === 'Number') && ts.isIdentifier(node.expression) &&
-          (node.arguments.length === 1 && !ts.isSpreadElement(node.arguments[0]) || spelling === 'BigInt' && !node.arguments.length)) {
-        const decl = this.checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
-        if (decl && this.program.isSourceFileDefaultLibrary(decl.getSourceFile()))
-          return make(spelling === 'BigInt' ? 'toInteger' : 'numberFromString', node.arguments.length ? node.arguments.map(lower) : [make('undefined')]);
+      if ((spelling === 'BigInt' || spelling === 'Number') && ts.isIdentifier(node.expression) &&
+          node.arguments.length <= 1 && (!node.arguments.length || !ts.isSpreadElement(node.arguments[0]))) {
+        const symbol = predicate
+          ? this.checker.resolveName(spelling, this.binding.declaration.body, ts.SymbolFlags.Value, false)
+          : this.checker.getSymbolAtLocation(node.expression);
+        const decl = symbol?.valueDeclaration;
+        if (decl && this.program.isSourceFileDefaultLibrary(decl.getSourceFile())) {
+          if (spelling === 'Number' && !node.arguments.length) return make('float', [], '0');
+          return make(spelling === 'BigInt' ? 'toInteger' : 'toFloat', node.arguments.length ? node.arguments.map(lower) : [make('undefined')]);
+        }
       }
       if (!predicate && ts.isIdentifier(node.expression)) {
         const binding = this.checker
@@ -558,6 +586,11 @@ class Lowering {
             );
             this.effects.add('input_mutation');
             return make('appendItems', [lower(method.expression), make('sequence', additions)]);
+          }
+          if (native && method.name.text === 'pop' && !node.arguments.length &&
+              this.checker.isArrayType(this.checker.getTypeAtLocation(method.expression))) {
+            this.effects.add('input_mutation');
+            return make('popSequence', [lower(method.expression)]);
           }
           if (native && method.name.text === 'reverse' && !node.arguments.length && ts.isArrayLiteralExpression(method.expression))
             return make('reverseCopy', [lower(method.expression)]);
@@ -1233,6 +1266,7 @@ function staticInitializer(node: ts.Expression): boolean {
 }
 
 function moduleEffects(node: ts.Statement): boolean {
+  if (ts.isExpressionStatement(node) && ts.isStringLiteral(node.expression)) return false;
   if (ts.isVariableStatement(node))
     return node.declarationList.declarations.some((d) => d.initializer && !staticInitializer(d.initializer));
   if (

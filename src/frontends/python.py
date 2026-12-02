@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 
 UNKNOWN = {"kind": "Unknown"}
 # These ASDL constructors are disjoint on standard, well-formed CPython trees.
-AST_CLASSES = {'Name','Attribute','Constant','UnaryOp','USub','UAdd','Not','Invert','AnnAssign',
+AST_CLASSES = {'Name','Attribute','Constant','UnaryOp','USub','UAdd','Add','Sub','Not','Invert','AnnAssign',
                'Assign','ClassDef','FunctionDef','AsyncFunctionDef','Expr','Call','Import','ImportFrom',
                'Pass','Tuple','Module','Return','arg'}
 
@@ -19,7 +19,7 @@ PRIMITIVES = {"int": "Int", "bool": "Bool", "float": "Float64", "str": "String",
 CONTAINERS = {"list": "Seq", "typing.List": "Seq", "typing.Sequence": "Seq",
               "set": "Set", "typing.Set": "Set", "dict": "Map", "typing.Dict": "Map",
               "typing.Mapping": "Map", "typing.Optional": "Option", "typing.Union": "Union"}
-BINARY = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%"}
+BINARY = {ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%"}
 COMPARE = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
 DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 # The exception executor matches these built-ins by name. User constructors and
@@ -81,6 +81,35 @@ def literal_body(src, doc):
 
 def expr(op, loc, args=(), **props):
     return dict(op=op, args=list(args), loc=loc, **props)
+
+
+def additive_operator(token: ast.AST) -> str:
+    """
+    @contract
+    ensure (result == '+') == isinstance(token, ast.Add)
+    ensure (result == '-') == isinstance(token, ast.Sub)
+    ensure isinstance(token, (ast.Add, ast.Sub)) or result == ''
+    """
+    if isinstance(token, ast.Add):
+        return '+'
+    if isinstance(token, ast.Sub):
+        return '-'
+    return ''
+
+
+def binary_node(op: str, left: dict, right: dict, loc: dict):
+    """
+    @contract
+    ensure result['op'] == op
+    ensure len(result['args']) == 2
+    ensure result['args'][0] is left and result['args'][1] is right
+    ensure result['loc'] is loc
+    """
+    return {'op': op, 'args': [left, right], 'loc': loc}
+
+
+def binary_operator(token):
+    return additive_operator(token) or BINARY.get(type(token))
 
 
 def utf16(text):
@@ -251,6 +280,8 @@ class Project:
                 return dict(kind='PythonAST',classes=[name[4:]])
         if name in PRIMITIVES:
             return dict(kind=PRIMITIVES[name])
+        if name == 'dict':
+            return dict(kind='Map',items=[])
         if name in self.records and name not in seen:
             origin, cls, frozen = self.records[name]
             fields = {s.target.id: self.type(origin, s.annotation, seen | {name}) for s in cls.body
@@ -527,8 +558,10 @@ class Lowerer:
             if node.attr == '__name__' and isinstance(node.value,ast.Attribute) and node.value.attr=='__class__':
                 return expr('astClassName',loc,[self.expression(node.value.value)])
             return expr('field', loc, [self.expression(node.value)], value=node.attr)
-        if isinstance(node, ast.BinOp) and type(node.op) in BINARY:
-            return expr(BINARY[type(node.op)], loc, [self.expression(node.left), self.expression(node.right)])
+        if isinstance(node, ast.BinOp):
+            operator = binary_operator(node.op)
+            if operator:
+                return binary_node(operator, self.expression(node.left), self.expression(node.right), loc)
         if isinstance(node, ast.UnaryOp):
             if isinstance(node.op, (ast.Not, ast.USub)):
                 return expr('not' if isinstance(node.op, ast.Not) else 'neg', loc, [self.expression(node.operand)])
@@ -545,6 +578,8 @@ class Lowerer:
                 operator = COMPARE.get(type(op))
                 if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(right, ast.Constant) and right.value is None:
                     operator = '==' if isinstance(op, ast.Is) else '!='
+                elif isinstance(op, (ast.Is, ast.IsNot)):
+                    operator = 'sameReference' if isinstance(op, ast.Is) else 'differentReference'
                 if isinstance(op, (ast.In, ast.NotIn)):
                     operator = 'contains' if isinstance(op, ast.In) else 'notContains'
                 if not operator:
@@ -633,14 +668,18 @@ class Lowerer:
                 return expr('isInteger', loc, [self.expression(receiver)])
             if node.func.attr == 'encode' and len(node.args) <= 2 and self.infer(receiver)['kind'] == 'String':
                 return expr('encodeText', loc, [self.expression(receiver)] + [self.expression(arg) for arg in node.args])
-        if raw == 'int' and builtin(raw) and len(node.args) <= 1 and not node.keywords:
+        if raw in ('int', 'float') and builtin(raw) and len(node.args) <= 1 and not node.keywords:
             if not node.args:
-                return expr('int', loc, value='0')
+                return expr('int' if raw == 'int' else 'float', loc, value='0')
             if not isinstance(node.args[0], ast.Starred):
-                return expr('toInteger', loc, [self.expression(node.args[0])])
+                return expr('toInteger' if raw == 'int' else 'toFloat', loc, [self.expression(node.args[0])])
         if isinstance(node.func, ast.Attribute) and not node.keywords and not any(isinstance(a, ast.Starred) for a in node.args):
             receiver = node.func.value
             if self.infer(receiver).get('pythonList'):
+                if node.func.attr == 'pop' and len(node.args) <= 1:
+                    self.effects.add('input_mutation')
+                    return expr('popSequence', loc, [self.expression(receiver)] + [self.expression(a) for a in node.args],
+                                value=str(sys.maxsize))
                 if node.func.attr in ('append','extend') and len(node.args)==1:
                     additions=self.expression(node.args[0])
                     if node.func.attr == 'extend':
@@ -765,6 +804,10 @@ class Lowerer:
         return expr('fieldInit', self.src.loc(node), [self.expression(node)], value=name)
 
     def infer(self, node):
+        if (isinstance(node, ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='list'
+                and 'list' not in self.locals | self.src.bindings and not node.keywords and len(node.args)<=1):
+            source=self.infer(node.args[0]) if node.args else UNKNOWN
+            return dict(kind='Seq',items=source.get('items',[]) if source['kind']=='Seq' else [],pythonList=True)
         if isinstance(node, ast.ListComp):
             return dict(kind='Seq',items=[],pythonList=True)
         if isinstance(node, ast.Call) and self.resolve(node.func) == 'json.dumps' and 'json' not in self.project.modules:
@@ -788,7 +831,7 @@ class Lowerer:
             if isinstance(node, ast.Compare) or isinstance(node.op, ast.Not):
                 return dict(kind='Bool')
             return self.infer(node.operand)
-        if isinstance(node, ast.BinOp) and type(node.op) in BINARY:
+        if isinstance(node, ast.BinOp) and binary_operator(node.op):
             left, right = self.infer(node.left), self.infer(node.right)
             if left == right and left['kind'] in ('Int', 'Float64'):
                 return dict(kind='Float64') if isinstance(node.op, ast.Div) else left
@@ -1078,9 +1121,10 @@ class Lowerer:
             else:
                 value = self.expression(node.value)
             if isinstance(node, ast.AugAssign):
-                if type(node.op) not in BINARY:
+                operator = binary_operator(node.op)
+                if not operator:
                     return self.unsupported(node, 'unsupported augmented assignment', stmt=True)
-                value = expr(BINARY[type(node.op)], loc, [self.expression(target), value])
+                value = binary_node(operator, self.expression(target), value, loc)
             if name.split('.')[0] in self.globals:
                 self.effects.add('global_state')
             elif '.' in name:

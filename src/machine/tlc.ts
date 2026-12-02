@@ -15,29 +15,53 @@ import type { Goal, ModuleSpec, Scalar } from './spec.js';
 const tuple = (terms: string[]) => `<<${terms.join(', ')}>>`;
 const tlaValue = (value: Scalar) =>
   typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : JSON.stringify(value);
-const ops: Record<string, string> = {
-  '==': '=',
-  '!=': '#',
-  and: '/\\',
-  or: '\\/',
-  '+': '+',
-  '-': '-',
-  '*': '*',
-  '<': '<',
-  '>': '>',
-  '<=': '<=',
-  '>=': '>='
-};
-function predicate(e: Expr, spec: ModuleSpec, entry: boolean, allowOld: boolean): string {
-  const sub = (i: number) => predicate(e.args[i], spec, entry, allowOld);
+/** @contract
+ * ensure op !== 'old' || !allowOld || (result.entry && !result.allowOld)
+ * ensure op === 'old' || (result.entry === entry && result.allowOld === allowOld)
+ * ensure result.valid === (op !== 'old' || allowOld)
+ */
+function operandScope(op: string, entry: boolean, allowOld: boolean) {
+  if (op === 'old') return { entry: true, allowOld: false, valid: allowOld };
+  return { entry, allowOld, valid: true };
+}
+
+/** @contract
+ * ensure !entry || result === 'Entry' + index + '[node]'
+ * ensure entry || result === 'Value' + index + '[node]'
+ */
+function stateReference(index: string, entry: boolean): string {
+  return `${entry ? 'Entry' : 'Value'}${index}[node]`;
+}
+
+/** @contract
+ * ensure op !== '==' || result === '(' + left + ' = ' + right + ')'
+ * ensure op !== '!=' || result === '(' + left + ' # ' + right + ')'
+ * ensure op !== 'and' || result === '(' + left + ' /\\ ' + right + ')'
+ * ensure op !== 'or' || result === '(' + left + ' \\/ ' + right + ')'
+ * ensure op !== '-' || result === '(' + left + ' - ' + right + ')'
+ * ensure op === '==' || op === '!=' || op === 'and' || op === 'or' || op === '-' || result === '(' + left + ' ' + op + ' ' + right + ')'
+ */
+function binaryPredicate(op: string, left: string, right: string): string {
+  const token = op === '==' ? '=' : op === '!=' ? '#' : op === 'and' ? '/\\' : op === 'or' ? '\\/' : op;
+  return `(${left} ${token} ${right})`;
+}
+
+/** @contract
+ * ensure e.op !== 'bool' || result === (e.value === true ? 'TRUE' : 'FALSE')
+ * ensure e.op !== 'var' || result === (entry ? 'Entry' : 'Value') + fields[String(e.value)] + '[node]'
+ * ensure e.op !== 'old' || e.args[0]?.op !== 'var' || result === 'Entry' + fields[String(e.args[0].value)] + '[node]'
+ */
+function predicate(e: Expr, fields: Record<string, string>, entry: boolean, allowOld: boolean): string {
+  const scope = operandScope(e.op, entry, allowOld);
+  if (!scope.valid) throw new Error('old is defined only on operation boundaries');
+  const sub = (i: number) => predicate(e.args[i], fields, scope.entry, scope.allowOld);
   switch (e.op) {
     case 'old':
-      if (!allowOld) throw new Error('old is defined only on operation boundaries');
-      return predicate(e.args[0], spec, true, false);
+      return sub(0);
     case 'var': {
-      const index = [...spec.fields.keys()].indexOf(String(e.value));
-      if (index < 0) throw new Error(`unknown state field ${e.value}`);
-      return `${entry ? 'Entry' : 'Value'}${index}[node]`;
+      const index = fields[String(e.value)];
+      if (typeof index !== 'string') throw new Error(`unknown state field ${e.value}`);
+      return stateReference(index, entry);
     }
     case 'int':
       if (!/^\d+$/.test(String(e.value)) || Number(e.value) > 2147483647)
@@ -51,14 +75,36 @@ function predicate(e: Expr, spec: ModuleSpec, entry: boolean, allowOld: boolean)
       return `(~${sub(0)})`;
     case 'neg':
       return `(-${sub(0)})`;
-    default:
-      if (Object.hasOwn(ops, e.op)) return `(${sub(0)} ${ops[e.op]} ${sub(1)})`;
+    case '==':
+    case '!=':
+    case 'and':
+    case 'or':
+    case '+':
+    case '-':
+    case '*':
+    case '<':
+    case '>':
+    case '<=':
+    case '>=':
+      return binaryPredicate(e.op, sub(0), sub(1));
   }
   throw new Error(`unknown module operator ${e.op}`);
 }
+/** @contract
+ * ensure result === '((node \\in {' + entries + '}) => ' + onEntry + ') /\\ ((node \\in {' + exits + '}) => ' + onExit + ')'
+ */
+function boundaryClaim(entries: string, onEntry: string, exits: string, onExit: string): string {
+  return `((node \\in {${entries}}) => ${onEntry}) /\\ ((node \\in {${exits}}) => ${onExit})`;
+}
+
+/** @contract
+ * ensure result.cfg === 'SPECIFICATION Spec\n' + (goal.kind === 'invariant' ? 'INVARIANT' : 'PROPERTY') + ' Claim\nCHECK_DEADLOCK FALSE\n'
+ */
 export function generate(spec: ModuleSpec, graph: Graph, goal: Goal, fairness: boolean) {
   const lines = ['---- MODULE Machine ----', 'EXTENDS Integers', 'VARIABLE node', 'Init == node = 1'];
+  const fields: Record<string, string> = Object.create(null);
   for (const [index, alias] of [...spec.fields.keys()].entries()) {
+    fields[alias] = String(index);
     lines.push(`\\* ${alias} = ${spec.fields.get(alias)}`);
     lines.push(`Value${index} == ${tuple(graph.nodes.map((n) => tlaValue(n.values[alias])))}`);
     lines.push(`Entry${index} == ${tuple(graph.nodes.map((n) => tlaValue(n.observed.old[alias])))}`);
@@ -72,7 +118,7 @@ export function generate(spec: ModuleSpec, graph: Graph, goal: Goal, fairness: b
   lines.push(`Next == ${actions.join(' \\/ ')}`);
   const fair = graph.operations.flatMap((op, i) => (fairness && op.task ? [`WF_node(Action${i})`] : []));
   lines.push(`Spec == ${['Init', '[][Next]_node', ...fair].join(' /\\ ')}`);
-  const p = (i: number, entry = false) => predicate(goal.predicates[i], spec, entry, !!goal.selector);
+  const p = (i: number, entry = false) => predicate(goal.predicates[i], fields, entry, !!goal.selector);
   let formula: string;
   if (goal.selector) {
     const op = graph.operations.findIndex((o) => o.name === goal.selector);
@@ -89,7 +135,7 @@ export function generate(spec: ModuleSpec, graph: Graph, goal: Goal, fairness: b
       )
         exitIds.push(i + 1);
     }
-    formula = `((node \\in {${entryIds.join(', ')}}) => ${p(0, true)}) /\\ ((node \\in {${exitIds.join(', ')}}) => ${p(0)})`;
+    formula = boundaryClaim(entryIds.join(', '), p(0, true), exitIds.join(', '), p(0));
   } else if (goal.kind === 'always') formula = `[](${p(0)})`;
   else if (goal.kind === 'eventually') formula = `<>(${p(0)})`;
   else if (goal.kind === 'leads_to') formula = `(${p(0)}) ~> (${p(1)})`;

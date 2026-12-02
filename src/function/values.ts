@@ -1,4 +1,5 @@
 import { integerDivisionTerm } from './division.js';
+import { toFloat } from './numbers.js';
 import { toInteger } from './integers.js';
 import { encodedValue, serializeJson, stringValue } from './text.js';
 import { rejoinSplit, splitIndex, splitSequence } from './split.js';
@@ -30,6 +31,9 @@ export interface Value {
   sort?: Sort;
   fields?: Record<string, Value>;
   deps: string[];
+  // Fresh allocations are disjoint from existing objects. Two independent
+  // input parameters may still refer to the same object.
+  reference?: { fresh:boolean };
   items?: Value[];
   arrayIdentity?: Value[];
   iterableItems?: Value[];
@@ -53,7 +57,7 @@ export interface Value {
   // JS array lengths are exactly representable in both Int and Float64.
   integerLength?: Value;
   safeIntegerLength?: boolean;
-  roundedCardinality?: Value;
+  roundedInteger?: Value;
   pythonMatch?: Value[];
   pythonFunctionClass?: 'ordinary' | (() => Value);
   alternatives?: { condition: string; value: Value }[];
@@ -193,7 +197,7 @@ export class Terms {
           this.domain.push(`(not (= ${kind.term} ${excluded}))`);
         fields.kind = { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${kind.term}))`), integerLength: kind };
       }
-      const record = { type, fields, deps: [] };
+      const record = { type, fields, deps: [], reference:{fresh:false} };
       if (input) this.entryRecords.add(record);
       return record;
     }
@@ -257,7 +261,7 @@ export class Terms {
       let keys: { ordinary: Value; length: Value } | undefined;
       const tags = ['null', 'undefined', 'string', 'number', 'bigint', 'boolean', 'symbol', 'function', 'object'];
       return {
-        type, ...gap(`Unsupported type ${type.kind} at ${label}`),
+        type, ...(type.kind === 'Map' && !type.items.length ? {deps: [], reference:{fresh:false}} : gap(`Unsupported type ${type.kind} at ${label}`)),
         runtimeKind: inspectKind ? () => kind ??= this.allocate({ kind: 'Literal', values: tags }, label + '.#kind', true) : undefined,
         ownKeyCount: () => {
           if (!keys) {
@@ -417,8 +421,18 @@ function exactInteger(value: Value): Value | undefined {
 function selectValue(test: Value, yes: Value, no: Value): Value {
   const sources = [test, yes, no];
   if (yes.gap || no.gap) return gap((yes.gap ?? no.gap)!, sources);
-  if (yes.term && no.term && yes.sort && yes.sort === no.sort)
-    return scalar(yes.sort, `(ite ${test.term} ${yes.term} ${no.term})`, sources);
+  if (yes.term && no.term && yes.sort && yes.sort === no.sort) {
+    const value = scalar(yes.sort, `(ite ${test.term} ${yes.term} ${no.term})`, sources);
+    if (yes.sort === 'Float64' && (yes.safeIntegerLength || Number.isSafeInteger(yes.constant)) &&
+        (no.safeIntegerLength || Number.isSafeInteger(no.constant))) {
+      const a = exactInteger(yes), b = exactInteger(no);
+      // Arithmetic may add a 32-bit offset to this narrower bound without rounding.
+      const small = (v: Value) => !!v.safeIntegerLength || (typeof v.constant === 'number' && Math.abs(v.constant) <= 4294967295);
+      if (a && b) return { ...value, safeIntegerLength:small(yes) && small(no),
+        integerLength:scalar('Int', `(ite ${test.term} ${a.term} ${b.term})`, sources) };
+    }
+    return value;
+  }
   return {
     deps: dependencies(sources),
     alternatives: [
@@ -468,6 +482,16 @@ function binary(e: Expr, a: Value, b: Value, hooks: Hooks): Value {
       return binary(e, observed.runtimeKind(), literal(other.type!.kind.toLowerCase()), hooks);
   }
   if (a.gap || b.gap) return gap(a.gap ?? b.gap!, args);
+  if (op === 'sameReference' || op === 'differentReference' ||
+      hooks.language === 'typescript' && (op === '==' || op === '!=')) {
+    if (a.reference && b.reference &&
+        (a.reference === b.reference || a.reference.fresh || b.reference.fresh)) {
+      const equal = a.reference === b.reference;
+      return depend(literal((op === 'sameReference' || op === '==') === equal),args);
+    }
+    if (op === 'sameReference' || op === 'differentReference')
+      return gap('Reference identity between independent inputs is unknown',args);
+  }
   if (hooks.language === 'typescript' && (op === '==' || op === '!=') && a.prototypeKey && b.prototypeKey)
     return depend(binary(e,a.prototypeKey,b.prototypeKey,hooks),args);
   if (hooks.language === 'typescript' && (op === '==' || op === '!=') &&
@@ -501,12 +525,12 @@ function binary(e: Expr, a: Value, b: Value, hooks: Hooks): Value {
     if ((op === '==' || op === '!=') && a.constant !== undefined && b.constant !== undefined)
       return scalar('Bool', String((a.constant === b.constant) === (op === '==')), args);
     if (a.sort === 'Float64') {
-      // Rounding a cardinality to Number preserves its order against any safe
+      // Rounding an integer to binary64 preserves its order against any safe
       // integer. A JavaScript array length is at most 2^32-1.
-      if ((a.roundedCardinality || b.roundedCardinality) && ['==','!=','<','>','<=','>='].includes(op)) {
-        const bounded = a.roundedCardinality ? b : a;
+      if ((a.roundedInteger || b.roundedInteger) && ['==','!=','<','>','<=','>='].includes(op)) {
+        const bounded = a.roundedInteger ? b : a;
         if (bounded.safeIntegerLength || Number.isSafeInteger(bounded.constant)) {
-          const left = a.roundedCardinality ?? exactInteger(a), right = b.roundedCardinality ?? exactInteger(b);
+          const left = a.roundedInteger ?? exactInteger(a), right = b.roundedInteger ?? exactInteger(b);
           if (left && right) return depend(binary(e,left,right,hooks), args);
         }
       }
@@ -532,6 +556,15 @@ function binary(e: Expr, a: Value, b: Value, hooks: Hooks): Value {
         '*': 'fp.mul',
         jsdiv: 'fp.div',
       };
+      if (op==='+' || op==='-') {
+        const constant=a.safeIntegerLength?b:a;
+        if ((a.safeIntegerLength||b.safeIntegerLength) && typeof constant.constant==='number' &&
+            Number.isSafeInteger(constant.constant) && Math.abs(constant.constant)<=4294967295) {
+          // A native array length plus or minus a 32-bit offset is still exactly representable.
+          const integral=scalar('Int',`(${op} ${exactInteger(a)!.term} ${exactInteger(b)!.term})`,args);
+          return {...scalar('Float64',`(${arithmetic[op]} RNE ${a.term} ${b.term})`,args),integerLength:integral};
+        }
+      }
       if (arithmetic[op]) return scalar('Float64', `(${arithmetic[op]} RNE ${a.term} ${b.term})`, args);
       return gap(`Unsupported Float64 operation ${op}`, args);
     }
@@ -704,7 +737,7 @@ function recordExpr(e: Expr, evaluate: (expr: Expr) => Value, language: Fn['lang
       Object.entries(fields).map(([key, v]) => [key, v.type ?? { kind: 'Unknown' }]),
     ),
   };
-  return { fields, type, plain: language === 'typescript' && (e.op === 'record' || base?.plain), deps: dependencies(sources) };
+  return { fields, type, reference:{fresh:true}, plain: language === 'typescript' && (e.op === 'record' || base?.plain), deps: dependencies(sources) };
 }
 
 /** Partition numeric reads, keeping the out-of-range case and Python's negative aliases. */
@@ -892,7 +925,7 @@ function dictionary(e: Expr, evaluate: (e: Expr) => Value): Value {
       }
     } else return gap('Dictionary spread needs a known mapping');
   }
-  return { type:{kind:'Map',items:[]}, entries:[...entries.values()], deps:dependencies(deps) };
+  return { type:{kind:'Map',items:[]}, entries:[...entries.values()], reference:{fresh:true}, deps:dependencies(deps) };
 }
 
 export function materialize(base: Value, python: boolean): Value {
@@ -995,7 +1028,7 @@ export function evalExpr(
         return depend(literal(Array.from(seq.constant).slice(...indexes).join('')),[seq,...bounds]);
       if (seq.splitSource && (indexes[0]??0)>=0 && indexes[1]===undefined) {
         const start=indexes[0]??0, n=seq.sequenceLength!.term;
-        return {...seq,sequenceOffset:(seq.sequenceOffset??0)+start,
+        return {...seq,arrayIdentity:[],sequenceOffset:(seq.sequenceOffset??0)+start,
           sequenceLength:scalar('Int',`(ite (< ${n} ${start}) 0 (- ${n} ${start}))`,[seq])};
       }
       if (!seq.items) return gap('Slicing requires a known sequence',[seq,...bounds]);
@@ -1014,13 +1047,12 @@ export function evalExpr(
     }
     case 'toInteger':
       return toInteger(evaluate(args[0]), hooks, e.loc);
-    case 'numberFromString': {
-      const arg = evaluate(args[0]);
-      if (arg.gap) return arg;
-      if (hooks.language === 'python') return toInteger(arg, hooks, e.loc);
-      if (arg.sort === 'Float64') return arg;
-      return typeof arg.constant === 'string' ? depend(floating(Number(arg.constant)),[arg]) : gap('Number conversion requires a modeled primitive',[arg]);
-    }
+    case 'numberFromString':
+      // Compatibility with earlier Python IR that used this op for int().
+      if (hooks.language === 'python') return toInteger(evaluate(args[0]), hooks, e.loc);
+      return observeChoices(evaluate(args[0]), (v, when) => toFloat(v, { ...hooks, when }, e.loc), hooks.when);
+    case 'toFloat':
+      return observeChoices(evaluate(args[0]), (v, when) => toFloat(v, { ...hooks, when }, e.loc), hooks.when);
     case 'unsupported':
       return gap(String(value ?? 'Unsupported expression'));
     case 'field': {
@@ -1029,7 +1061,7 @@ export function evalExpr(
       if (value === 'size' && base.mapCardinality) {
         const {ordinary,length} = base.mapCardinality();
         return ordinaryMapping(ordinary.term!, 'Map size may invoke a custom getter or proxy trap', hooks, e.loc) ??
-          { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${length.term}))`, [base,length]), roundedCardinality:length };
+          { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${length.term}))`, [base,length]), roundedInteger:length };
       }
       if (hooks.language === 'python' && (base.type?.kind === 'Seq' || base.sort === 'String' || base.type?.kind === 'Set'))
         return gap('Unsupported Python sequence attribute ' + value);
@@ -1079,7 +1111,7 @@ export function evalExpr(
       if (seq.items) return {type,plain:true,items:seq.items.slice(start,tail?-tail:undefined),deps:seq.deps};
       if (!seq.sequenceLength) return gap(seq.gap ?? 'Rest binding needs a sequence length');
       const n = seq.sequenceLength.term, consumed = start+tail;
-      return {type,plain:true,sequenceLookup:seq.sequenceLookup,sequenceOffset:(seq.sequenceOffset??0)+start,
+      return {type,plain:true,arrayIdentity:[],sequenceLookup:seq.sequenceLookup,sequenceOffset:(seq.sequenceOffset??0)+start,
         splitSource:seq.splitSource && {...seq.splitSource,trimmed:seq.splitSource.trimmed || tail>0},
         sequenceLength:scalar('Int',`(ite (< ${n} ${consumed}) 0 (- ${n} ${consumed}))`,[seq]),deps:seq.deps};
     }
@@ -1115,7 +1147,7 @@ export function evalExpr(
     case 'spread':
     case 'arrayFrom': {
       const source = evaluate(args[0]);
-      if (source.splitSource) return source;
+      if (source.splitSource) return {...source,arrayIdentity:[]};
       if (source.sequenceLookup && !source.items) {
         const reason='Copying a sequence may invoke custom iteration or indexed access';
         if (!hooks.onGap) return gap(reason,[source]);
@@ -1181,8 +1213,8 @@ export function evalExpr(
         const choice=options?.find(o=>!o.error && (o.condition==='true' || hooks.pathConditions?.includes(o.condition) || hooks.pathTruth?.(o.condition)));
         if (choice) return choice.value;
       }
-      if (base.sequenceLookup && !base.items && hooks.pathConditions) {
-        const options = readSequence(base,evaluate(args[1]),hooks.language==='python');
+      if ((base.stringLookup || (base.sequenceLookup && !base.items)) && hooks.pathConditions) {
+        const options = indexCases(base,evaluate(args[1]),hooks.language==='python');
         const selected = options?.find(o=>!o.error && (hooks.pathConditions!.includes(o.condition) || hooks.pathTruth?.(o.condition)));
         if (selected) return selected.value;
       }
@@ -1375,7 +1407,7 @@ export function evalExpr(
     case 'objectFromEntries': {
       const source = evaluate(args[0]);
       if (op === 'dictFrom' && source.type?.kind === 'Map' && source.entries)
-        return { ...source, entries: [...source.entries] };
+        return { ...source, entries: [...source.entries], reference:{fresh:true} };
       const seq = materialize(source, op === 'dictFromKeys');
       if (!seq.items) return gap(seq.gap ?? 'Mapping construction needs known entries');
       const defaultValue = args[1] ? evaluate(args[1]) : {type:{kind:'Null'} as Type, deps:[]};
@@ -1616,6 +1648,8 @@ function collectionMethod(e: Expr, env: Map<string, Value>, old: Map<string, Val
         hooks.onRaise('ValueError',hooks.when ?? [],e.loc);
         return {type:{kind:'Seq',items:[],pythonList:true},items:[],deps:base.deps};
       }
+      if(name==='pySplit' && /[\ud800-\udfff]/u.test(sep))
+        return gap('Python split on an isolated surrogate needs Unicode code-point boundaries',[base,...actual]);
       if (typeof base.constant!=='string') return splitSequence(base,sep,name==='pySplit');
     }
     if (['startsWith','endsWith'].includes(name) && actual.length === 1 && actual[0].sort === 'String')
@@ -1634,7 +1668,7 @@ function collectionMethod(e: Expr, env: Map<string, Value>, old: Map<string, Val
       if (['split','pySplit'].includes(name) && actual.length === 1 && typeof actual[0].constant === 'string') {
         const sep = actual[0].constant;
         if (name === 'pySplit' && !sep) return gap('Python split with an empty separator raises ValueError');
-        return { type: {kind:'Seq',items:[{kind:'String'}],pythonList:name==='pySplit'}, items: base.constant.split(sep).map(literal), deps: dependencies([base,...actual]) };
+        return { type: {kind:'Seq',items:[{kind:'String'}],pythonList:name==='pySplit'}, plain:true, items: base.constant.split(sep).map(literal), deps: dependencies([base,...actual]) };
       }
     }
     if (name === 'pyJoin' && actual.length === 1) {

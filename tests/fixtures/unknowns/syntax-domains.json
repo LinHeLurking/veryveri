@@ -1,0 +1,1221 @@
+[
+  {
+    "id": "claim-3db82c97304af467db3847f0-986fe87331",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Null"
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "None",
+      "expected": "null"
+    },
+    "ts": {
+      "fragment": "null",
+      "kind": "NullKeyword",
+      "expected": "null"
+    }
+  },
+  {
+    "id": "claim-3abc7b124c64615f2b97de87-45caf14ca5",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Bool"
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "False",
+      "expected": "bool"
+    },
+    "ts": {
+      "fragment": "false",
+      "kind": "FalseKeyword",
+      "expected": "bool"
+    }
+  },
+  {
+    "id": "claim-be815d16c75f623fb6776030-19ffebd375",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Int"
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "9007199254740993",
+      "expected": "int"
+    },
+    "ts": {
+      "fragment": "9007199254740993n",
+      "kind": "BigIntLiteral",
+      "expected": "int"
+    }
+  },
+  {
+    "id": "claim-5e791a317f810c290b494504-4eaf9f0396",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Float64"
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "0.125",
+      "expected": "float"
+    },
+    "ts": {
+      "fragment": "0.125",
+      "kind": "NumericLiteral",
+      "expected": "float"
+    }
+  },
+  {
+    "id": "claim-38056993727449d7b4bab7ec-26d584da0a",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "String"
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "\"界🚦\"",
+      "expected": "str"
+    },
+    "ts": {
+      "fragment": "\"界🚦\"",
+      "kind": "StringLiteral",
+      "expected": "str"
+    }
+  },
+  {
+    "id": "claim-c0c5386db3d041122706e467-4afd780776",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "RuntimeTag",
+          "tag": "object"
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "b\"bytes\"",
+      "expected": "unsupported"
+    },
+    "ts": {
+      "fragment": "/bytes/",
+      "kind": "RegularExpressionLiteral",
+      "expected": "unsupported"
+    }
+  },
+  {
+    "id": "claim-ccbf86d3c389af4223403f1f-3e365cad0c",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Tuple",
+      "mutable": false,
+      "fields": {
+        "elts": {
+          "kind": "Seq",
+          "items": [
+            {
+              "kind": "Unknown"
+            }
+          ],
+          "pythonList": true
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "(1, 2)",
+      "expected": "sequence"
+    },
+    "ts": {
+      "fragment": "[1, 2]",
+      "kind": "ArrayLiteralExpression",
+      "expected": "sequence"
+    }
+  },
+  {
+    "id": "claim-b862dc5efccf1c391589f5e6-60ecc06532",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Name",
+      "mutable": false,
+      "fields": {
+        "id": {
+          "kind": "String"
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "payload",
+      "expected": "var"
+    },
+    "ts": {
+      "fragment": "payload",
+      "kind": "Identifier",
+      "expected": "var"
+    }
+  },
+  {
+    "id": "claim-9b3c5b0e5afb26396e97b82d-288c4ba618",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Attribute",
+      "mutable": false,
+      "fields": {
+        "attr": {
+          "kind": "String"
+        },
+        "value": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": []
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "payload.label",
+      "expected": "field"
+    },
+    "ts": {
+      "fragment": "payload.label",
+      "kind": "PropertyAccessExpression",
+      "expected": "field"
+    }
+  },
+  {
+    "id": "claim-6214e63f3a8b0bd7536f070d-e8366a8821",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "UnaryOp",
+      "mutable": false,
+      "fields": {
+        "op": {
+          "kind": "Record",
+          "astClass": "USub",
+          "mutable": false,
+          "fields": {}
+        },
+        "operand": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": []
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "-payload",
+      "expected": "neg"
+    },
+    "ts": {
+      "fragment": "-payload",
+      "kind": "PrefixUnaryExpression",
+      "expected": "neg"
+    }
+  },
+  {
+    "id": "claim-d0aad3c07149abee5f7b7506-4e32b9585e",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "UnaryOp",
+      "mutable": false,
+      "fields": {
+        "op": {
+          "kind": "Record",
+          "astClass": "UAdd",
+          "mutable": false,
+          "fields": {}
+        },
+        "operand": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": []
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "+payload",
+      "expected": "unsupported"
+    },
+    "ts": {
+      "fragment": "+payload",
+      "kind": "PrefixUnaryExpression",
+      "expected": "unsupported"
+    }
+  },
+  {
+    "id": "claim-ae63117dbdaded9e08535185-3d090fe913",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "UnaryOp",
+      "mutable": false,
+      "fields": {
+        "op": {
+          "kind": "Record",
+          "astClass": "Not",
+          "mutable": false,
+          "fields": {}
+        },
+        "operand": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": []
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "not payload",
+      "expected": "not"
+    },
+    "ts": {
+      "fragment": "!payload",
+      "kind": "PrefixUnaryExpression",
+      "expected": "not"
+    }
+  },
+  {
+    "id": "claim-e41729145b4a93a55b789b6f-e8371bd44c",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "UnaryOp",
+      "mutable": false,
+      "fields": {
+        "op": {
+          "kind": "Record",
+          "astClass": "Invert",
+          "mutable": false,
+          "fields": {}
+        },
+        "operand": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": []
+        }
+      }
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "~payload",
+      "expected": "unsupported"
+    },
+    "ts": {
+      "fragment": "~payload",
+      "kind": "PrefixUnaryExpression",
+      "expected": "unsupported"
+    }
+  },
+  {
+    "id": "claim-c7c7b28f26140f0be1248ad7-51e7d7637f",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Call",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "str(payload)",
+      "expected": "toString"
+    },
+    "ts": {
+      "fragment": "String(payload)",
+      "kind": "CallExpression",
+      "expected": "toString"
+    }
+  },
+  {
+    "id": "claim-aa25b0e4f235ab0c1d0bf910-1cf2cd994c",
+    "symbol": "src/frontends/python.py::Lowerer.expression",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 313,
+      "column": 9,
+      "endLine": 313,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Other",
+      "mutable": false,
+      "fields": {},
+      "excludedAstClasses": [
+        "Constant",
+        "Tuple",
+        "Name",
+        "Attribute",
+        "UnaryOp",
+        "Call"
+      ]
+    },
+    "group": "expression",
+    "py": {
+      "fragment": "payload + 1",
+      "expected": "+"
+    },
+    "ts": {
+      "fragment": "payload + 1",
+      "kind": "BinaryExpression",
+      "expected": "+"
+    }
+  },
+  {
+    "id": "claim-55fb686f36805c56c711ac61-771177e57c",
+    "symbol": "src/frontends/python.py::Lowerer.statement",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 671,
+      "column": 9,
+      "endLine": 671,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "FunctionDef",
+      "mutable": false,
+      "fields": {
+        "name": {
+          "kind": "String"
+        }
+      }
+    },
+    "group": "statement",
+    "py": {
+      "fragment": "def nested():\n        return 1",
+      "expected": "assign"
+    },
+    "ts": {
+      "fragment": "function nested() { return 1; }",
+      "kind": "FunctionDeclaration",
+      "expected": "pass"
+    }
+  },
+  {
+    "id": "claim-d6d3a9f00a233ae4ab9dc3bf-2e596eb656",
+    "symbol": "src/frontends/python.py::Lowerer.statement",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 671,
+      "column": 9,
+      "endLine": 671,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Assign",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "statement",
+    "py": {
+      "fragment": "assigned = 7",
+      "expected": "assign"
+    },
+    "ts": {
+      "fragment": "assigned = 7;",
+      "kind": "ExpressionStatement",
+      "expected": "assign"
+    }
+  },
+  {
+    "id": "claim-f492d928c0e4f1c360ae6691-420e33763b",
+    "symbol": "src/frontends/python.py::Lowerer.statement",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 671,
+      "column": 9,
+      "endLine": 671,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "AnnAssign",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "statement",
+    "py": {
+      "fragment": "typed: int = 8",
+      "expected": "assign"
+    },
+    "ts": {
+      "fragment": "let typed: bigint = 8n;",
+      "kind": "VariableStatement",
+      "expected": "assign"
+    }
+  },
+  {
+    "id": "claim-f39e81287dd7af3c073cbf4b-b0e303e8bb",
+    "symbol": "src/frontends/python.py::Lowerer.statement",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 671,
+      "column": 9,
+      "endLine": 671,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Return",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": []
+        }
+      }
+    },
+    "group": "statement",
+    "py": {
+      "fragment": "return payload",
+      "expected": "return"
+    },
+    "ts": {
+      "fragment": "return payload;",
+      "kind": "ReturnStatement",
+      "expected": "return"
+    }
+  },
+  {
+    "id": "claim-bbc1b4742f0cd766ad0d4ff6-0990a9d450",
+    "symbol": "src/frontends/python.py::Lowerer.statement",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 671,
+      "column": 9,
+      "endLine": 671,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Return",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Null"
+        }
+      }
+    },
+    "group": "statement",
+    "py": {
+      "fragment": "return",
+      "expected": "return"
+    },
+    "ts": {
+      "fragment": "return;",
+      "kind": "ReturnStatement",
+      "expected": "return"
+    }
+  },
+  {
+    "id": "claim-1739b16f0520206f1c246317-b5f140cd4c",
+    "symbol": "src/frontends/python.py::Lowerer.statement",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 671,
+      "column": 9,
+      "endLine": 671,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Expr",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": []
+        }
+      }
+    },
+    "group": "statement",
+    "py": {
+      "fragment": "str(payload)",
+      "expected": "expr"
+    },
+    "ts": {
+      "fragment": "String(payload);",
+      "kind": "ExpressionStatement",
+      "expected": "expr"
+    }
+  },
+  {
+    "id": "claim-05a0ff968c87a6793791bb26-0ae69bf7bc",
+    "symbol": "src/frontends/python.py::Lowerer.statement",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 671,
+      "column": 9,
+      "endLine": 671,
+      "endColumn": 33,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "true",
+    "reason": "OpaqueCall self.src.loc: no verified summary",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Other",
+      "mutable": false,
+      "fields": {},
+      "excludedAstClasses": [
+        "FunctionDef",
+        "Assign",
+        "AnnAssign",
+        "Return",
+        "Expr"
+      ]
+    },
+    "group": "statement",
+    "py": {
+      "fragment": "if payload:\n        return 1",
+      "expected": "if"
+    },
+    "ts": {
+      "fragment": "if (payload) { return 1; }",
+      "kind": "IfStatement",
+      "expected": "if"
+    }
+  },
+  {
+    "id": "claim-6304db30e6b65970eee1f04f-f07aef4c65",
+    "symbol": "src/frontends/python.py::Project.type",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 208,
+      "column": 9,
+      "endLine": 208,
+      "endColumn": 42,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "No unique verified input shape at src/frontends/python.py::spelling",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Null"
+        }
+      }
+    },
+    "group": "annotation",
+    "py": {
+      "fragment": "None",
+      "expected": "Null"
+    },
+    "ts": {
+      "fragment": "null",
+      "kind": "LiteralType",
+      "expected": "Null"
+    }
+  },
+  {
+    "id": "claim-296b3f54b8fc58ab8714e584-8270309b03",
+    "symbol": "src/frontends/python.py::Project.type",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 208,
+      "column": 9,
+      "endLine": 208,
+      "endColumn": 42,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "No unique verified input shape at src/frontends/python.py::spelling",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Bool"
+        }
+      }
+    },
+    "group": "annotation",
+    "py": {
+      "fragment": "True",
+      "expected": "Unknown"
+    },
+    "ts": {
+      "fragment": "true",
+      "kind": "LiteralType",
+      "expected": "Bool"
+    }
+  },
+  {
+    "id": "claim-9f8466ea309ca8dbfd262cf9-e34a324808",
+    "symbol": "src/frontends/python.py::Project.type",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 208,
+      "column": 9,
+      "endLine": 208,
+      "endColumn": 42,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "No unique verified input shape at src/frontends/python.py::spelling",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Int"
+        }
+      }
+    },
+    "group": "annotation",
+    "py": {
+      "fragment": "7",
+      "expected": "Unknown"
+    },
+    "ts": {
+      "fragment": "7",
+      "kind": "LiteralType",
+      "expected": "Float64"
+    }
+  },
+  {
+    "id": "claim-3ec747509dcdc988cd7499b4-7409ad86d6",
+    "symbol": "src/frontends/python.py::Project.type",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 208,
+      "column": 9,
+      "endLine": 208,
+      "endColumn": 42,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "No unique verified input shape at src/frontends/python.py::spelling",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Float64"
+        }
+      }
+    },
+    "group": "annotation",
+    "py": {
+      "fragment": "3.5",
+      "expected": "Unknown"
+    },
+    "ts": {
+      "fragment": "3.5",
+      "kind": "LiteralType",
+      "expected": "Float64"
+    }
+  },
+  {
+    "id": "claim-a2653acf5e1f820108bcbfe6-aec3737634",
+    "symbol": "src/frontends/python.py::Project.type",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 208,
+      "column": 9,
+      "endLine": 208,
+      "endColumn": 42,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "No unique verified input shape at src/frontends/python.py::spelling",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Constant",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "RuntimeTag",
+          "tag": "object"
+        }
+      }
+    },
+    "group": "annotation",
+    "py": {
+      "fragment": "...",
+      "expected": "Unknown"
+    },
+    "ts": {
+      "fragment": "object",
+      "kind": "ObjectKeyword",
+      "expected": "Unknown"
+    }
+  },
+  {
+    "id": "claim-2f3832c1a84f16d5e3e1ec71-83fef6a89c",
+    "symbol": "src/frontends/python.py::Project.type",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 208,
+      "column": 9,
+      "endLine": 208,
+      "endColumn": 42,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "No unique verified input shape at src/frontends/python.py::spelling",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Other",
+      "mutable": false,
+      "fields": {},
+      "excludedAstClasses": [
+        "Constant"
+      ]
+    },
+    "group": "annotation",
+    "py": {
+      "fragment": "list[str]",
+      "expected": "Seq"
+    },
+    "ts": {
+      "fragment": "string[]",
+      "kind": "ArrayType",
+      "expected": "Seq"
+    }
+  },
+  {
+    "id": "claim-e71bcecbef240afac3083384-38f74e97a6",
+    "symbol": "src/frontends/python.py::module_effect",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 800,
+      "column": 5,
+      "endLine": 802,
+      "endColumn": 92,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "Unknown variable DEFS",
+    "domain": {
+      "kind": "Record",
+      "astClass": "ClassDef",
+      "mutable": false,
+      "fields": {
+        "name": {
+          "kind": "String"
+        }
+      }
+    },
+    "group": "module",
+    "py": {
+      "fragment": "class C(Base):\n    pass",
+      "expected": true
+    },
+    "ts": {
+      "fragment": "class C extends Base {}",
+      "kind": "ClassDeclaration",
+      "expected": true
+    }
+  },
+  {
+    "id": "claim-9f13a53574c7cf909a07716a-e43090ba09",
+    "symbol": "src/frontends/python.py::module_effect",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 800,
+      "column": 5,
+      "endLine": 802,
+      "endColumn": 92,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "Unknown variable DEFS",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Expr",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Record",
+          "astClass": "Constant",
+          "mutable": false,
+          "fields": {}
+        }
+      }
+    },
+    "group": "module",
+    "py": {
+      "fragment": "\"doc\"",
+      "expected": false
+    },
+    "ts": {
+      "fragment": "\"doc\";",
+      "kind": "ExpressionStatement",
+      "expected": false
+    }
+  },
+  {
+    "id": "claim-1de668e0706234527eedbe3a-95303219c1",
+    "symbol": "src/frontends/python.py::module_effect",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 800,
+      "column": 5,
+      "endLine": 802,
+      "endColumn": 92,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "Unknown variable DEFS",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Expr",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Record",
+          "astClass": "Other",
+          "mutable": false,
+          "fields": {},
+          "excludedAstClasses": [
+            "Constant"
+          ]
+        }
+      }
+    },
+    "group": "module",
+    "py": {
+      "fragment": "load()",
+      "expected": true
+    },
+    "ts": {
+      "fragment": "load();",
+      "kind": "ExpressionStatement",
+      "expected": true
+    }
+  },
+  {
+    "id": "claim-6ff45655e3461feb8219a5e3-66088d1834",
+    "symbol": "src/frontends/python.py::module_effect",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 800,
+      "column": 5,
+      "endLine": 802,
+      "endColumn": 92,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "Unknown variable DEFS",
+    "domain": {
+      "kind": "Record",
+      "astClass": "AnnAssign",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "module",
+    "py": {
+      "fragment": "count: int = 3",
+      "expected": false
+    },
+    "ts": {
+      "fragment": "const count: number = 3;",
+      "kind": "VariableStatement",
+      "expected": false
+    }
+  },
+  {
+    "id": "claim-ba99cd2f4e1876f3bce353ac-cb8845cedf",
+    "symbol": "src/frontends/python.py::module_effect",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 800,
+      "column": 5,
+      "endLine": 802,
+      "endColumn": 92,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "Unknown variable DEFS",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Assign",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "module",
+    "py": {
+      "fragment": "cfg = read()",
+      "expected": true
+    },
+    "ts": {
+      "fragment": "const cfg = read();",
+      "kind": "VariableStatement",
+      "expected": true
+    }
+  },
+  {
+    "id": "claim-5ed86549842cc761159f3a46-d53ed419fb",
+    "symbol": "src/frontends/python.py::module_effect",
+    "site": {
+      "file": "src/frontends/python.py",
+      "line": 800,
+      "column": 5,
+      "endLine": 802,
+      "endColumn": 92,
+      "version": "7ea92378f1e97504485082345e13a3a172db70f87c239ed1c251c0c842f1e43e"
+    },
+    "path": "(not false)",
+    "reason": "Unknown variable DEFS",
+    "domain": {
+      "kind": "Record",
+      "astClass": "Other",
+      "mutable": false,
+      "fields": {},
+      "excludedAstClasses": [
+        "Import",
+        "ImportFrom",
+        "Pass",
+        "ClassDef",
+        "Expr",
+        "AnnAssign",
+        "Assign"
+      ]
+    },
+    "group": "module",
+    "py": {
+      "fragment": "if ready:\n    load()",
+      "expected": true
+    },
+    "ts": {
+      "fragment": "if (ready) { load(); }",
+      "kind": "IfStatement",
+      "expected": true
+    }
+  }
+]

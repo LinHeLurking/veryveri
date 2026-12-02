@@ -1,6 +1,6 @@
 import type { Expr, Fn } from '../ir.js';
-import { splitItem } from './split.js';
-import { dependencies } from './scalars.js';
+import { rejoinSplit, splitItem } from './split.js';
+import { depend, dependencies, literal, scalar } from './scalars.js';
 import type { Value } from './values.js';
 
 export interface FoldState {
@@ -9,7 +9,7 @@ export interface FoldState {
   template: Value;
   skip: number;
 }
-const atom = new Set([
+const constructorOps = new Set([
   'var',
   'str',
   'bool',
@@ -23,7 +23,47 @@ const atom = new Set([
   'fieldInit',
   'sequence',
 ]);
-const shape = (e: Expr): boolean => atom.has(e.op) && e.args.every(shape);
+const shape = (e: Expr): boolean => constructorOps.has(e.op) && e.args.every(shape);
+
+const readOnlyOps = new Set([
+  ...constructorOps,
+  'field',
+  'index',
+  'template',
+  '+',
+  '-',
+  '*',
+  '==',
+  '!=',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  'ite',
+  'and',
+  'or',
+  'not',
+]);
+export function readOnlyFoldExpression(e: Expr): boolean {
+  return readOnlyOps.has(e.op) && e.args.every(readOnlyFoldExpression);
+}
+
+export function concatenateFold(
+  sequence: Value,
+  seed: Value,
+  body: Expr,
+  names: string[],
+): Value | undefined {
+  if (
+    seed.sort !== 'String' ||
+    body.op !== '+' ||
+    body.args.length !== 2 ||
+    !body.args.every((a, i) => a.op === 'var' && a.value === names[i])
+  )
+    return;
+  const text = rejoinSplit(sequence, literal(''));
+  return scalar('String', `(str.++ ${seed.term} ${text.term})`, [seed, text]);
+}
 
 // A constructor that stores the old accumulator once forms a finite tree. Its outer layer is the
 // last element, and the subtree is the same fold over the prefix. No callback code runs here.
@@ -53,6 +93,7 @@ export function constructorFold(
       'call',
       'invoke',
       'appendItems',
+      'popSequence',
       'sortSequence',
       'pyDictAssign',
       'update',
@@ -113,7 +154,7 @@ export function unfold(state: FoldState): { condition: string; value: Value }[] 
   const empty = `(<= ${n} ${skip})`;
   return [
     { condition: empty, value: seed },
-    { condition: `(not ${empty})`, value: instantiate(template, next, item) },
+    { condition: `(not ${empty})`, value: depend(instantiate(template, next, item), [sequence, seed]) },
   ];
 }
 
@@ -129,7 +170,19 @@ export function replayFold(
     start = sequence.sequenceOffset ?? 0;
   const length = Math.max(0, Number(values[key + '.#source.length']) - state.skip);
   const seed = read(state.seed, key + '.#seed');
+  const varying = new Set<Value>();
+  const visit = (v: Value): boolean => {
+    const children = [
+      ...Object.values(v.fields ?? {}),
+      ...(v.items ?? []),
+      ...(v.entries ?? []).map((x) => x.value),
+    ];
+    if (children.map(visit).includes(true) || v.foldSlot) varying.add(v);
+    return varying.has(v);
+  };
+  visit(template);
   const replace = (v: Value, path: string, previous: unknown, item: unknown): unknown => {
+    if (!varying.has(v)) return read(v, path);
     if (v.foldSlot) return v.foldSlot === 'previous' ? previous : item;
     if (v.fields)
       return Object.fromEntries(
@@ -146,7 +199,15 @@ export function replayFold(
       );
     return read(v, path);
   };
-  if (length > 128)
+  if (length > 128) {
+    const slots: { path: (string | number)[]; source: 'previous' | 'item' }[] = [];
+    const walk = (v: Value, path: (string | number)[]) => {
+      if (v.foldSlot) slots.push({ path, source: v.foldSlot });
+      else if (v.fields) Object.entries(v.fields).forEach(([k, x]) => walk(x, [...path, k]));
+      else if (v.items) v.items.forEach((x, i) => walk(x, [...path, i]));
+      else if (v.entries) v.entries.forEach((x) => walk(x.value, [...path, String(x.key.constant)]));
+    };
+    walk(template, []);
     return {
       fold: {
         input: text,
@@ -154,9 +215,11 @@ export function replayFold(
         start,
         length,
         seed,
-        template: replace(template, key + '.#template', { foldSlot: 'previous' }, { foldSlot: 'item' }),
+        template: replace(template, key + '.#template', null, null),
+        slots,
       },
     };
+  }
   const parts = text.split(sequence.splitSource!.separator);
   let result = seed;
   for (let i = 0; i < length; i++) result = replace(template, key + '.#template', result, parts[start + i]);
