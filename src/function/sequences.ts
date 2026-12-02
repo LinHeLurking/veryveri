@@ -17,6 +17,7 @@ type Slot = {
 };
 
 export interface SequenceLookup {
+  element: Type;
   slots: Slot[];
   ordinary: () => Value;
   slot: (position: string) => Slot;
@@ -74,6 +75,7 @@ export function sequenceLookup(
     return entry;
   }
   const lookup: SequenceLookup = {
+    element,
     slots,
     ordinary: () => (ordinary ??= allocate({ kind: 'Bool' }, name + '.#ordinarySequence')),
     slot,
@@ -223,7 +225,7 @@ export function readSequence(base: Value, index: Value, python: boolean): IndexO
     return outcomes;
   }
   // Reserve slot zero first for record callbacks that materialize a singleton input.
-  if (base.singleRecord && !lookup.slots.length) lookup.slot('0');
+  if (base.singleRecord && !/^\d+$/.test(position)) lookup.slot('0');
   lookup.slot(position);
   const conditions = [ordinary, inside];
   for (const slot of lookup.slots) {
@@ -307,7 +309,7 @@ export function replaySequence(
       if (start < tail.length) cells.set(String(i), tail.slice(start));
     }
   }
-  const element = seq.type?.kind === 'Seq' ? seq.type.items[0] : undefined;
+  const element = lookup.element;
   const defaults = (t: Type | undefined): unknown => {
     if (!t) return { type: 'unobserved' };
     if (t.kind === 'Record')

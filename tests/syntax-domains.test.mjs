@@ -5,8 +5,15 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import { extract } from '../dist/frontends/index.js';
+import { compilerPredicateKinds } from '../dist/frontends/native.js';
 
-const cases = JSON.parse(readFileSync(new URL('./fixtures/unknowns/syntax-domains.json', import.meta.url)));
+const recorded = JSON.parse(
+  readFileSync(new URL('./fixtures/unknowns/syntax-domains.json', import.meta.url)),
+);
+const cases = recorded.flatMap((row) => [
+  row,
+  ...(row.variants ?? []).map((variant) => ({ ...row, ...variant })),
+]);
 function program(row, py) {
   const { fragment } = row[py ? 'py' : 'ts'];
   if (row.group === 'module')
@@ -82,6 +89,10 @@ function tsPosition(row, file, text) {
   };
   visit(sf);
   assert.ok(selected, 'TypeScript compiler node ' + row.ts.kind + ' for ' + row.id);
+  if (row.tsDomain) {
+    if (row.tsDomain.syntaxKind === 'other') assert.ok(!row.tsDomain.excludedKinds.includes(selected.kind));
+    else assert.equal(selected.kind, row.tsDomain.syntaxKind);
+  }
   // Declaration IR records a declarator (the binding and initializer) separately.
   if (row.group === 'statement' && ts.isVariableStatement(selected))
     selected = selected.declarationList.declarations[0];
@@ -105,7 +116,10 @@ function atLocation(ir, wanted) {
 for (const py of [false, true])
   test((py ? 'Python' : 'TypeScript') + ' reproduces archived source-node domains', async (t) => {
     const ext = py ? 'py' : 'ts';
-    const sourceFiles = cases.map((row) => ['node_' + row.id.slice(6, 13) + '.' + ext, program(row, py)]);
+    const sourceFiles = cases.map((row, i) => [
+      'node_' + i + '_' + row.id.slice(6, 13) + '.' + ext,
+      program(row, py),
+    ]);
     const inputs = new Map(sourceFiles);
     const reports = extract([...inputs.keys()], inputs);
     const pythonRanges = py
@@ -124,7 +138,7 @@ for (const py of [false, true])
         )
       : undefined;
     for (const [i, row] of cases.entries())
-      await t.test(row.id, () => {
+      await t.test(row.label ? row.id + ' ' + row.label : row.id, () => {
         const [file, source] = sourceFiles[i],
           ir = reports[i];
         const range = py ? pythonRanges[i] : tsPosition(row, file, source);
@@ -153,3 +167,13 @@ for (const py of [false, true])
         for (const item of hits) assert.equal(item.loc.version, ir.sourceVersion);
       });
   });
+
+test('type alias and export declaration IR tests match the installed compiler for every SyntaxKind', () => {
+  for (const name of ['isTypeAliasDeclaration', 'isExportDeclaration']) {
+    const kinds = compilerPredicateKinds(name);
+    assert.ok(kinds);
+    for (let kind = 0; kind < ts.SyntaxKind.Count; kind++) {
+      assert.equal(kinds.includes(kind), ts[name]({ kind }), name + ' on ' + ts.SyntaxKind[kind]);
+    }
+  }
+});

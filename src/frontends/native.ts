@@ -18,6 +18,8 @@ const nodeKinds = new Map<string, ts.SyntaxKind>([
   ['isPrefixUnaryExpression', ts.SyntaxKind.PrefixUnaryExpression],
   ['isClassDeclaration', ts.SyntaxKind.ClassDeclaration],
   ['isInterfaceDeclaration', ts.SyntaxKind.InterfaceDeclaration],
+  ['isTypeAliasDeclaration', ts.SyntaxKind.TypeAliasDeclaration],
+  ['isExportDeclaration', ts.SyntaxKind.ExportDeclaration],
   ['isExpressionStatement', ts.SyntaxKind.ExpressionStatement],
   ['isImportDeclaration', ts.SyntaxKind.ImportDeclaration],
   ['isEmptyStatement', ts.SyntaxKind.EmptyStatement],

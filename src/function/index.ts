@@ -277,6 +277,7 @@ class Analyzer {
       if (v.sequenceLookup && q.values[key+'.#ordinarySequence'] === true &&
           (q.values[key+'.#distinct'] === undefined || q.values[key+'.length'] === 1))
         return replaySequence(v,key,q.values,read);
+      if (v.sequenceLength && q.values[key+'.length'] === 0) return [];
       if (v.singleRecord && q.values[key+'.length'] === 1 && q.values[key+'[0].#ordinaryRecord'] !== undefined) {
         if (q.values[key+'[0].#present'] === false) return [{type:'hole'}];
         if (q.values[key+'[0].#ordinaryRecord'] === true) return [read(v.singleRecord().value,key+'[0]')];
@@ -907,7 +908,7 @@ class Analyzer {
     // Drop only states that Z3 certifies unreachable. Preserve every inconclusive exit.
     const feasible: Path[] = [];
     for (const p of paths) {
-      const q = await this.query([...p.conditions, ...this.facts(p)], p.trace.at(-1) ?? this.fn.loc);
+      const q = await this.query([...p.conditions, ...this.facts(p)], p.trace.at(-1) ?? this.fn.loc, {}, true);
       if (q.status !== 'unsat') feasible.push(p);
     }
     this.summary.complete = !this.preGaps.length && feasible.every((p) => p.status !== 'gap');

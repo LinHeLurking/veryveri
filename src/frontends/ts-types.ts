@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { relative } from 'node:path';
 import type { Type } from '../ir.js';
 
 export function describeType(
@@ -7,6 +8,7 @@ export function describeType(
   site: ts.Node,
   seen = new Set<ts.Type>(),
   records = new Set<ts.Type>(),
+  names = new Map<ts.Type, string>(),
 ): Type {
   const flags = type.flags;
   if (flags & ts.TypeFlags.BigIntLike) return { kind: 'Int' };
@@ -18,9 +20,17 @@ export function describeType(
   if (flags & ts.TypeFlags.Null) return { kind: 'Null' };
   if (flags & ts.TypeFlags.Undefined) return { kind: 'Undefined' };
   if (flags & ts.TypeFlags.Never) return { kind: 'Never' };
+  if (records.has(type)) {
+    const declaration = type.getSymbol()?.declarations?.[0];
+    if (!declaration) return { kind: 'Opaque' };
+    const name = relative(process.cwd(), declaration.getSourceFile().fileName) + ':' + declaration.pos + ':' +
+      checker.typeToString(type, declaration, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType);
+    names.set(type, name);
+    return { kind: 'RecordRef', name };
+  }
   if (seen.has(type) || seen.size >= 12) return { kind: 'Opaque' };
   const visited = new Set(seen).add(type);
-  const recur = (item: ts.Type) => describeType(checker, item, site, visited, records);
+  const recur = (item: ts.Type) => describeType(checker, item, site, visited, records, names);
   if (type.isUnion()) {
     const defined = type.types.filter((t) => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
     if (defined.length < type.types.length)
@@ -86,7 +96,7 @@ export function describeType(
   const recordPath = new Set(records).add(type);
   for (const property of properties)
     fields[property.name] = describeType(
-      checker, checker.getTypeOfSymbolAtLocation(property, site), site, recordPath, recordPath,
+      checker, checker.getTypeOfSymbolAtLocation(property, site), site, recordPath, recordPath, names,
     );
   const mapped = symbol?.declarations?.find(ts.isMappedTypeNode)?.readonlyToken;
   const readonly = mapped
@@ -98,5 +108,5 @@ export function describeType(
             ts.getModifiers(d)?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword),
         ),
       );
-  return { kind: 'Record', fields, mutable: !readonly };
+  return { kind: 'Record', ...(names.has(type) ? { recordName: names.get(type) } : {}), fields, mutable: !readonly };
 }

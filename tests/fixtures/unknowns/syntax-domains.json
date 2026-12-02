@@ -1217,5 +1217,337 @@
       "kind": "IfStatement",
       "expected": true
     }
+  },
+  {
+    "id": "claim-7176b39060c5ac483396ff72-6a1e5e89c5",
+    "symbol": "src/frontends/typescript.ts::moduleEffects",
+    "site": {
+      "file": "src/frontends/typescript.ts",
+      "line": 1031,
+      "column": 5,
+      "endLine": 1031,
+      "endColumn": 110,
+      "version": "46abeb74eaf931bb4b925b7982d179677b0655c3aa7facd7bcf06b6c32ad052d"
+    },
+    "path": "true",
+    "reason": "OpaqueCall node.declarationList.declarations.some: no verified summary",
+    "tsDomain": {
+      "kind": "Record",
+      "mutable": false,
+      "syntaxKind": 244,
+      "fields": {}
+    },
+    "domain": {
+      "kind": "Record",
+      "astClass": "Assign",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "module",
+    "py": {
+      "fragment": "touched = touch()",
+      "expected": true
+    },
+    "ts": {
+      "fragment": "const ready = 3, touched = touch();",
+      "kind": "VariableStatement",
+      "expected": true
+    },
+    "observedAt": [
+      {
+        "id": "claim-707c365a787b40b6f219b81c-67a167ff45",
+        "site": {
+          "file": "src/frontends/typescript.ts",
+          "line": 1281,
+          "column": 5,
+          "endLine": 1281,
+          "endColumn": 110,
+          "version": "a1cd3402945eb6fed412a2110ee4519da4735a54a9f919851e7160c0b1359eda"
+        },
+        "path": "(and (not false) true)",
+        "reason": "OpaqueCall node.declarationList.declarations.some: no verified summary",
+        "scope": "declared input types (node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":244,\"fields\":{}})"
+      }
+    ],
+    "variants": [
+      {
+        "label": "literal initializers only",
+        "ts": {
+          "fragment": "const ready = 3, done = 4;",
+          "kind": "VariableStatement",
+          "expected": false
+        },
+        "py": {
+          "fragment": "ready = 3",
+          "expected": false
+        }
+      }
+    ]
+  },
+  {
+    "id": "claim-4ea40f04a41887b0dfc6a8fb-c8265522c3",
+    "symbol": "src/frontends/typescript.ts::moduleEffects",
+    "site": {
+      "file": "src/frontends/typescript.ts",
+      "line": 1032,
+      "column": 3,
+      "endLine": 1040,
+      "endColumn": 18,
+      "version": "46abeb74eaf931bb4b925b7982d179677b0655c3aa7facd7bcf06b6c32ad052d"
+    },
+    "path": "(and (not false) (not false))",
+    "reason": "OpaqueCall ts.isTypeAliasDeclaration: no verified summary",
+    "tsDomain": {
+      "kind": "Record",
+      "mutable": false,
+      "syntaxKind": 273,
+      "fields": {}
+    },
+    "domain": {
+      "kind": "Record",
+      "astClass": "ImportFrom",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "module",
+    "py": {
+      "fragment": "from types import Sample",
+      "expected": false
+    },
+    "ts": {
+      "fragment": "import type { Sample } from 'types';",
+      "kind": "ImportDeclaration",
+      "expected": false
+    }
+  },
+  {
+    "id": "claim-b45ab4ab6f597960056e7d6e-ad4dd8da97",
+    "symbol": "src/frontends/typescript.ts::moduleEffects",
+    "site": {
+      "file": "src/frontends/typescript.ts",
+      "line": 1032,
+      "column": 3,
+      "endLine": 1040,
+      "endColumn": 18,
+      "version": "46abeb74eaf931bb4b925b7982d179677b0655c3aa7facd7bcf06b6c32ad052d"
+    },
+    "path": "(and (not false) (not false))",
+    "reason": "OpaqueCall ts.isTypeAliasDeclaration: no verified summary",
+    "tsDomain": {
+      "kind": "Record",
+      "mutable": false,
+      "syntaxKind": 243,
+      "fields": {}
+    },
+    "domain": {
+      "kind": "Record",
+      "astClass": "Pass",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "module",
+    "py": {
+      "fragment": "pass",
+      "expected": false
+    },
+    "ts": {
+      "fragment": ";",
+      "kind": "EmptyStatement",
+      "expected": false
+    }
+  },
+  {
+    "id": "claim-46d81f0444983531120737c1-9342cfc042",
+    "symbol": "src/frontends/typescript.ts::moduleEffects",
+    "site": {
+      "file": "src/frontends/typescript.ts",
+      "line": 1032,
+      "column": 3,
+      "endLine": 1040,
+      "endColumn": 18,
+      "version": "46abeb74eaf931bb4b925b7982d179677b0655c3aa7facd7bcf06b6c32ad052d"
+    },
+    "path": "(and (not false) (not false))",
+    "reason": "OpaqueCall ts.isTypeAliasDeclaration: no verified summary",
+    "tsDomain": {
+      "kind": "Record",
+      "mutable": false,
+      "syntaxKind": 264,
+      "fields": {}
+    },
+    "domain": {
+      "kind": "Record",
+      "astClass": "ClassDef",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "module",
+    "py": {
+      "fragment": "class Child(Parent): pass",
+      "expected": true
+    },
+    "ts": {
+      "fragment": "class Child extends Parent {}",
+      "kind": "ClassDeclaration",
+      "expected": true
+    },
+    "observedAt": [
+      {
+        "id": "claim-ae7ba2c32d0831231c33219f-b7b155df68",
+        "site": {
+          "file": "src/frontends/typescript.ts",
+          "line": 1292,
+          "column": 5,
+          "endLine": 1301,
+          "endColumn": 7,
+          "version": "a1cd3402945eb6fed412a2110ee4519da4735a54a9f919851e7160c0b1359eda"
+        },
+        "path": "(and (not false) (not false) (not false) true)",
+        "reason": "Dynamic call target",
+        "scope": "declared input types (node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":264,\"fields\":{}})"
+      }
+    ],
+    "variants": [
+      {
+        "label": "plain class",
+        "ts": {
+          "fragment": "class Plain {}",
+          "kind": "ClassDeclaration",
+          "expected": false
+        },
+        "py": {
+          "fragment": "class Plain: pass",
+          "expected": false
+        }
+      },
+      {
+        "label": "class initialization",
+        "ts": {
+          "fragment": "class Static { static { touch(); } }",
+          "kind": "ClassDeclaration",
+          "expected": true
+        },
+        "py": {
+          "fragment": "class Static: touch()",
+          "expected": true
+        }
+      }
+    ]
+  },
+  {
+    "id": "claim-1aacc45dc654ff3c7051d58e-baf451172f",
+    "symbol": "src/frontends/typescript.ts::moduleEffects",
+    "site": {
+      "file": "src/frontends/typescript.ts",
+      "line": 1032,
+      "column": 3,
+      "endLine": 1040,
+      "endColumn": 18,
+      "version": "46abeb74eaf931bb4b925b7982d179677b0655c3aa7facd7bcf06b6c32ad052d"
+    },
+    "path": "(and (not false) (not false))",
+    "reason": "OpaqueCall ts.isTypeAliasDeclaration: no verified summary",
+    "tsDomain": {
+      "kind": "Record",
+      "mutable": false,
+      "syntaxKind": "other",
+      "excludedKinds": [
+        244,
+        263,
+        265,
+        273,
+        243,
+        264
+      ],
+      "fields": {}
+    },
+    "domain": {
+      "kind": "Record",
+      "astClass": "Assign",
+      "mutable": false,
+      "fields": {}
+    },
+    "group": "module",
+    "py": {
+      "fragment": "Empty = None",
+      "expected": false
+    },
+    "ts": {
+      "fragment": "type Empty = null;",
+      "kind": "TypeAliasDeclaration",
+      "expected": false
+    }
+  },
+  {
+    "id": "claim-2480d7eab40d024569f732bf-4fd015b91c",
+    "symbol": "src/frontends/typescript.ts::moduleEffects",
+    "site": {
+      "file": "src/frontends/typescript.ts",
+      "line": 1279,
+      "column": 3,
+      "endLine": 1279,
+      "endColumn": 91,
+      "version": "a1cd3402945eb6fed412a2110ee4519da4735a54a9f919851e7160c0b1359eda"
+    },
+    "path": "true",
+    "reason": "Compiler node kind needs refinement",
+    "tsDomain": {
+      "kind": "Record",
+      "mutable": false,
+      "syntaxKind": 245,
+      "fields": {}
+    },
+    "group": "module",
+    "ts": {
+      "fragment": "'marker';",
+      "kind": "ExpressionStatement",
+      "expected": false
+    },
+    "py": {
+      "fragment": "'marker'",
+      "expected": false
+    },
+    "domain": {
+      "kind": "Record",
+      "astClass": "Expr",
+      "mutable": false,
+      "fields": {
+        "value": {
+          "kind": "Record",
+          "astClass": "Constant",
+          "fields": {
+            "value": {
+              "kind": "String"
+            }
+          }
+        }
+      }
+    },
+    "variants": [
+      {
+        "ts": {
+          "fragment": "touch();",
+          "kind": "ExpressionStatement",
+          "expected": true
+        },
+        "py": {
+          "fragment": "touch()",
+          "expected": true
+        },
+        "label": "call expression",
+        "domain": {
+          "kind": "Record",
+          "astClass": "Expr",
+          "mutable": false,
+          "fields": {
+            "value": {
+              "kind": "Record",
+              "astClass": "Call",
+              "fields": {}
+            }
+          }
+        }
+      }
+    ]
   }
 ]

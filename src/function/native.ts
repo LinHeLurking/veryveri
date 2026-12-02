@@ -15,6 +15,8 @@ export function compilerNodeShapes(kind: number): NodeRecord[] {
   const text: Type = { kind: 'String' };
   if ([ts.SyntaxKind.Identifier, ts.SyntaxKind.PrivateIdentifier, ts.SyntaxKind.StringLiteral].includes(kind))
     return [node(kind, { text })];
+  if (kind === ts.SyntaxKind.ExpressionStatement)
+    return [node(kind, { expression: node('other') })];
   if (kind === ts.SyntaxKind.ConditionalExpression)
     return [node(kind, { condition: node('other'), whenTrue: node('other'), whenFalse: node('other') })];
   if (kind === ts.SyntaxKind.PrefixUnaryExpression) {

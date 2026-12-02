@@ -1,3 +1,4 @@
+import { expandComparison } from '../ir-comparisons.js';
 import { integerDivisionTerm } from './division.js';
 import { toFloat } from './numbers.js';
 import { toInteger } from './integers.js';
@@ -14,6 +15,7 @@ import { finiteSuffixes, matchRegex } from './regex.js';
 import { parsePythonAst, type AstValue } from './python-runtime.js';
 
 export type Sort = 'Int' | 'Bool' | 'String' | 'Float64';
+type RecordSchema = Extract<Type, { kind: 'Record' }>;
 export interface Value {
   term?: string;
   hole?: boolean;
@@ -50,6 +52,7 @@ export interface Value {
   foldSlot?: 'previous'|'item';
   callbackElements?: {present?: Value; ordinary?: Value}[];
   borrowedElement?: boolean;
+  recursiveInput?: boolean;
   singleRecord?: () => {value:Value; ordinary:Value; present?:Value};
   distinctCount?: () => Value;
   setSize?: Value;
@@ -117,7 +120,9 @@ export class Terms {
     return this.allocate(type, label, false);
   }
 
-  private allocate(type: Type, label: string, input: boolean): Value {
+  private allocate(
+    type: Type, label: string, input: boolean, records = new Map<string, RecordSchema>(),
+  ): Value {
     // Python unions inside Optional and TypeScript optional fields have the same tagged representation.
     const optionTypes = type.kind === 'Option' ? type.items.flatMap(t => t.kind === 'Union' ? t.items : [t]) : [];
     const primitive = (t: Type) => ['Literal', 'Int', 'Bool', 'Float64', 'String', 'Null', 'Undefined'].includes(t.kind);
@@ -133,7 +138,7 @@ export class Terms {
         deps: [],
         alternatives: types.map((t, i) => ({
           condition: `(= ${tag.term} ${i})`,
-          value: this.allocate(t, label + '.#' + i, input),
+          value: this.allocate(t, label + '.#' + i, input, records),
         })),
       };
     }
@@ -150,7 +155,7 @@ export class Terms {
         type,
         deps: [],
         items: Array.from({ length: type.length }, (_, i) =>
-          this.allocate(type.elements?.[i] ?? type.items[0], `${label}[${i}]`, input),
+          this.allocate(type.elements?.[i] ?? type.items[0], `${label}[${i}]`, input, records),
         ),
       };
     if (type.kind === 'Seq') {
@@ -158,10 +163,16 @@ export class Terms {
       this.domain.push(`(<= 0 ${length.term})`);
       if (this.language === 'typescript') this.domain.push(`(<= ${length.term} 4294967295)`);
       let count: Value | undefined;
-      const lookup = input && type.items.length === 1 ? sequenceLookup(type.items[0],label,this.language === 'python',
-        (t,k)=>this.allocate(t,k,true), fact=>this.domain.push(fact), ()=>!!count) : undefined;
+      const item = type.items[0];
+      // A sequence slot is allocated only when selected. Resolving its record then
+      // exposes exactly the fields of that element while leaving its children lazy.
+      const resolved = item?.kind === 'RecordRef' ? records.get(item.name) ?? item : item;
+      const lookup = input && type.items.length === 1
+        ? sequenceLookup(resolved, label, this.language === 'python',
+            (t, key) => this.allocate(t, key, true, records), fact => this.domain.push(fact), () => !!count)
+        : undefined;
       const seq: Value = {type,sequenceLength:length,sequenceLookup:lookup,deps:[]};
-      if (lookup && type.items[0].kind === 'Record') seq.singleRecord = () => {
+      if (lookup && resolved.kind === 'Record') seq.singleRecord = () => {
         const first = lookup.slot('0');
         return {value:first.value,ordinary:first.record!,present:first.present};
       };
@@ -182,10 +193,11 @@ export class Terms {
       return seq;
     }
     if (type.kind === 'Record') {
+      const enclosing = type.recordName ? new Map(records).set(type.recordName, type) : records;
       const fields = Object.fromEntries(
         Object.entries(type.fields).map(([key, field]) => [
           key,
-          this.allocate(field, `${label}.${key}`, input),
+          this.allocate(field, `${label}.${key}`, input, enclosing),
         ]),
       );
       if (type.syntaxKind === 'other' && !fields.kind) {
@@ -197,7 +209,7 @@ export class Terms {
           this.domain.push(`(not (= ${kind.term} ${excluded}))`);
         fields.kind = { ...scalar('Float64', `((_ to_fp 11 53) RNE (to_real ${kind.term}))`), integerLength: kind };
       }
-      const record = { type, fields, deps: [], reference:{fresh:false} };
+      const record = { type, fields, deps: [], reference:{fresh:false}, recursiveInput: input && enclosing.size > 0 };
       if (input) this.entryRecords.add(record);
       return record;
     }
@@ -958,6 +970,15 @@ export function evalExpr(
     evalExpr(expr, env, old, { ...hooks, when: [...(hooks.when ?? []), condition] });
   const { op, args, value } = e;
   switch (op) {
+    case 'compareChain':
+      return evaluate(expandComparison(e));
+    case 'bindValue': {
+      const binding = evaluate(args[0]);
+      if (binding.gap) return binding;
+      const frame = new Map(env);
+      frame.set(String(value), binding);
+      return evalExpr(args[1], frame, old, hooks);
+    }
     case 'constantTable':
       return evaluate(args[0]);
     case 'moduleTable': {

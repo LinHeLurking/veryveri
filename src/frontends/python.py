@@ -255,6 +255,7 @@ class Project:
     def __init__(self, sources):
         self.functions = {}
         self.records = {}
+        self.record_aliases = {}
         self.modules = {src.module for src in sources}
         for src in sources:
             src.index()
@@ -271,8 +272,20 @@ class Project:
                         frozen = isinstance(dec, ast.Call) and any(k.arg == 'frozen' and
                             isinstance(k.value, ast.Constant) and k.value.value is True for k in dec.keywords)
                         self.records[src.expand(name)] = (src, cls, frozen)
+            for stmt in src.tree.body if src.tree is not None else ():
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                    target = stmt.targets[0]
+                elif isinstance(stmt, ast.AnnAssign):
+                    target = stmt.target
+                else:
+                    continue
+                if (isinstance(target, ast.Name) and target.id not in src.rebound and
+                        isinstance(stmt.value, (ast.Name, ast.Attribute))):
+                    self.record_aliases[src.expand(target.id)] = src.expand(spelling(stmt.value))
 
-    def type(self, src, node, seen=frozenset()):
+    def type(self, src, node, seen=frozenset(), references=None):
+        if references is None:
+            references = set()
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             try:
                 node = ast.parse(node.value, mode='eval').body
@@ -281,6 +294,13 @@ class Project:
         if isinstance(node, ast.Constant) and node.value is None:
             return dict(kind='Null')
         name = src.expand(spelling(node))
+        target = name
+        aliases = set()
+        while target in self.record_aliases and target not in aliases:
+            aliases.add(target)
+            target = self.record_aliases[target]
+        if target in self.records:
+            name = target
         base = src.expand(spelling(node.value)) if isinstance(node, ast.Subscript) else name
         if base in ('typing.Callable', 'collections.abc.Callable') and base.split('.')[0] not in self.modules:
             return dict(kind='RuntimeTag', tag='function')
@@ -293,11 +313,17 @@ class Project:
             return dict(kind=PRIMITIVES[name])
         if name == 'dict':
             return dict(kind='Map',items=[])
-        if name in self.records and name not in seen:
+        if name in self.records:
+            if name in seen:
+                references.add(name)
+                return dict(kind='RecordRef', name=name)
             origin, cls, frozen = self.records[name]
-            fields = {s.target.id: self.type(origin, s.annotation, seen | {name}) for s in cls.body
+            fields = {s.target.id: self.type(origin, s.annotation, seen | {name}, references) for s in cls.body
                       if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)}
-            return dict(kind='Record', fields=fields, mutable=not frozen)
+            record = dict(kind='Record', fields=fields, mutable=not frozen)
+            if name in references:
+                record['recordName'] = name
+            return record
         if isinstance(node, ast.Subscript):
             name = src.expand(spelling(node.value))
             args = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
@@ -309,21 +335,21 @@ class Project:
                 if all(type(v) in (str, int, bool) and (type(v) != int or abs(v) < 2**53) for v in values):
                     return dict(kind='Literal', values=values)
             if name in CONTAINERS:
-                value = self.union_type(src, CONTAINERS[name], args, seen)
+                value = self.union_type(src, CONTAINERS[name], args, seen, references)
                 if value['kind'] == 'Seq':
                     value['pythonList'] = name in ('list','typing.List')
                 return value
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            return self.union_type(src, 'Union', [node.left, node.right], seen)
+            return self.union_type(src, 'Union', [node.left, node.right], seen, references)
         return UNKNOWN if not name or name == 'typing.Any' else dict(kind='Opaque')
 
-    def union_type(self, src, kind, args, seen):
+    def union_type(self, src, kind, args, seen, references):
         if kind == 'Union':
             items = [n for n in args if not (isinstance(n, ast.Constant) and n.value is None)]
             if len(items) < len(args):
-                inner = [self.type(src, n, seen) for n in items]
+                inner = [self.type(src, n, seen, references) for n in items]
                 return dict(kind='Option', items=inner if len(inner) == 1 else [dict(kind='Union', items=inner)])
-        return dict(kind=kind, items=[self.type(src, node, seen) for node in args])
+        return dict(kind=kind, items=[self.type(src, node, seen, references) for node in args])
 
 
 class Lowerer:
@@ -580,11 +606,7 @@ class Lowerer:
             op = 'and' if isinstance(node.op, ast.And) else 'or'
             return expr(op, loc, [self.expression(item) for item in node.values])
         if isinstance(node, ast.Compare):
-            # Desugaring a chained comparison must not repeat an effectful operand.
-            if any(not isinstance(n, (ast.Constant, ast.Name, ast.Attribute)) for n in node.comparators[:-1]):
-                return self.unsupported(node, 'complex intermediate operand of chained comparison')
-            left = node.left
-            result = None
+            operators = []
             for op, right in zip(node.ops, node.comparators):
                 operator = COMPARE.get(type(op))
                 if isinstance(op, (ast.Is, ast.IsNot)) and isinstance(right, ast.Constant) and right.value is None:
@@ -595,10 +617,11 @@ class Lowerer:
                     operator = 'contains' if isinstance(op, ast.In) else 'notContains'
                 if not operator:
                     return self.unsupported(node, 'unsupported comparison ' + type(op).__name__)
-                pair = expr(operator, loc, [self.expression(left), self.expression(right)])
-                result = expr('and', loc, [result, pair]) if result else pair
-                left = right
-            return result
+                operators.append(operator)
+            operands = [self.expression(n) for n in [node.left, *node.comparators]]
+            if len(operators) == 1:
+                return expr(operators[0], loc, operands)
+            return expr('compareChain', loc, operands, operators=operators)
         if isinstance(node, ast.IfExp):
             return expr('ite', loc, [self.expression(n) for n in conditional_children(node)])
         if isinstance(node, ast.Call):
@@ -750,8 +773,8 @@ class Lowerer:
                             type=dict(kind='Set', items=[]))
             if raw == 'str' and len(node.args) <= 1:
                 return expr('toString', loc, [self.expression(a) for a in node.args])
-            if raw == 'bool' and len(node.args) == 1:
-                return expr('truth', loc, [self.expression(node.args[0])])
+            if raw == 'bool' and len(node.args) <= 1:
+                return expr('truth', loc, [self.expression(node.args[0])]) if node.args else expr('bool', loc, value=False)
             if raw == 'len' and len(node.args) == 1:
                 arg = node.args[0]
                 if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == 'keys'

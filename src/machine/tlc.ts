@@ -54,23 +54,26 @@ function binaryPredicate(op: string, left: string, right: string): string {
 function predicate(e: Expr, fields: Record<string, string>, entry: boolean, allowOld: boolean): string {
   const scope = operandScope(e.op, entry, allowOld);
   if (!scope.valid) throw new Error('old is defined only on operation boundaries');
-  const sub = (i: number) => predicate(e.args[i], fields, scope.entry, scope.allowOld);
-  switch (e.op) {
+  // old changes the evaluation context for its operand. A second old in that
+  // context is invalid even when it occurs immediately inside the first one.
+  const node = e.op === 'old' ? e.args[0] : e;
+  const sub = (i: number) => predicate(node.args[i], fields, scope.entry, scope.allowOld);
+  switch (node.op) {
     case 'old':
-      return sub(0);
+      throw new Error('old is defined only on operation boundaries');
     case 'var': {
-      const index = fields[String(e.value)];
-      if (typeof index !== 'string') throw new Error(`unknown state field ${e.value}`);
-      return stateReference(index, entry);
+      const index = fields[String(node.value)];
+      if (typeof index !== 'string') throw new Error(`unknown state field ${node.value}`);
+      return stateReference(index, scope.entry);
     }
     case 'int':
-      if (!/^\d+$/.test(String(e.value)) || Number(e.value) > 2147483647)
+      if (!/^\d+$/.test(String(node.value)) || Number(node.value) > 2147483647)
         throw new Error('unsupported TLC integer literal');
-      return String(e.value);
+      return String(node.value);
     case 'str':
-      return tlaValue(String(e.value));
+      return tlaValue(String(node.value));
     case 'bool':
-      return e.value === true ? 'TRUE' : 'FALSE';
+      return node.value === true ? 'TRUE' : 'FALSE';
     case 'not':
       return `(~${sub(0)})`;
     case 'neg':
@@ -86,9 +89,9 @@ function predicate(e: Expr, fields: Record<string, string>, entry: boolean, allo
     case '>':
     case '<=':
     case '>=':
-      return binaryPredicate(e.op, sub(0), sub(1));
+      return binaryPredicate(node.op, sub(0), sub(1));
   }
-  throw new Error(`unknown module operator ${e.op}`);
+  throw new Error(`unknown module operator ${node.op}`);
 }
 /** @contract
  * ensure result === '((node \\in {' + entries + '}) => ' + onEntry + ') /\\ ((node \\in {' + exits + '}) => ' + onExit + ')'

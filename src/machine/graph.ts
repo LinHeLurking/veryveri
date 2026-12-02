@@ -1,3 +1,4 @@
+import { expandComparison } from '../ir-comparisons.js';
 import { selectionBranches } from '../ir-selection.js';
 import type { Config, Expr, Fn, Loc, SourceIR, Stmt, Type } from '../ir.js';
 import { int } from './spec.js';
@@ -61,6 +62,13 @@ function evaluate(
 ): Scalar {
   const arg = (i: number) => evaluate(e.args[i], values, locals, mappings, guard);
   switch (e.op) {
+    case 'compareChain':
+      return evaluate(expandComparison(e), values, locals, mappings, guard);
+    case 'bindValue': {
+      const binding = { [String(e.value)]: arg(0) };
+      return guard ? evaluate(e.args[1], { ...values, ...binding }, locals, mappings, true)
+        : evaluate(e.args[1], values, { ...locals, ...binding }, mappings);
+    }
     case 'var':
       return load(String(e.value), guard ? values : locals);
     case 'int':

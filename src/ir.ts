@@ -15,8 +15,11 @@ export type Type =
   | { kind: 'NonNumber' | 'Hole' }
   | { kind: 'RuntimeTag'; tag: 'function' | 'symbol' | 'object' }
   | { kind: 'Literal'; values: (string | number | boolean)[] }
+  | { kind: 'RecordRef'; name: string }
   | {
       kind: 'Record';
+      /** Binds a reference to an enclosing recursive record in this finite schema. */
+      recordName?: string;
       fields: Record<string, Type>;
       mutable: boolean;
       astClass?: string;
@@ -54,6 +57,7 @@ export interface AstParseOptions {
 export interface Expr {
   /** Distinguish adjacent Python surrogate code points from a single astral scalar in JSON. */
   codePoints?: number[];
+  operators?: string[];
   argNames?: string[];
   awaited?: boolean;
   op: string;

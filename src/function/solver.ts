@@ -2,6 +2,7 @@ import { separatorCountDefinition } from './sequences.js';
 import { splitDefinitions } from './split.js';
 import { createHash } from 'node:crypto';
 import { accessSync, constants } from 'node:fs';
+import { IndependentConstraints, stringLengthWitness, type Component } from './independent.js';
 import { Z3Session, type SolverReply } from './z3-session.js';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -162,8 +163,26 @@ function modelValues(model: SExpr | undefined, labels: Map<string, string>): Rec
   return Object.fromEntries(values);
 }
 
+function declaration(name: string, sort: Sort): string {
+  return `(declare-const ${name} ${sort === 'Float64' ? '(_ FloatingPoint 11 53)' : sort})`;
+}
+
+function smtProgram(lines: string[]): string {
+  return (
+    lines
+      .join('\n')
+      .replace(/"(?:[^"]|"")*"/g, (literal) =>
+        literal.replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`),
+      ) + '\n'
+  );
+}
+
 export class Solver {
-  private readonly reachability = new Map<string,QueryResult>();
+  private readonly reachability = new Map<string, QueryResult>();
+  private readonly independent = new IndependentConstraints();
+  private readonly strengthened = new WeakSet<QueryResult>();
+  private readonly components = new Map<string, QueryResult>();
+  private readonly instances = new WeakMap<Component,{settings:string; result:QueryResult}>();
   constructor(
     private readonly ctx: RunContext,
     private readonly fn: Fn,
@@ -194,13 +213,11 @@ export class Solver {
     ];
     // Include connected domain constraints: a distinct count also constrains its source length.
     // A requested witness is then solved with all input domains restored.
-    const terms=[...domain,...conditions,...Object.values(observed)];
-    if (terms.some(term => term.includes('(vv_separator_count '))) base.push(separatorCountDefinition);
-    if (terms.some(term => term.includes('(vv_split_'))) base.push(splitDefinitions);
+    const terms = [...domain, ...conditions, ...Object.values(observed)];
+    if (terms.some((term) => term.includes('(vv_separator_count '))) base.push(separatorCountDefinition);
+    if (terms.some((term) => term.includes('(vv_split_'))) base.push(splitDefinitions);
     const variables = (s: string) => s.replace(/"(?:[^"]|"")*"/g, '').match(/\bv[0-9]+_[a-zA-Z0-9_]+/g) ?? [];
     const used = new Set(conditions.flatMap(variables));
-    const declaration = (name: string, sort: Sort) =>
-      `(declare-const ${name} ${sort === 'Float64' ? '(_ FloatingPoint 11 53)' : sort})`;
     const assertions = conditions.map((term) => `(assert ${term})`);
     const check = ['(check-sat)', '(get-info :reason-unknown)'];
     const groups = domain.map(variables);
@@ -223,13 +240,13 @@ export class Solver {
       }
     }
     const script = [
-        ...base,
-        ...[...declarations]
-          .filter(([name]) => used.has(name) || !/^v[0-9]+_/.test(name))
-          .map(([name, sort]) => declaration(name, sort)),
-        ...domain.filter((_, i) => relevant.has(i)).map((term) => `(assert ${term})`),
-        ...assertions,
-        ...check,
+      ...base,
+      ...[...declarations]
+        .filter(([name]) => used.has(name) || !/^v[0-9]+_/.test(name))
+        .map(([name, sort]) => declaration(name, sort)),
+      ...domain.filter((_, i) => relevant.has(i)).map((term) => `(assert ${term})`),
+      ...assertions,
+      ...check,
     ];
     const observations = Object.entries(observed);
     const probe = async (program: string[]) => {
@@ -241,11 +258,40 @@ export class Solver {
       if (result.status !== 'unknown') this.reachability.set(key, result);
       return result;
     };
+    const constraintsToCheck = [...domain, ...conditions];
+    // A genuine counterexample still comes from one full joint solver model. Try a concrete
+    // long string only when it satisfies all domains and every condition together.
+    const sample = observations.length && stringLengthWitness(conditions,name=>declarations.get(name)==='String');
+    if (sample) {
+      const full = [...base,...[...declarations].map(([n,sort])=>declaration(n,sort)),
+        ...constraintsToCheck.map(term=>`(assert ${term})`),sample];
+      const trial = await this.execute([...full,...check],loc);
+      if (trial.status==='sat') {
+        const witness=await this.observedModel(full,check,observations,declarations,loc,trial);
+        if(witness.status==='sat') return witness;
+      }
+    }
+    const parts =
+      constraintsToCheck.length >= 6 &&
+      !observations.length &&
+      this.independent.split(constraintsToCheck, declarations);
+    if (parts) {
+      const independent = await this.checkIndependent(
+        parts,
+        base,
+        declarations,
+        constraintsToCheck,
+        loc,
+        internalReachability,
+      );
+      if (independent) return independent;
+    }
     const first = await probe(script);
     // UNSAT survives adding assumptions. A satisfying assignment for a slice
     // can be incompatible with omitted domains, even when no model is requested.
     const complete = relevant.size === domain.length;
-    if (first.status === 'unsat' || (complete && (!observations.length || first.status === 'unknown'))) return first;
+    if (first.status === 'unsat' || (complete && (!observations.length || first.status === 'unknown')))
+      return first;
     for (const [name, sort] of declarations) base.push(declaration(name, sort));
     base.push(...domain.map((term) => `(assert ${term})`), ...assertions);
     let support = first;
@@ -255,6 +301,11 @@ export class Solver {
       support = full;
     }
 
+    return this.observedModel(base,check,observations,declarations,loc,support);
+  }
+
+  private async observedModel(base:string[],check:string[],observations:[string,string][],
+    declarations:Map<string,Sort>,loc:Loc,support:QueryResult):Promise<QueryResult> {
     const labels = new Map<string, string>();
     let index = 0;
     for (const [label, term] of observations) {
@@ -274,6 +325,103 @@ export class Solver {
     );
   }
 
+  private async checkIndependent(
+    parts: Component[],
+    base: string[],
+    declarations: Map<string, Sort>,
+    constraintsToCheck: string[],
+    loc: Loc,
+    internalReachability: boolean,
+  ): Promise<QueryResult | undefined> {
+    const check = ['(check-sat)', '(get-info :reason-unknown)'];
+    const certificates = new Map<QueryResult, string[][]>();
+    let outcome: QueryResult | undefined;
+    let contradiction:Component|undefined;
+
+    const settings = base.join('\n');
+    for (const part of parts) {
+      const instance = this.instances.get(part);
+      let answer = instance?.settings === settings ? instance.result : undefined;
+      if (!answer) {
+        const program = [
+          ...base,
+          ...part.sorts.map((sort, i) => declaration('vv_component_' + i, sort)),
+          ...part.terms.map((term) => `(assert ${term})`), ...check,
+        ];
+        const key = program.join('\n');
+        answer = this.components.get(key);
+        if (!answer) {
+          const example=stringLengthWitness(part.terms,name=>part.sorts.length===1 && part.sorts[0]==='String' && name==='vv_component_0');
+          if(example) {
+            const witness=await this.execute([...program.slice(0,-check.length),example,...check],loc);
+            if(witness.status==='sat') {answer=witness;this.strengthened.add(witness);}
+          }
+          answer ??= await this.execute(program,loc);
+        }
+        if (answer.status !== 'unknown') {
+          this.components.set(key, answer);
+          this.instances.set(part,{settings,result:answer});
+        }
+      }
+      if (answer.status === 'unknown') return;
+      const instances = certificates.get(answer);
+      if (instances) instances.push(part.names);
+      else certificates.set(answer, [part.names]);
+      outcome = answer;
+      if (answer.status === 'unsat') {
+        certificates.clear();
+        certificates.set(answer,[part.names]);
+        contradiction=part;
+        break;
+      }
+    }
+    if (outcome) {
+      const result: QueryResult = { ...outcome, artifact: null, resultArtifact: undefined, values: {} };
+      // Internal probes consume the status only. Public evidence retains the standalone unrenamed
+      // conjunction and a replayable certificate for each checked set of renamed constants.
+      if (internalReachability && result.status === 'sat') return result;
+      const name = `${this.fn.name}-${loc.line}-${loc.column}-check`;
+      const full = [
+        ...base,
+        ...(contradiction ? contradiction.names.map((n,i)=>declaration(n,contradiction.sorts[i]))
+          : [...declarations].map(([n, sort]) => declaration(n, sort))),
+        ...(contradiction?.original ?? constraintsToCheck).map((term) => `(assert ${term})`),
+        ...check,
+      ];
+      try {
+        result.artifact = this.ctx.artifact(name + '.smt2', smtProgram(full));
+        result.resultArtifact = this.ctx.artifact(
+          name + '.result.json',
+          JSON.stringify(
+            {
+              stage: 'independent-checks',
+              inference: contradiction ? 'unsatisfiable subset' : 'satisfiable disjoint components',
+              query_artifact: result.artifact,
+              status: result.status,
+              version: result.version,
+              reason: result.reason,
+              source_origin: loc,
+              values: {},
+              components: [...certificates].map(([proof, bindings]) => ({
+                query_artifact: proof.artifact,
+                result_artifact: proof.resultArtifact,
+                status: proof.status,
+                ...(this.strengthened.has(proof) ? { strengthened_by_example: true } : {}),
+                // Element i binds vv_component_i in the archived component query.
+                bindings,
+              })),
+            },
+            null,
+            2,
+          ) + '\n',
+        );
+      } catch (err) {
+        return { ...result, status: 'unknown', reason: errorMessage(err) };
+      }
+      return result;
+    }
+  }
+
   private async execute(
     lines: string[],
     loc: Loc,
@@ -283,12 +431,7 @@ export class Solver {
     const stage = labels ? 'model' : 'check';
     const name = `${this.fn.name}-${loc.line}-${loc.column}-${stage}`;
     // Z3 reads raw non-ASCII bytes in string literals independently.
-    const query =
-      lines
-        .join('\n')
-        .replace(/"(?:[^"]|"")*"/g, (literal) =>
-          literal.replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`),
-        ) + '\n';
+    const query = smtProgram(lines);
     const result: QueryResult = {
       status: 'unknown',
       values: {},
@@ -299,8 +442,10 @@ export class Solver {
     let reply: SolverReply | undefined;
     try {
       result.artifact = this.ctx.artifact(`${name}.smt2`, query);
-      const reusable = !process.env.VERYVERI_Z3 ? createHash('sha256').update(query).digest('hex') : undefined;
-      reply = (reusable && checkedPrograms.get(reusable)) || await run(query, this.ctx.config.timeoutMs);
+      const reusable = !process.env.VERYVERI_Z3
+        ? createHash('sha256').update(query).digest('hex')
+        : undefined;
+      reply = (reusable && checkedPrograms.get(reusable)) || (await run(query, this.ctx.config.timeoutMs));
       if (reply.error) throw Error(reply.error);
       if (reply.signal || (!reply.delimited && reply.code === null))
         throw Error(`Z3 terminated (${reply.signal ?? 'no exit status'})`);

@@ -1,3 +1,4 @@
+import { expandComparison } from '../ir-comparisons.js';
 import { selectionBranches } from '../ir-selection.js';
 import type { Expr, Fn, Loc, Stmt } from '../ir.js';
 import { bindLambda, booleanValue, callbackMethods, containsCollection, hasConcreteDictionary, lambdaNames, projectionCoverage, readOnlyCallback, seqType } from './callbacks.js';
@@ -206,6 +207,7 @@ export class Flow {
     if (!target.includes('.')) return;
     const owner=readPath(path.env,target.split('.').slice(0,-1).join('.'));
     if (owner.borrowedElement) return 'Mutation of an indexed caller-owned object needs a heap model';
+    if (owner.recursiveInput) return 'Mutation of a recursive input record needs a heap alias model';
     function containsMutable(v: Value): boolean {
       return (
         !!v.fields &&
@@ -805,6 +807,25 @@ export class Flow {
   }
   private async expression(e: Expr, p: Path, inlineCallback = false, compactRead = false): Promise<Step[]> {
     const old = this.svc.terms.initial;
+    if (e.op === 'compareChain') return this.expression(expandComparison(e), p, inlineCallback, compactRead);
+    if (e.op === 'bindValue') {
+      const [source, body] = e.args;
+      const key = String(e.value);
+      const out: Step[] = [];
+      for (const step of await this.expression(source, p)) {
+        if (step.p.status !== 'active' || step.v.gap) { out.push(step); continue; }
+        const frame = copy(step.p);
+        const previous = frame.env.get(key);
+        frame.env.set(key, step.v);
+        for (const result of await this.expression(body, frame, inlineCallback, compactRead)) {
+          const exit = copy(result.p);
+          if (previous) exit.env.set(key, previous);
+          else exit.env.delete(key);
+          out.push({ ...result, p:exit });
+        }
+      }
+      return out;
+    }
     if (e.op === 'errorMessage' || e.op === 'discard') {
       const source = e.args[0];
       // Handlers observe the exception class. Evaluate the arguments and all coercions
@@ -1316,6 +1337,10 @@ export class Flow {
       }
       if (e.op === 'call') {
         const target = this.svc.definition(String(e.value));
+        if (target && this.stack.includes(target.symbol) && args.some((v) => v.recursiveInput && v.borrowedElement)) {
+          out.push({p: stopped(q, 'Recursive call on a symbolic record needs a structural termination argument'), v: unknown});
+          continue;
+        }
         const knownMapping = target && !this.svc.resolve(target.symbol)?.complete && readOnlyCallback(target) &&
           args.some((value,i)=>target.params[i] && hasConcreteDictionary(value,target.params[i].type));
         if (

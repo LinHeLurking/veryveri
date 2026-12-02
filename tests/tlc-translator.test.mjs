@@ -28,7 +28,7 @@ const mutants = {
   ),
   boundary: change('${entries}}) => ${onEntry}', '${entries}}) => ${onExit}'),
 };
-const wrongReference = change('return stateReference(index, entry);', 'return stateReference(index, !entry);');
+const wrongReference = change('return stateReference(index, scope.entry);', 'return stateReference(index, !scope.entry);');
 async function selfCheck(source, includePredicate = false) {
   const sources = new Map([[file, source]]);
   const selected = new Set(['operandScope', 'stateReference', 'binaryPredicate', 'boundaryClaim']);
@@ -48,13 +48,13 @@ async function selfCheck(source, includePredicate = false) {
   );
   return rows.filter((r) => r.judgment === 'normal_postcondition');
 }
-async function compiler(source) {
-  if (source === production) return generate;
+async function compiler(source, name = 'generate') {
+  if (source === production && name === 'generate') return generate;
   // This module has only Node built-in runtime imports. Keep the mutants in memory.
-  const output = ts.transpileModule(source, {
+  const output = ts.transpileModule(name === 'predicate' ? source + '\nexport { predicate };' : source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
   }).outputText;
-  return (await import('data:text/javascript;base64,' + Buffer.from(output).toString('base64'))).generate;
+  return (await import('data:text/javascript;base64,' + Buffer.from(output).toString('base64')))[name];
 }
 
 test('the translator proves exact old scopes, state lookups, binary operand order and boundary clauses', async () => {
@@ -88,23 +88,34 @@ test('the translator proves exact old scopes, state lookups, binary operand orde
   }
 });
 
-test('predicate uses the named field number and the requested snapshot on the real variable-read branch', async () => {
+test('predicate uses the selected field and snapshot for both var and old(var)', async () => {
   for (const source of [production, wrongReference]) {
     const rows = await selfCheck(source, true);
     const sourceLine = source.split('\n').findIndex((line) => line.includes('return stateReference(index,')) + 1;
-    const variableReads = rows.filter((r) =>
-      r.symbol === file + '::predicate' && r.predicate.includes('fields[String(e.value)]') &&
+    const reads = rows.filter((r) =>
+      r.symbol === file + '::predicate' &&
       r.source_map.at(-1)?.file === file && r.source_map.at(-1)?.line === sourceLine,
     );
-    if (source === production) {
-      assert.ok(variableReads.some((r) => r.completion && r.policy_result === 'satisfied' && r.own_level === 'proved'));
-    } else {
-      const failed = variableReads.find((r) => r.policy_result === 'violated');
-      assert.ok(failed?.counterexample);
-      const { inputs, result } = failed.counterexample;
-      assert.equal(inputs.e.op, 'var');
-      assert.equal(typeof inputs.entry, 'boolean');
-      assert.equal(result, (inputs.entry ? 'Value' : 'Entry') + inputs.fields[String(inputs.e.value)] + '[node]');
+    for (const old of [false, true]) {
+      const clause = old ? 'fields[String(e.args[0].value)]' : 'fields[String(e.value)]';
+      const branch = old ? /\(= v\d+_e_op "old"\)/ : /\(= v\d+_e_op "var"\)/;
+      const variableReads = reads.filter((r) => r.predicate.includes(clause) && branch.test(r.path_condition));
+      if (source === production) {
+        assert.ok(variableReads.some((r) => r.completion && r.policy_result === 'satisfied' && r.own_level === 'proved'));
+      } else {
+        const failed = variableReads.find((r) => r.policy_result === 'violated');
+        assert.ok(failed?.counterexample);
+        const { inputs, result } = failed.counterexample;
+        const node = old ? inputs.e.args[0] : inputs.e;
+        assert.equal(inputs.e.op, old ? 'old' : 'var');
+        assert.equal(node.op, 'var');
+        assert.equal(typeof inputs.entry, 'boolean');
+        assert.equal(result, (old || inputs.entry ? 'Value' : 'Entry') + inputs.fields[String(node.value)] + '[node]');
+        const wrong = await compiler(source, 'predicate'), correct = await compiler(production, 'predicate');
+        const args = [inputs.e, inputs.fields, inputs.entry, inputs.allowOld];
+        assert.equal(wrong(...args), result);
+        assert.notEqual(correct(...args), result);
+      }
     }
   }
 });

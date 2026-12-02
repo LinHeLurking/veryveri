@@ -498,13 +498,15 @@ class Lowering {
         if (binding?.valueDeclaration && this.program.isSourceFileDefaultLibrary(binding.valueDeclaration.getSourceFile()))
           return make('toString', node.arguments.map(lower));
       }
-      if ((spelling === 'BigInt' || spelling === 'Number') && ts.isIdentifier(node.expression) &&
+      if ((spelling === 'BigInt' || spelling === 'Number' || spelling === 'Boolean') && ts.isIdentifier(node.expression) &&
           node.arguments.length <= 1 && (!node.arguments.length || !ts.isSpreadElement(node.arguments[0]))) {
         const symbol = predicate
           ? this.checker.resolveName(spelling, this.binding.declaration.body, ts.SymbolFlags.Value, false)
           : this.checker.getSymbolAtLocation(node.expression);
         const decl = symbol?.valueDeclaration;
         if (decl && this.program.isSourceFileDefaultLibrary(decl.getSourceFile())) {
+          if (spelling === 'Boolean')
+            return node.arguments.length ? make('truth', [lower(node.arguments[0])]) : make('bool', [], false);
           if (spelling === 'Number' && !node.arguments.length) return make('float', [], '0');
           return make(spelling === 'BigInt' ? 'toInteger' : 'toFloat', node.arguments.length ? node.arguments.map(lower) : [make('undefined')]);
         }
