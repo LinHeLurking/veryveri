@@ -9,19 +9,64 @@
       "id": "claim-25657cc979ad5aa2c6711f5f-19dc6f0072",
       "path": "(= v0_op \"typeof\")",
       "scope": "declared input types (tagName: {\"kind\":\"String\"})",
-      "tagType": "String"
+      "tagType": "String",
+      "observedAt": [
+        {
+          "id": "claim-4c00d2152128ca8fc0d8992e-dbee88f656",
+          "reason": "OpaqueCall x.runtimeKind: no verified summary",
+          "path": "(and (= v0_op \"typeof\") (or (and (= v10_x_runtimeKind__tag 0) true) false))",
+          "site": {
+            "file": "src/function/values.ts",
+            "line": 377,
+            "column": 11,
+            "endLine": 377,
+            "endColumn": 30,
+            "version": "ca01d6a00b710572832924fc873e28d2b300dece9a94c01d4ec211e042f40435"
+          }
+        }
+      ]
     },
     {
       "id": "claim-657f2fff2454f05fa5962959-74b6043116",
       "path": "(= v0_op \"typeof\")",
       "scope": "declared input types (tagName: {\"kind\":\"Bool\"})",
-      "tagType": "Bool"
+      "tagType": "Bool",
+      "observedAt": [
+        {
+          "id": "claim-daadfda96c16a9822e3e8187-0cf74e1d3d",
+          "reason": "OpaqueCall x.runtimeKind: no verified summary",
+          "path": "(and (= v0_op \"typeof\") (or (and (= v10_x_runtimeKind__tag 0) true) false))",
+          "site": {
+            "file": "src/function/values.ts",
+            "line": 377,
+            "column": 11,
+            "endLine": 377,
+            "endColumn": 30,
+            "version": "ca01d6a00b710572832924fc873e28d2b300dece9a94c01d4ec211e042f40435"
+          }
+        }
+      ]
     },
     {
       "id": "claim-4d82baced3caaef163382072-a0c2a07e43",
       "path": "(= v0_op \"typeof\")",
       "scope": "declared input types (tagName: {\"kind\":\"Undefined\"})",
-      "tagType": "Undefined"
+      "tagType": "Undefined",
+      "observedAt": [
+        {
+          "id": "claim-b7c28f370ac1ee2d4ef78f2c-5c3beff9fc",
+          "reason": "OpaqueCall x.runtimeKind: no verified summary",
+          "path": "(and (= v0_op \"typeof\") (or (and (= v9_x_runtimeKind__tag 0) true) false))",
+          "site": {
+            "file": "src/function/values.ts",
+            "line": 377,
+            "column": 11,
+            "endLine": 377,
+            "endColumn": 30,
+            "version": "ca01d6a00b710572832924fc873e28d2b300dece9a94c01d4ec211e042f40435"
+          }
+        }
+      ]
     }
   ]
 }

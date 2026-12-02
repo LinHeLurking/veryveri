@@ -1,0 +1,197 @@
+{
+  "source": "src/function/process.ts",
+  "sha256": "cc8db215a066c8c1a2f119101287c5c4c4baf00b026404654cd764fbd18c791b",
+  "symbol": "src/function/process.ts::processOutcomes",
+  "examples": [
+    {
+      "id": "claim-c3453758ccb903bc6d478cd0-4d0de966d1",
+      "line": 13,
+      "reason": "Copying a sequence may invoke custom iteration or indexed access",
+      "path": "(and (not v2_args__ordinarySequence))",
+      "input": [
+        "throwing iterator"
+      ],
+      "expected": "iterator"
+    },
+    {
+      "id": "claim-652103d88d6c6619f221ad50-81dac5c414",
+      "line": 14,
+      "reason": "Unknown field sort",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) (not v27_args_0___present)) (and v2_args__ordinarySequence (< 1 v0_args_length) (not v53_args_1___present)) (and v2_args__ordinarySequence (< 2 v0_args_length) (not v79_args_2___present)) (not (distinct v0_args_length 3)))",
+      "input": [
+        "hole",
+        "hole",
+        "hole"
+      ],
+      "expected": "missing-file"
+    },
+    {
+      "id": "claim-15c6b3180d7c52d48cb59bbb-573803a771",
+      "line": 13,
+      "reason": "Indexed record may use getters, proxy traps or a custom record layout",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) (not v27_args_0___present)) (and v2_args__ordinarySequence (< 1 v0_args_length) (not v53_args_1___present)) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present (not v80_args_2___ordinaryRecord)))",
+      "input": [
+        "hole",
+        "hole",
+        "custom-options"
+      ],
+      "expected": "missing-file"
+    },
+    {
+      "id": "claim-3db60649bf9fe3a68063d136-81dac5c414",
+      "line": 14,
+      "reason": "Unknown field sort",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) (not v27_args_0___present)) (and v2_args__ordinarySequence (< 1 v0_args_length) (not v53_args_1___present)) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present v80_args_2___ordinaryRecord) (not (distinct v0_args_length 3)))",
+      "input": [
+        "hole",
+        "hole",
+        "options"
+      ],
+      "expected": "missing-file"
+    },
+    {
+      "id": "claim-117b041eab081e30ed3bb6ea-99cf1c6449",
+      "line": 13,
+      "reason": "Indexed record may use getters, proxy traps or a custom record layout",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) (not v27_args_0___present)) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present (not v54_args_1___ordinaryRecord)))",
+      "input": [
+        "hole",
+        "custom-argv",
+        "hole"
+      ],
+      "expected": "missing-file"
+    },
+    {
+      "id": "claim-d8621ffd9425eb46eb5d129d-81dac5c414",
+      "line": 14,
+      "reason": "Unknown field sort",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) (not v27_args_0___present)) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present v54_args_1___ordinaryRecord) (and v2_args__ordinarySequence (< 2 v0_args_length) (not v79_args_2___present)) (not (distinct v0_args_length 3)))",
+      "input": [
+        "hole",
+        "argv",
+        "hole"
+      ],
+      "expected": "missing-file"
+    },
+    {
+      "id": "claim-626dd941867b880ababbd275-573803a771",
+      "line": 13,
+      "reason": "Indexed record may use getters, proxy traps or a custom record layout",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) (not v27_args_0___present)) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present v54_args_1___ordinaryRecord) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present (not v80_args_2___ordinaryRecord)))",
+      "input": [
+        "hole",
+        "argv",
+        "custom-options"
+      ],
+      "expected": "missing-file"
+    },
+    {
+      "id": "claim-dacf698dd61c775051691fcd-81dac5c414",
+      "line": 14,
+      "reason": "Unknown field sort",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) (not v27_args_0___present)) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present v54_args_1___ordinaryRecord) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present v80_args_2___ordinaryRecord) (not (distinct v0_args_length 3)))",
+      "input": [
+        "hole",
+        "argv",
+        "options"
+      ],
+      "expected": "missing-file"
+    },
+    {
+      "id": "claim-e39fd8b9f21ba123ab231bae-19b330588b",
+      "line": 13,
+      "reason": "Indexed record may use getters, proxy traps or a custom record layout",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present (not v28_args_0___ordinaryRecord)))",
+      "input": [
+        "custom-file",
+        "argv",
+        "options"
+      ],
+      "expected": "custom-file"
+    },
+    {
+      "id": "claim-697f2eb86c7be04f0a7979c2-81dac5c414",
+      "line": 14,
+      "reason": "Dynamic call target",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present v28_args_0___ordinaryRecord) (and v2_args__ordinarySequence (< 1 v0_args_length) (not v53_args_1___present)) (and v2_args__ordinarySequence (< 2 v0_args_length) (not v79_args_2___present)) (not (or (distinct v0_args_length 3) (or (= v19_args_0__sort__tag 0) (= v19_args_0__sort__tag 1) (= v19_args_0__sort__tag 2) (= v19_args_0__sort__tag 4)))))",
+      "input": [
+        "file",
+        "hole",
+        "hole"
+      ],
+      "expected": "missing-argv"
+    },
+    {
+      "id": "claim-b554a6375d9daf04a66d35ea-573803a771",
+      "line": 13,
+      "reason": "Indexed record may use getters, proxy traps or a custom record layout",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present v28_args_0___ordinaryRecord) (and v2_args__ordinarySequence (< 1 v0_args_length) (not v53_args_1___present)) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present (not v80_args_2___ordinaryRecord)))",
+      "input": [
+        "file",
+        "hole",
+        "custom-options"
+      ],
+      "expected": "missing-argv"
+    },
+    {
+      "id": "claim-e5006612f02a44a1f778481b-81dac5c414",
+      "line": 14,
+      "reason": "Dynamic call target",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present v28_args_0___ordinaryRecord) (and v2_args__ordinarySequence (< 1 v0_args_length) (not v53_args_1___present)) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present v80_args_2___ordinaryRecord) (not (or (distinct v0_args_length 3) (or (= v19_args_0__sort__tag 0) (= v19_args_0__sort__tag 1) (= v19_args_0__sort__tag 2) (= v19_args_0__sort__tag 4)))))",
+      "input": [
+        "file",
+        "hole",
+        "options"
+      ],
+      "expected": "missing-argv"
+    },
+    {
+      "id": "claim-a8f5f204119007cee92b33ae-99cf1c6449",
+      "line": 13,
+      "reason": "Indexed record may use getters, proxy traps or a custom record layout",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present v28_args_0___ordinaryRecord) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present (not v54_args_1___ordinaryRecord)))",
+      "input": [
+        "file",
+        "custom-argv",
+        "options"
+      ],
+      "expected": "custom-argv"
+    },
+    {
+      "id": "claim-f77916ad796ae8fcd172e593-81dac5c414",
+      "line": 14,
+      "reason": "Dynamic call target",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present v28_args_0___ordinaryRecord) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present v54_args_1___ordinaryRecord) (and v2_args__ordinarySequence (< 2 v0_args_length) (not v79_args_2___present)) (not (or (distinct v0_args_length 3) (or (= v19_args_0__sort__tag 0) (= v19_args_0__sort__tag 1) (= v19_args_0__sort__tag 2) (= v19_args_0__sort__tag 4)))))",
+      "input": [
+        "file",
+        "argv",
+        "hole"
+      ],
+      "expected": "missing-options"
+    },
+    {
+      "id": "claim-aea198adbbd03e3f793069cc-573803a771",
+      "line": 13,
+      "reason": "Indexed record may use getters, proxy traps or a custom record layout",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present v28_args_0___ordinaryRecord) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present v54_args_1___ordinaryRecord) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present (not v80_args_2___ordinaryRecord)))",
+      "input": [
+        "file",
+        "argv",
+        "custom-options"
+      ],
+      "expected": "custom-options"
+    },
+    {
+      "id": "claim-d2f729bf3f0c65c3a7b763be-81dac5c414",
+      "line": 14,
+      "reason": "Dynamic call target",
+      "path": "(and (not (and (not v2_args__ordinarySequence))) (and v2_args__ordinarySequence (< 0 v0_args_length) v27_args_0___present v28_args_0___ordinaryRecord) (and v2_args__ordinarySequence (< 1 v0_args_length) v53_args_1___present v54_args_1___ordinaryRecord) (and v2_args__ordinarySequence (< 2 v0_args_length) v79_args_2___present v80_args_2___ordinaryRecord) (not (or (distinct v0_args_length 3) (or (= v19_args_0__sort__tag 0) (= v19_args_0__sort__tag 1) (= v19_args_0__sort__tag 2) (= v19_args_0__sort__tag 4)))))",
+      "input": [
+        "file",
+        "argv",
+        "options"
+      ],
+      "expected": "exit,signal,system error,throw"
+    }
+  ]
+}
