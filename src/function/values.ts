@@ -1,3 +1,4 @@
+import { integerDivisionTerm } from './division.js';
 import { toInteger } from './integers.js';
 import { encodedValue, serializeJson, stringValue } from './text.js';
 import { rejoinSplit, splitIndex, splitSequence } from './split.js';
@@ -406,12 +407,6 @@ export function writePath(env: Map<string, Value>, target: string, value: Value)
   return value;
 }
 
-function quotient(op: string): string {
-  // d and n are let-bound below. SMT div floors for positive divisors.
-  if (op === '//' || op === '%') return '(ite (< d 0) (div (- n) (- d)) (div n d))';
-  return '(let ((q (div (ite (< n 0) (- n) n) (ite (< d 0) (- d) d)))) (ite (= (< n 0) (< d 0)) q (- q)))';
-}
-
 function exactInteger(value: Value): Value | undefined {
   return value.integerLength ?? (typeof value.constant === 'number' && Number.isSafeInteger(value.constant)
     ? integer(String(value.constant)) : undefined);
@@ -551,12 +546,10 @@ function binary(e: Expr, a: Value, b: Value, hooks: Hooks): Value {
     if (a.sort === 'Int') {
       if (['<', '<=', '>', '>='].includes(op)) return scalar('Bool', `(${op} ${a.term} ${b.term})`, args);
       if (['+', '-', '*'].includes(op)) return scalar('Int', `(${op} ${a.term} ${b.term})`, args);
-      if (['//', '%', 'truncdiv', 'truncmod', '/'].includes(op)) {
+      if (op === '//' || op === '%' || op === 'truncdiv' || op === 'truncmod' || op === '/') {
         hooks.division?.(e, b, hooks.when ?? []);
         if (op === '/') return gap('Float64 division result', args);
-        const q = quotient(op);
-        const result = op === '%' || op === 'truncmod' ? `(- n (* d ${q}))` : q;
-        return scalar('Int', `(let ((n ${a.term}) (d ${b.term})) ${result})`, args);
+        return scalar('Int', integerDivisionTerm(op, a.term, b.term), args);
       }
     }
   }
