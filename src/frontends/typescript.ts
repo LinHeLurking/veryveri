@@ -993,6 +993,18 @@ class Lowering {
         return [{ kind: 'assign', target: decl.name.text, expr, loc: this.nodeLoc(decl) }];
       });
     }
+    if (ts.isSwitchStatement(node)) {
+      const target = '#selection' + node.pos;
+      const subject: Expr = { op: 'var', value: target, args: [], loc };
+      return [{
+        kind: 'select', selection: 'fallthrough', target, expr: this.expr(node.expression), loc,
+        body: node.caseBlock.clauses.map(clause => {
+          const loc = this.nodeLoc(clause);
+          return { kind: 'case', loc, body: this.statements(clause.statements),
+            ...(ts.isCaseClause(clause) ? { expr: { op: '==', args: [subject, this.expr(clause.expression)], loc } } : {}) };
+        }),
+      }];
+    }
     if (ts.isIfStatement(node))
       return [
         {

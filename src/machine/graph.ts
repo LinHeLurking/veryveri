@@ -1,3 +1,4 @@
+import { selectionBranches } from '../ir-selection.js';
 import type { Config, Expr, Fn, Loc, SourceIR, Stmt, Type } from '../ir.js';
 import { int } from './spec.js';
 import type { ModuleSpec, Scalar, Values } from './spec.js';
@@ -64,6 +65,9 @@ function evaluate(
       return load(String(e.value), guard ? values : locals);
     case 'int':
       return int(Number(e.value));
+    case 'pyIs':
+      if (e.value === 'bool') return typeof arg(0) === 'boolean';
+      throw new Error('unsupported runtime class ' + e.value);
     case 'bool':
       if (typeof e.value !== 'boolean') throw new Error('invalid boolean literal');
       return e.value;
@@ -115,10 +119,20 @@ function evaluate(
       return int(a * b);
   }
 }
-function compile(body: Stmt[], code: Instruction[], next: number): number {
+function compile(body: Stmt[], code: Instruction[], next: number, breakTarget?: number): number {
   for (const stmt of [...body].reverse()) {
-    const alternate = stmt.kind === 'if' ? compile(stmt.otherwise ?? [], code, next) : undefined;
-    const target = stmt.kind === 'if' ? compile(stmt.body ?? [], code, next) : next;
+    if (stmt.kind === 'select') {
+      const branches = compile(selectionBranches(stmt), code, next, stmt.selection === 'fallthrough' ? next : breakTarget);
+      next = code.push({ stmt, next: branches }) - 1;
+      continue;
+    }
+    if (stmt.kind === 'break') {
+      if (breakTarget === undefined) throw new Error('break outside a supported control structure');
+      next = code.push({ stmt, next: breakTarget }) - 1;
+      continue;
+    }
+    const alternate = stmt.kind === 'if' ? compile(stmt.otherwise ?? [], code, next, breakTarget) : undefined;
+    const target = stmt.kind === 'if' ? compile(stmt.body ?? [], code, next, breakTarget) : next;
     next = code.push({ stmt, next: target, alternate }) - 1;
   }
   return next;
@@ -234,6 +248,12 @@ function successor(
     let event: Observation['event'] = 'step';
     pc = next;
     switch (stmt.kind) {
+      case 'select':
+        if (!stmt.target?.startsWith('#selection')) throw new Error('invalid selection subject');
+        locals[stmt.target] = expr();
+        break;
+      case 'break':
+        break;
       case 'assign': {
         const target = stmt.target ?? '',
           value = expr();

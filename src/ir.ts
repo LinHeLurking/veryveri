@@ -77,6 +77,8 @@ export interface Stmt {
   kind:
     | 'assign'
     | 'if'
+    | 'select'
+    | 'case'
     | 'return'
     | 'raise'
     | 'assert'
@@ -88,6 +90,7 @@ export interface Stmt {
     | 'break'
     | 'continue';
   loc: Loc;
+  selection?: 'first' | 'fallthrough';
   target?: string; // A dotted target writes a record field.
   expr?: Expr;
   body?: Stmt[];

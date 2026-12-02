@@ -1,3 +1,4 @@
+import { selectionBranches } from '../ir-selection.js';
 import type { Expr, Fn, Loc, Stmt } from '../ir.js';
 import { bindLambda, booleanValue, callbackMethods, containsCollection, hasConcreteDictionary, lambdaNames, projectionCoverage, readOnlyCallback, seqType } from './callbacks.js';
 import { processOutcomes } from './process.js';
@@ -1520,6 +1521,27 @@ export class Flow {
   }
 
   private async statement(p: Path, s: Stmt, continuation:Stmt[], index:number): Promise<Path[]> {
+    if (s.kind === 'select') {
+      if (!s.expr || !s.target || !s.selection || s.body?.some(arm => arm.kind !== 'case'))
+        return [stopped(p, 'Invalid selection')];
+      const branches = selectionBranches(s);
+      const out: Path[] = [];
+      for (const {p: q, v} of await this.expression(s.expr, p)) {
+        if (q.status !== 'active' || v.gap) {
+          out.push(q.status === 'active' ? stopped(q, v.gap!) : q);
+          continue;
+        }
+        const frame = copy(q);
+        frame.env.set(s.target, v);
+        for (const selected of await this.block([frame], branches)) {
+          const exit = copy(selected);
+          exit.env.delete(s.target);
+          if (s.selection === 'fallthrough' && exit.status === 'break') exit.status = 'active';
+          out.push(exit);
+        }
+      }
+      return out;
+    }
     if (s.kind === 'break' || s.kind === 'continue') return [{ ...p, status: s.kind }];
     if (s.kind === 'pass' || (s.kind === 'assert' && !this.svc.asserts)) return [p];
     if (s.kind === 'unsupported') return [stopped(p, s.reason ?? 'unsupported statement')];

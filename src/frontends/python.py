@@ -325,6 +325,10 @@ class Lowerer:
                     self.locals.add(item.name)
                 if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
                     self.locals.add(item.id)
+                if isinstance(item, (ast.MatchAs, ast.MatchStar)) and item.name:
+                    self.locals.add(item.name)
+                if isinstance(item, ast.MatchMapping) and item.rest:
+                    self.locals.add(item.rest)
                 if isinstance(item, ast.Global):
                     self.globals.update(item.names)
                 if isinstance(item, (ast.Import, ast.ImportFrom)):
@@ -1020,6 +1024,25 @@ class Lowerer:
         loc = self.src.loc(node)
         return dict(kind='assign', target=name, loc=loc, expr=expr('namedClosure', loc, value=symbol))
 
+    def pattern_test(self, pattern, subject):
+        loc = self.src.loc(pattern)
+        if isinstance(pattern, ast.MatchAs) and pattern.name is None and pattern.pattern is None:
+            return expr('bool', loc, value=True)
+        if isinstance(pattern, ast.MatchOr):
+            parts = [self.pattern_test(p, subject) for p in pattern.patterns]
+            result = parts[0]
+            for part in parts[1:]:
+                result = expr('or', loc, [result, part])
+            return result
+        if isinstance(pattern, ast.MatchSingleton):
+            if pattern.value is None:
+                return expr('==', loc, [subject, expr('null', loc)])
+            value = expr('bool', loc, value=pattern.value)
+            return expr('and', loc, [expr('pyIs', loc, [subject], value='bool'), expr('==', loc, [subject, value])])
+        if isinstance(pattern, ast.MatchValue):
+            return expr('==', loc, [subject, self.expression(pattern.value)])
+        return self.unsupported(pattern, 'unsupported match pattern ' + type(pattern).__name__)
+
     def statement(self, node):
         loc = self.src.loc(node)
         if isinstance(node, ast.FunctionDef):
@@ -1073,6 +1096,16 @@ class Lowerer:
             if node.msg and not isinstance(node.msg, ast.Constant):
                 return self.unsupported(node, 'dynamic assertion message', stmt=True)
             return dict(kind='assert', expr=self.expression(node.test), loc=loc)
+        if isinstance(node, ast.Match):
+            target = '#selection' + str(node.lineno) + '_' + str(node.col_offset)
+            subject = expr('var', loc, value=target)
+            branches = []
+            for case in node.cases:
+                test = self.pattern_test(case.pattern, subject)
+                if case.guard is not None:
+                    test = expr('and', self.src.loc(case.guard), [test, self.expression(case.guard)])
+                branches.append(dict(kind='case', loc=self.src.loc(case.pattern), expr=test, body=self.statements(case.body)))
+            return dict(kind='select', selection='first', target=target, expr=self.expression(node.subject), loc=loc, body=branches)
         if isinstance(node, ast.If):
             condition = self.expression(node.test)
             entry = self.types.copy()

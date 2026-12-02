@@ -225,3 +225,12 @@ test('TLC unavailability leaves liveness unknown', async () => {
     else process.env.VERYVERI_TLC_JAR = original;
   }
 });
+
+test('case selection keeps atomic state changes and source-mapped violations in both languages', async () => {
+  const ts = (source) => source.replace('if (s.debit > 0n) {', 'switch (s.debit) { default: break; case 1n:');
+  const py = (source) => source.replace('s.open = False', 'match s.open:\n        case True: s.open = False\n        case _: pass');
+  const [transfer, ledger] = await Promise.all([check('atomic_transfer.ts', ts), check('ledger.py', py)]);
+  assert.equal(transfer.rows[0].policy_result, 'satisfied');
+  assert.equal(ledger.rows[0].policy_result, 'violated');
+  assert.equal(ledger.rows[0].counterexample.steps, 2);
+});
