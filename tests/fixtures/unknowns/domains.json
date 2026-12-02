@@ -1,0 +1,647 @@
+[
+  [
+    "parameter types: path: String"
+  ],
+  [
+    "parameter types: report: Record, detail: Bool, query: Option",
+    "query: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: report: Record, detail: Bool, query: Option",
+    "query: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: path: Option",
+    "path: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: path: Option",
+    "path: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: inputs: Seq, out: String"
+  ],
+  [
+    "parameter types: directory: String"
+  ],
+  [
+    "parameter types: files: Seq, sources: Map"
+  ],
+  [
+    "parameter types: irs: Seq, ctx: Record"
+  ],
+  [
+    "parameter types: ir: Record, source: String"
+  ],
+  [
+    "parameter types: spec: Record, ir: Record, irs: Seq"
+  ],
+  [
+    "parameter types: spec: Record, ir: Record, irs: Seq, config: Record"
+  ],
+  [
+    "parameter types: spec: Record, graph: Record, goal: Record, fairness: Bool"
+  ],
+  [
+    "parameter types: tla: String, cfg: String, timeout: Float64"
+  ],
+  [
+    "parameter types: result: Record, graph: Record, goal: Record"
+  ],
+  [
+    "parameter types: input: Record"
+  ],
+  [
+    "parameter types: rows: Seq, config: Record"
+  ],
+  [
+    "parameter types: args: Seq"
+  ],
+  [
+    "parameter types: value: Unknown"
+  ],
+  [
+    "parameter types: text: String, loc: Record"
+  ],
+  [
+    "parameter types: symbol: String, hash: String, config: Record"
+  ],
+  [
+    "parameter types: fn: Record, ctx: Record"
+  ],
+  [
+    "parameter types: text: String, offset: Float64"
+  ],
+  [
+    "parameter types: fn: Record, lines: Seq, parse: Opaque, range: Opaque, diagnostics: Seq"
+  ],
+  [
+    "parameter types: input: Map"
+  ],
+  [
+    "parameter types: value: Unknown, version: String",
+    "value: {\"kind\":\"RuntimeTag\",\"tag\":\"object\"}"
+  ],
+  [
+    "parameter types: value: Unknown, version: String",
+    "value: {\"kind\":\"Seq\",\"items\":[{\"kind\":\"Unknown\"}]}"
+  ],
+  [
+    "parameter types: fn: Unknown"
+  ],
+  [
+    "parameter types: body: Unknown"
+  ],
+  [
+    "parameter types: src: Unknown, doc: Unknown"
+  ],
+  [
+    "parameter types: op: Unknown, loc: Unknown, args: Unknown"
+  ],
+  [
+    "parameter types: text: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, file: Unknown, text: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, line: Unknown, col: Unknown, end: Unknown, end_col: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, node: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, message: Unknown, loc: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, name: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, sources: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, src: Unknown, node: Unknown, seen: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, src: Unknown, kind: Unknown, args: Unknown, seen: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, project: Unknown, src: Unknown, name: Unknown, fn: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, node: Unknown, message: Unknown, stmt: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, node: Unknown, loc: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, name: Unknown, node: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, text: Unknown, line: Unknown, col: Unknown, rename: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, result: Unknown, doc: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, result: Unknown, text: Unknown, loc: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, node: Unknown, target: Unknown, kind: Unknown, tok: Unknown"
+  ],
+  [
+    "parameter types: self: Unknown, nodes: Unknown"
+  ],
+  [
+    "parameter types: effects: Unknown"
+  ],
+  [
+    "parameter types: node: Unknown"
+  ],
+  [
+    "parameter types: node: Unknown, src: Unknown"
+  ],
+  [
+    "parameter types: inputs: Unknown"
+  ],
+  [
+    "parameter types: checker: Unknown, type: Unknown, site: TypeScriptNode, seen: Set",
+    "site: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[],\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":212,\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[80,212],\"fields\":{}}"
+  ],
+  [
+    "parameter types: files: Map"
+  ],
+  [
+    "parameter types: sf: Unknown, file: String"
+  ],
+  [
+    "parameter types: this: Record, node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[],\"fields\":{}}"
+  ],
+  [
+    "parameter types: this: Record, param: Unknown"
+  ],
+  [
+    "parameter types: this: Record, node: TypeScriptNode, locate: Opaque, predicate: Bool, renamed: Option",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[],\"fields\":{}}",
+    "renamed: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: this: Record, node: TypeScriptNode, locate: Opaque, predicate: Bool, renamed: Option",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[],\"fields\":{}}",
+    "renamed: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: this: Record, expr: Record"
+  ],
+  [
+    "parameter types: this: Record, call: Unknown, expr: Record, statement: TypeScriptNode, variable: String",
+    "statement: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":244,\"fields\":{}}"
+  ],
+  [
+    "parameter types: this: Record, call: Unknown, expr: Record, statement: TypeScriptNode, variable: String",
+    "statement: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[244],\"fields\":{}}"
+  ],
+  [
+    "parameter types: this: Record, nodes: Seq"
+  ],
+  [
+    "parameter types: this: Record, node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":263,\"fields\":{}}"
+  ],
+  [
+    "parameter types: this: Record, node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":244,\"fields\":{}}"
+  ],
+  [
+    "parameter types: this: Record, node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[263,244],\"fields\":{}}"
+  ],
+  [
+    "parameter types: this: Record"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":225,\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":210,\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":211,\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[9,10,11,12,13,14,15,220,219,225,210,211],\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":244,\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":264,\"fields\":{}}"
+  ],
+  [
+    "parameter types: node: TypeScriptNode",
+    "node: {\"kind\":\"Record\",\"mutable\":false,\"syntaxKind\":\"other\",\"excludedKinds\":[244,263,264],\"fields\":{}}"
+  ],
+  [
+    "parameter types: ev: Record"
+  ],
+  [
+    "parameter types: term: String, claims: Seq, path: Seq, provided: String"
+  ],
+  [
+    "parameter types: conditions: Seq, facts: Seq"
+  ],
+  [
+    "parameter types: conditions: Seq, facts: Seq, svc: Record, loc: Record"
+  ],
+  [
+    "parameter types: n: Float64"
+  ],
+  [
+    "parameter types: bounds: Opaque, entry: Map"
+  ],
+  [
+    "parameter types: value: Record, type: Union, loc: Record",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: value: Record, type: Union, loc: Record",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: value: Record, type: Union, loc: Record",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: value: Record, type: Union, loc: Record",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: value: Record, type: Union, loc: Record",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: req: Record, summary: Record, frame: Record, svc: Record"
+  ],
+  [
+    "parameter types: summary: Record, e: Record, entry: Map, svc: Record"
+  ],
+  [
+    "parameter types: summary: Record"
+  ],
+  [
+    "parameter types: e: Record, env: Map, old: Map, hooks: Record"
+  ],
+  [
+    "parameter types: e: Record, args: Seq, frame: Record, svc: Record"
+  ],
+  [
+    "parameter types: e: Record"
+  ],
+  [
+    "parameter types: v: Record"
+  ],
+  [
+    "parameter types: p: Record"
+  ],
+  [
+    "parameter types: body: Seq"
+  ],
+  [
+    "parameter types: this: Record, p: Record, s: Record"
+  ],
+  [
+    "parameter types: this: Record, paths: Seq, body: Seq"
+  ],
+  [
+    "parameter types: this: Record, conditions: Seq"
+  ],
+  [
+    "parameter types: values: Seq"
+  ],
+  [
+    "parameter types: message: String, sources: Seq"
+  ],
+  [
+    "parameter types: env: Map, target: String"
+  ],
+  [
+    "parameter types: this: Record, path: Record, target: String"
+  ],
+  [
+    "parameter types: this: Record, p: Record, cond: String, guard: Option, decision: Option",
+    "guard: {\"kind\":\"Record\",\"fields\":{\"argNames\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"String\"}]}],\"absent\":[\"Undefined\"]},\"awaited\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"op\":{\"kind\":\"String\"},\"args\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]},\"value\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"type\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}],\"absent\":[\"Undefined\"]},\"loc\":{\"kind\":\"Record\",\"fields\":{\"version\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"}],\"absent\":[\"Undefined\"]},\"file\":{\"kind\":\"String\"},\"line\":{\"kind\":\"Float64\"},\"column\":{\"kind\":\"Float64\"},\"endLine\":{\"kind\":\"Float64\"},\"endColumn\":{\"kind\":\"Float64\"}},\"mutable\":true}},\"mutable\":true}",
+    "decision: {\"kind\":\"Record\",\"fields\":{\"argNames\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"String\"}]}],\"absent\":[\"Undefined\"]},\"awaited\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"op\":{\"kind\":\"String\"},\"args\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]},\"value\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"type\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}],\"absent\":[\"Undefined\"]},\"loc\":{\"kind\":\"Record\",\"fields\":{\"version\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"}],\"absent\":[\"Undefined\"]},\"file\":{\"kind\":\"String\"},\"line\":{\"kind\":\"Float64\"},\"column\":{\"kind\":\"Float64\"},\"endLine\":{\"kind\":\"Float64\"},\"endColumn\":{\"kind\":\"Float64\"}},\"mutable\":true}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, p: Record, cond: String, guard: Option, decision: Option",
+    "guard: {\"kind\":\"Record\",\"fields\":{\"argNames\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"String\"}]}],\"absent\":[\"Undefined\"]},\"awaited\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"op\":{\"kind\":\"String\"},\"args\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]},\"value\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"type\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}],\"absent\":[\"Undefined\"]},\"loc\":{\"kind\":\"Record\",\"fields\":{\"version\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"}],\"absent\":[\"Undefined\"]},\"file\":{\"kind\":\"String\"},\"line\":{\"kind\":\"Float64\"},\"column\":{\"kind\":\"Float64\"},\"endLine\":{\"kind\":\"Float64\"},\"endColumn\":{\"kind\":\"Float64\"}},\"mutable\":true}},\"mutable\":true}",
+    "decision: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: this: Record, p: Record, cond: String, guard: Option, decision: Option",
+    "guard: {\"kind\":\"Undefined\"}",
+    "decision: {\"kind\":\"Record\",\"fields\":{\"argNames\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"String\"}]}],\"absent\":[\"Undefined\"]},\"awaited\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"op\":{\"kind\":\"String\"},\"args\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]},\"value\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"type\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}],\"absent\":[\"Undefined\"]},\"loc\":{\"kind\":\"Record\",\"fields\":{\"version\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"}],\"absent\":[\"Undefined\"]},\"file\":{\"kind\":\"String\"},\"line\":{\"kind\":\"Float64\"},\"column\":{\"kind\":\"Float64\"},\"endLine\":{\"kind\":\"Float64\"},\"endColumn\":{\"kind\":\"Float64\"}},\"mutable\":true}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, p: Record, cond: String, guard: Option, decision: Option",
+    "guard: {\"kind\":\"Undefined\"}",
+    "decision: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: this: Record, e: Record, env: Map, filter: Bool"
+  ],
+  [
+    "parameter types: this: Record, p: Record, result: Record"
+  ],
+  [
+    "parameter types: this: Record, e: Record, p: Record"
+  ],
+  [
+    "parameter types: path: String, loc: Record"
+  ],
+  [
+    "parameter types: e: Record, env: Map, old: Map"
+  ],
+  [
+    "parameter types: a: Record, b: Record"
+  ],
+  [
+    "parameter types: v: Record, env: Map"
+  ],
+  [
+    "parameter types: g: Record, p: Record, terms: Opaque, entry: Bool, preferResult: Bool"
+  ],
+  [
+    "parameter types: this: Record, p: Record, c: Record, check: Opaque"
+  ],
+  [
+    "parameter types: xs: Seq"
+  ],
+  [
+    "parameter types: rows: Seq"
+  ],
+  [
+    "parameter types: value: Option, path: String, observed: Opaque",
+    "value: {\"kind\":\"Record\",\"fields\":{\"term\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"}],\"absent\":[\"Undefined\"]},\"hole\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"plain\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"runtimeKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Opaque\"}],\"absent\":[\"Undefined\"]},\"ownKeyCount\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Opaque\"}],\"absent\":[\"Undefined\"]},\"constant\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]},\"sort\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Int\"]},{\"kind\":\"Literal\",\"values\":[\"Bool\"]},{\"kind\":\"Literal\",\"values\":[\"Float64\"]},{\"kind\":\"Literal\",\"values\":[\"String\"]}],\"absent\":[\"Undefined\"]},\"fields\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Opaque\"}],\"absent\":[\"Undefined\"]},\"deps\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"String\"}]},\"items\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]}],\"absent\":[\"Undefined\"]},\"sequenceLength\":{\"kind\":\"Opaque\"},\"integerLength\":{\"kind\":\"Opaque\"},\"alternatives\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"condition\":{\"kind\":\"String\"},\"value\":{\"kind\":\"Opaque\"}},\"mutable\":true}]}],\"absent\":[\"Undefined\"]},\"entries\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"key\":{\"kind\":\"Opaque\"},\"value\":{\"kind\":\"Opaque\"},\"deleted\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}]}],\"absent\":[\"Undefined\"]},\"gap\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"String\"}],\"absent\":[\"Undefined\"]},\"type\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true},{\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true},{\"kind\":\"Opaque\"}]}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}],\"absent\":[\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: value: Option, path: String, observed: Opaque",
+    "value: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: fn: Record"
+  ],
+  [
+    "parameter types: this: Record, p: Record, extra: Seq"
+  ],
+  [
+    "parameter types: this: Record, p: Record"
+  ],
+  [
+    "parameter types: this: Record, q: Record, p: Record"
+  ],
+  [
+    "parameter types: this: Record, data: Record, p: Record, pred: Record, extra: Seq, level: Literal"
+  ],
+  [
+    "parameter types: this: Record, paths: Seq, extra: Seq, loc: Record"
+  ],
+  [
+    "parameter types: this: Record, p: Record, e: Record, denom: Record"
+  ],
+  [
+    "parameter types: this: Record, c: Record, paths: Seq, inferred: Bool"
+  ],
+  [
+    "parameter types: this: Record, c: Record, paths: Seq"
+  ],
+  [
+    "parameter types: this: Record, paths: Seq"
+  ],
+  [
+    "parameter types: this: Record, paths: Seq, feasible: Seq"
+  ],
+  [
+    "parameter types: terms: Opaque, args: Seq"
+  ],
+  [
+    "parameter types: fn: Record, nodeKinds: Map"
+  ],
+  [
+    "parameter types: fn: Record, bounds: Opaque, limit: Float64"
+  ],
+  [
+    "parameter types: query: String, timeout: Float64"
+  ],
+  [
+    "parameter types: err: Unknown"
+  ],
+  [
+    "parameter types: text: String"
+  ],
+  [
+    "parameter types: token: String"
+  ],
+  [
+    "parameter types: expr: Option, key: String",
+    "expr: {\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Opaque\"}]}]}"
+  ],
+  [
+    "parameter types: expr: Union",
+    "expr: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: expr: Union",
+    "expr: {\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]}"
+  ],
+  [
+    "parameter types: model: Option, labels: Map",
+    "model: {\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Opaque\"}]}]}"
+  ],
+  [
+    "parameter types: this: Record, lines: Seq, loc: Record, labels: Option, checkResultArtifact: Option",
+    "labels: {\"kind\":\"Map\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"String\"}]}",
+    "checkResultArtifact: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: this: Record, lines: Seq, loc: Record, labels: Option, checkResultArtifact: Option",
+    "labels: {\"kind\":\"Map\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"String\"}]}",
+    "checkResultArtifact: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: this: Record, lines: Seq, loc: Record, labels: Option, checkResultArtifact: Option",
+    "labels: {\"kind\":\"Undefined\"}",
+    "checkResultArtifact: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: this: Record, lines: Seq, loc: Record, labels: Option, checkResultArtifact: Option",
+    "labels: {\"kind\":\"Undefined\"}",
+    "checkResultArtifact: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: this: Record, declarations: Map, conditions: Seq, observed: Opaque, loc: Record, domain: Seq"
+  ],
+  [
+    "parameter types: value: Record, sources: Seq"
+  ],
+  [
+    "parameter types: sort: Literal, term: String, sources: Seq"
+  ],
+  [
+    "parameter types: value: Union",
+    "value: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: value: Union",
+    "value: {\"kind\":\"Float64\"}"
+  ],
+  [
+    "parameter types: value: Union",
+    "value: {\"kind\":\"Bool\"}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String, input: Bool",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String, input: Bool",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String, input: Bool",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String, input: Bool",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String, input: Bool",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String, input: Bool",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Int\",\"Bool\",\"Float64\",\"String\",\"Unknown\",\"Opaque\",\"Never\",\"Null\",\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"TypeScriptNode\"]},\"kinds\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"PythonAST\",\"NonNumber\",\"Hole\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"RuntimeTag\"]},\"tag\":{\"kind\":\"Literal\",\"values\":[\"symbol\",\"object\",\"function\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Record\"]},\"fields\":{\"kind\":\"Opaque\"},\"mutable\":{\"kind\":\"Bool\"},\"astClass\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Name\"]},{\"kind\":\"Literal\",\"values\":[\"Attribute\"]},{\"kind\":\"Literal\",\"values\":[\"Other\"]}],\"absent\":[\"Undefined\"]},\"syntaxKind\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"},{\"kind\":\"Literal\",\"values\":[\"other\"]}],\"absent\":[\"Undefined\"]},\"excludedKinds\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Float64\"}]}],\"absent\":[\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: this: Record, type: Union, label: String",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Option\",\"Union\",\"Seq\",\"Set\",\"Map\"]},\"items\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]},\"absent\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Literal\",\"values\":[\"Null\",\"Undefined\"]}]}],\"absent\":[\"Undefined\"]},\"length\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Float64\"}],\"absent\":[\"Undefined\"]},\"elements\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Opaque\"}]}],\"absent\":[\"Undefined\"]},\"pythonList\":{\"kind\":\"Option\",\"items\":[{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}],\"absent\":[\"Undefined\"]}},\"mutable\":true}"
+  ],
+  [
+    "parameter types: base: Record, name: String"
+  ],
+  [
+    "parameter types: env: Map, target: String, value: Record"
+  ],
+  [
+    "parameter types: e: Record, a: Record, b: Record, hooks: Record"
+  ],
+  [
+    "parameter types: op: String, tagName: Option, x: Record",
+    "tagName: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: op: String, tagName: Option, x: Record",
+    "tagName: {\"kind\":\"Bool\"}"
+  ],
+  [
+    "parameter types: op: String, tagName: Option, x: Record",
+    "tagName: {\"kind\":\"Undefined\"}"
+  ],
+  [
+    "parameter types: op: Literal, values: Seq"
+  ],
+  [
+    "parameter types: v: Record, python: Bool"
+  ],
+  [
+    "parameter types: e: Record, evaluate: Opaque"
+  ],
+  [
+    "parameter types: base: Record, index: Record, python: Bool"
+  ],
+  [
+    "parameter types: env: Map, base: Record, key: Record, value: Record, deleted: Bool"
+  ],
+  [
+    "parameter types: name: String, values: Opaque"
+  ],
+  [
+    "parameter types: e: Record, values: Opaque, locals: Opaque, mappings: Map, guard: Bool"
+  ],
+  [
+    "parameter types: body: Seq, code: Seq, next: Float64"
+  ],
+  [
+    "parameter types: type: Union, value: Union",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true}",
+    "value: {\"kind\":\"String\"}"
+  ],
+  [
+    "parameter types: type: Union, value: Union",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true}",
+    "value: {\"kind\":\"Float64\"}"
+  ],
+  [
+    "parameter types: type: Union, value: Union",
+    "type: {\"kind\":\"Record\",\"fields\":{\"kind\":{\"kind\":\"Literal\",\"values\":[\"Literal\"]},\"values\":{\"kind\":\"Seq\",\"items\":[{\"kind\":\"Union\",\"items\":[{\"kind\":\"String\"},{\"kind\":\"Float64\"},{\"kind\":\"Bool\"},{\"kind\":\"Bool\"}]}]}},\"mutable\":true}",
+    "value: {\"kind\":\"Bool\"}"
+  ],
+  [
+    "parameter types: state: Record, op: Record, index: Float64, fields: Map, config: Record"
+  ],
+  [
+    "parameter types: value: Float64"
+  ],
+  [
+    "parameter types: e: Record, spec: Record, entry: Bool, allowOld: Bool"
+  ],
+  [
+    "parameter types: name: String"
+  ],
+  [
+    "parameter types: path: String, text: String"
+  ]
+]

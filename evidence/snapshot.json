@@ -4,9 +4,9 @@
   "reports": [
     {
       "report": "repository/report.json",
-      "sha256": "adda2a355b60ebe78e3e20e974f01c494d918a576ba3fca717f9e647d8bebfed",
+      "sha256": "8a73747111131a9af71faed67579ad55c6ec9eea5e2243ba1a1f7c30159982dc",
       "counts": {
-        "unknown": 230,
+        "unknown": 253,
         "satisfied": 70
       },
       "sources": [
@@ -37,9 +37,9 @@
     },
     {
       "report": "finalizer-static/report.json",
-      "sha256": "a888e31094ba7b97265b8b6fa3bf62196ae45ec0b8bbecf7ae93517140dbf2ca",
+      "sha256": "1ce6e1f67f72ee15b935a42aca5fa4ecc75b5ca4e06b63aaad6f75238b6f7c5f",
       "counts": {
-        "unknown": 8,
+        "unknown": 16,
         "satisfied": 4,
         "accepted_with_downgrade": 1
       },
@@ -51,11 +51,11 @@
     },
     {
       "report": "mutant-and/report.json",
-      "sha256": "80583e20125de90590da9da396866a8f69ebb937894c80dcde51450f2595a7bd",
+      "sha256": "b1f3fa710dfe82acd29e82d4e92461f432c771c4b1379031fc8466da5f86bd7b",
       "counts": {
         "satisfied": 7,
         "violated": 2,
-        "unknown": 16
+        "unknown": 17
       },
       "sources": [
         "src/function/calls.ts"
@@ -63,7 +63,7 @@
     },
     {
       "report": "mutant-interval/report.json",
-      "sha256": "0e19afac0a4fe6e4481003d5e7ce4a4cc7f6c7a6ce54cfc2fec864b8e2b49bde",
+      "sha256": "a8e9ece745a04bae2f2041128223f529b962b5ad05bbafbde16ac46ae1cf094a",
       "counts": {
         "satisfied": 24,
         "violated": 3,
@@ -75,7 +75,7 @@
     },
     {
       "report": "functions/report.json",
-      "sha256": "6add9fbb6a18a0462d80372a23f8751ac93447decd724696dd99831d11d0c5bf",
+      "sha256": "538d1072a3ac3926a04d56bc35d2a500d69f6ec3331a88dd340d775fe216fe64",
       "counts": {
         "satisfied": 32,
         "accepted_with_downgrade": 1,
@@ -93,7 +93,7 @@
     },
     {
       "report": "machines/report.json",
-      "sha256": "5f474b654347bb2bff910c881dd75c4f04c3284885264380ba3f815c2cdfd735",
+      "sha256": "5420b1b2c34586d6287c373e82a39299393d5a5e6fa5035068c403914cef27d6",
       "counts": {
         "satisfied": 5,
         "violated": 5,
@@ -111,7 +111,7 @@
     },
     {
       "report": "unfair/report.json",
-      "sha256": "d519b0830262a182937c5c46dab72e9da085b3be37d217f97009da1929b57158",
+      "sha256": "7e95a254aedf6292ed591633946581a1fb892cc427ade2fbd715f5e22b9718c1",
       "counts": {
         "violated": 1
       },
@@ -153,7 +153,7 @@
     },
     {
       "report": "bootstrap/mutant-propagation/report.json",
-      "sha256": "edf8c728ce38344df3ba2e90682da59bdde34e247f23e0a09ba58a80e44e1cc0",
+      "sha256": "d845db26b78268cc8a95edca26862334ed45d7b6cc3307132e8fb57f30b89bda",
       "counts": {
         "unknown": 7,
         "satisfied": 4,
@@ -221,7 +221,7 @@
     },
     {
       "report": "acceptance/bilingual-mutants/report.json",
-      "sha256": "b1e65e5c8d5feb5f5ff00e0dfbf5f1b5eee93a197e70c231d4ed2ffbb068972f",
+      "sha256": "58ffbbeef1ce9dd68a0d724e578b1ebf80267e728efbeec51059c55ee59998dd",
       "counts": {
         "satisfied": 6,
         "violated": 4
@@ -269,7 +269,7 @@
     },
     {
       "report": "acceptance/reject-and-snapshot/report.json",
-      "sha256": "478d9c77b8b171b81e8756a7692e5fda3e0a7e304d323e533327c949f87c915c",
+      "sha256": "a99023579f1045f206114320aa30b04f022c578ae43755d0cb1fcb666c096a4e",
       "counts": {
         "violated": 3,
         "satisfied": 10,
@@ -329,16 +329,16 @@
   "tests": [
     {
       "file": "unit.tap",
-      "passed": 51,
-      "sha256": "abef070a23b585c3ed8e326bcf766329932920034a3b838f3e7f592f49e0b7ee"
+      "passed": 53,
+      "sha256": "9249ce1cf0aab4de223f6b8651bbd2c831ab851b4a4f92f2e4c167539f9fa49f"
     },
     {
       "file": "acceptance.tap",
       "passed": 17,
-      "sha256": "73dfb37f89eda1002630fea66cadb9ae118054637fb9f546c6bfd36102c18670"
+      "sha256": "152e39d0a6b21bbc05a11a2e124f3e005a9ee4f84ad8acb82b7c82ed4dcef7f4"
     }
   ],
   "archive": "v0.1-snapshot-evidence.tar.gz",
-  "sha256": "4c84622a7a3f6ad9a7dee158be8f5c189b3457b2bb141891c4c83ef3d465b71a",
-  "bytes": 2116180
+  "sha256": "70e69fbd967b6bd2ab3744bb109deae744cead776d60a85a3d99c4e59c3c2e65",
+  "bytes": 2319631
 }
