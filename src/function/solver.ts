@@ -85,7 +85,7 @@ function unquote(token: string): string {
   return token
     .slice(1, -1)
     .replace(
-      /""|\\u\{([\da-f]{1,6})\}|\\u([\da-f]{4})/gi,
+      /""|\\u\{([0-9A-Fa-f]{1,6})\}|\\u([0-9A-Fa-f]{4})/g,
       (match, braced: string | undefined, fixed: string | undefined) =>
         match === '""' ? '"' : String.fromCodePoint(parseInt((braced ?? fixed)!, 16)),
     );
