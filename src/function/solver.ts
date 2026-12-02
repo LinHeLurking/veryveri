@@ -11,7 +11,7 @@ export interface QueryResult {
   reason: string;
 }
 
-type Sort = 'Int' | 'Bool' | 'String';
+import type { Sort } from './values.js';
 type SExpr = string | SExpr[];
 interface Reply {
   stdout: string;
@@ -99,6 +99,35 @@ function modelValue(expr: SExpr): string | boolean | number {
     if (expr === 'true' || expr === 'false') return expr === 'true';
     if (expr.startsWith('"')) return unquote(expr);
   }
+  if (Array.isArray(expr) && expr[0] === 'fp' && expr.length === 4) {
+    const bits = expr
+      .slice(1)
+      .map((x) => {
+        if (typeof x !== 'string' || !/^#(?:b[01]+|x[0-9a-f]+)$/i.test(x))
+          throw Error('Malformed floating point model');
+        return x.startsWith('#b')
+          ? x.slice(2)
+          : BigInt('0x' + x.slice(2))
+              .toString(2)
+              .padStart(4 * (x.length - 2), '0');
+      })
+      .join('');
+    if (bits.length !== 64) throw Error('Unexpected floating point width');
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, BigInt('0b' + bits));
+    const n = view.getFloat64(0);
+    return Object.is(n, -0) ? '-0' : Number.isFinite(n) ? n : String(n);
+  }
+  if (Array.isArray(expr) && expr[0] === '_' && expr[2] === '11' && expr[3] === '53') {
+    const special: Record<string, string | number> = {
+      '+zero': 0,
+      '-zero': '-0',
+      NaN: 'NaN',
+      '+oo': 'Infinity',
+      '-oo': '-Infinity',
+    };
+    if (Object.hasOwn(special, String(expr[1]))) return special[String(expr[1])];
+  }
   const integer =
     Array.isArray(expr) && expr.length === 2 && expr[0] === '-' && typeof expr[1] === 'string'
       ? `-${expr[1]}`
@@ -134,6 +163,7 @@ export class Solver {
     conditions: string[],
     observed: Record<string, string>,
     loc: Loc,
+    domain: string[] = [],
   ): Promise<QueryResult> {
     const timeout = this.ctx.config.timeoutMs;
     if (timeout === 0) {
@@ -150,12 +180,32 @@ export class Solver {
       '(set-option :produce-models true)',
       `(set-option :timeout ${timeout})`,
     ];
-    for (const [name, sort] of declarations) base.push(`(declare-const ${name} ${sort})`);
-    for (const condition of conditions) base.push(`(assert ${condition})`);
+    // Terms emits independent, inhabited domains for each fresh variable.
+    // Slice the first query to the variables mentioned by the path and goal.
+    // A requested witness is then solved with all input domains restored.
+    const variables = (s: string) => s.replace(/"(?:[^"]|"")*"/g, '').match(/\bv[0-9]+_[a-zA-Z0-9_]+/g) ?? [];
+    const used = new Set(conditions.flatMap(variables));
+    const declaration = (name: string, sort: Sort) =>
+      `(declare-const ${name} ${sort === 'Float64' ? '(_ FloatingPoint 11 53)' : sort})`;
+    const assertions = conditions.map((term) => `(assert ${term})`);
     const check = ['(check-sat)', '(get-info :reason-unknown)'];
-    const first = this.execute([...base, ...check], loc);
+    const relevant = domain.filter((term) => variables(term).some((name) => used.has(name)));
+    const first = this.execute(
+      [
+        ...base,
+        ...[...declarations]
+          .filter(([name]) => used.has(name) || !/^v[0-9]+_/.test(name))
+          .map(([name, sort]) => declaration(name, sort)),
+        ...relevant.map((term) => `(assert ${term})`),
+        ...assertions,
+        ...check,
+      ],
+      loc,
+    );
     const observations = Object.entries(observed);
     if (first.status !== 'sat' || !observations.length) return first;
+    for (const [name, sort] of declarations) base.push(declaration(name, sort));
+    base.push(...domain.map((term) => `(assert ${term})`), ...assertions);
 
     const labels = new Map<string, string>();
     let index = 0;

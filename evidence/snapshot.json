@@ -4,10 +4,10 @@
   "reports": [
     {
       "report": "repository/report.json",
-      "sha256": "08e6d4cc792d12c2cafb483681ba8399b2c6783da6b250f39f39f0118b9479eb",
+      "sha256": "adda2a355b60ebe78e3e20e974f01c494d918a576ba3fca717f9e647d8bebfed",
       "counts": {
-        "unknown": 179,
-        "satisfied": 2
+        "unknown": 230,
+        "satisfied": 70
       },
       "sources": [
         "src/cli.ts",
@@ -23,6 +23,8 @@
         "src/function/flow.ts",
         "src/function/guards.ts",
         "src/function/index.ts",
+        "src/function/process.ts",
+        "src/function/shapes.ts",
         "src/function/solver.ts",
         "src/function/values.ts",
         "src/ir.ts",
@@ -34,8 +36,46 @@
       ]
     },
     {
+      "report": "finalizer-static/report.json",
+      "sha256": "a888e31094ba7b97265b8b6fa3bf62196ae45ec0b8bbecf7ae93517140dbf2ca",
+      "counts": {
+        "unknown": 8,
+        "satisfied": 4,
+        "accepted_with_downgrade": 1
+      },
+      "sources": [
+        "src/evidence/index.ts",
+        "src/evidence/policy.ts",
+        "src/ir.ts"
+      ]
+    },
+    {
+      "report": "mutant-and/report.json",
+      "sha256": "80583e20125de90590da9da396866a8f69ebb937894c80dcde51450f2595a7bd",
+      "counts": {
+        "satisfied": 7,
+        "violated": 2,
+        "unknown": 16
+      },
+      "sources": [
+        "src/function/calls.ts"
+      ]
+    },
+    {
+      "report": "mutant-interval/report.json",
+      "sha256": "0e19afac0a4fe6e4481003d5e7ce4a4cc7f6c7a6ce54cfc2fec864b8e2b49bde",
+      "counts": {
+        "satisfied": 24,
+        "violated": 3,
+        "unknown": 2
+      },
+      "sources": [
+        "src/config.ts"
+      ]
+    },
+    {
       "report": "functions/report.json",
-      "sha256": "512485a29048a0534f8fe86d5230269014b032dc29d5616005a38656b096ba9a",
+      "sha256": "6add9fbb6a18a0462d80372a23f8751ac93447decd724696dd99831d11d0c5bf",
       "counts": {
         "satisfied": 32,
         "accepted_with_downgrade": 1,
@@ -53,7 +93,7 @@
     },
     {
       "report": "machines/report.json",
-      "sha256": "5308adb55cbdaa2d5b6e46ed641827166e6b93736d92957ecf1509740443764c",
+      "sha256": "5f474b654347bb2bff910c881dd75c4f04c3284885264380ba3f815c2cdfd735",
       "counts": {
         "satisfied": 5,
         "violated": 5,
@@ -71,7 +111,7 @@
     },
     {
       "report": "unfair/report.json",
-      "sha256": "9f15a0a864b1c65e8972d40035cb8801628d4549fff2e0d020715c647f882060",
+      "sha256": "d519b0830262a182937c5c46dab72e9da085b3be37d217f97009da1929b57158",
       "counts": {
         "violated": 1
       },
@@ -81,7 +121,7 @@
     },
     {
       "report": "bootstrap/implementation/report.json",
-      "sha256": "0919a601e251870d225320aff30e0fa2042face968801b5e3a411cde4bcf82fd",
+      "sha256": "e6004ab807c3b41d7f33d99e32118ea3a9420b4e8f291af171538fc1444c22ff",
       "counts": {
         "satisfied": 2
       },
@@ -91,7 +131,7 @@
     },
     {
       "report": "bootstrap/mutant-budget/report.json",
-      "sha256": "2481364cbf7223367eb3ea5ac31bacc865ae321406050835d7edd2dc35d74abd",
+      "sha256": "e938558c1350796e70ab0833e24e4987949f957185e4b6d5209415f4015bf3c4",
       "counts": {
         "violated": 1,
         "satisfied": 1
@@ -102,7 +142,7 @@
     },
     {
       "report": "bootstrap/mutant-trust/report.json",
-      "sha256": "bf97c96588ceea2f2edad812c5acd0b2fc13b04e90bc621b97010ce53fba7e57",
+      "sha256": "b3537c0c9fb19cd678cd5891d208cc701e3ebb36083491afc8680bb6cff66c3d",
       "counts": {
         "satisfied": 1,
         "violated": 1
@@ -112,8 +152,21 @@
       ]
     },
     {
+      "report": "bootstrap/mutant-propagation/report.json",
+      "sha256": "edf8c728ce38344df3ba2e90682da59bdde34e247f23e0a09ba58a80e44e1cc0",
+      "counts": {
+        "unknown": 7,
+        "satisfied": 4,
+        "violated": 1
+      },
+      "sources": [
+        "src/evidence/index.ts",
+        "src/evidence/policy.ts"
+      ]
+    },
+    {
       "report": "bootstrap/composition/report.json",
-      "sha256": "693be77ca8fcaa27ac98313a9e1402c0221e990ea854194c7464939364fb17e7",
+      "sha256": "544a5aa34e1d1a36b896b93355cdc353a809851d08a599a884625a5e2dd51b27",
       "counts": {
         "satisfied": 11,
         "unmet": 2
@@ -124,7 +177,7 @@
     },
     {
       "report": "acceptance/assert-caught/report.json",
-      "sha256": "4802c04ed102925633f3046c720b43e5b3f0ce8550eba1fb75d605857242646d",
+      "sha256": "31e3b422035a5a4d53f3dd51042a30175d2269296e0190a07daae12fa3bc53ba",
       "counts": {
         "satisfied": 4,
         "violated": 2,
@@ -136,7 +189,7 @@
     },
     {
       "report": "acceptance/assert-enabled/report.json",
-      "sha256": "9646a3d77c07f34d52562d450285b81362ce245fcf269101a516ec319b09fb00",
+      "sha256": "d599ba2f5564e2663d57864b260e07952e3c29c8621eed8c80b1ac2f460c44a2",
       "counts": {
         "satisfied": 5,
         "unmet": 1
@@ -147,7 +200,7 @@
     },
     {
       "report": "acceptance/assert-removed/report.json",
-      "sha256": "94b7774af8b2e4ed6dbd5f35e55da5eacfb7420336d1c4680d2367e2d074c4f4",
+      "sha256": "4cc9a8e555279ef5f6804aa7751083270af7811a5f5c5897cd82cdfa66586463",
       "counts": {
         "violated": 2
       },
@@ -157,7 +210,7 @@
     },
     {
       "report": "acceptance/bilingual-fixed/report.json",
-      "sha256": "8f44380b986330762847d61fd83bfc0a43daf9ebf2f0b3411d8a648c4de4e4a6",
+      "sha256": "88829614240a58a7819712aeccdbd04911aa92ffdb27287608589aea3e5e4979",
       "counts": {
         "satisfied": 10
       },
@@ -168,7 +221,7 @@
     },
     {
       "report": "acceptance/bilingual-mutants/report.json",
-      "sha256": "a7f61a8ec35428730628502cc6d70e93f1693a6fbb2667a2d8195251182d19df",
+      "sha256": "b1e65e5c8d5feb5f5ff00e0dfbf5f1b5eee93a197e70c231d4ed2ffbb068972f",
       "counts": {
         "satisfied": 6,
         "violated": 4
@@ -180,7 +233,7 @@
     },
     {
       "report": "acceptance/branches/report.json",
-      "sha256": "7d689d9c3539a6be50882402051fb031de35606361f30dcc18d4f18d529c892f",
+      "sha256": "83fe58ff9a038fb6938dea0cab0997e16072051508b0a22e4e1c37d5e3f790ba",
       "counts": {
         "violated": 4,
         "satisfied": 3,
@@ -192,7 +245,7 @@
     },
     {
       "report": "acceptance/implicit-bypass/report.json",
-      "sha256": "9bd46b7f42f3097e036eba9a00028e653e480289f919de626cdd249db6ae0606",
+      "sha256": "50b3fdaf74d726b0f6d50061c0f406c2202412f8716ea44f2b32f2275f5fb2d0",
       "counts": {
         "satisfied": 2,
         "unknown": 1,
@@ -205,7 +258,7 @@
     },
     {
       "report": "acceptance/implicit-guard/report.json",
-      "sha256": "64630ec97832e781a7339170368c3625b6854e12d525e102d6bdd0bd92fe9465",
+      "sha256": "8ca34a74c1d310b1254c10f361a532470240852e16c4fb1a671a6183d99ac829",
       "counts": {
         "satisfied": 1,
         "unmet": 3
@@ -216,7 +269,7 @@
     },
     {
       "report": "acceptance/reject-and-snapshot/report.json",
-      "sha256": "62f5246d6b1e94fd1f259df657693fc767717ee78ff8d65cb67ba8f33f1388bd",
+      "sha256": "478d9c77b8b171b81e8756a7692e5fda3e0a7e304d323e533327c949f87c915c",
       "counts": {
         "violated": 3,
         "satisfied": 10,
@@ -228,7 +281,7 @@
     },
     {
       "report": "acceptance/solver-timeout/report.json",
-      "sha256": "44e6c61849448046f4ba9afd8948b0f5dd6ef7720294bc76910d3354d50aebed",
+      "sha256": "5a06c90f798cee0ec329937921960b3f38a41b5ff5bed7c96e5c1f5e92df3e8c",
       "counts": {
         "unknown": 8
       },
@@ -238,7 +291,7 @@
     },
     {
       "report": "acceptance/trust-approved/report.json",
-      "sha256": "fd6f43550e0d2a69a0c797f0297e6aef3eac6894e9d948a27d6b1a1fc0ac0662",
+      "sha256": "96b7f8bc700674ee416e1506640705c234e77eae197e38b7c6befb2212a43f46",
       "counts": {
         "satisfied": 9,
         "accepted_with_downgrade": 1,
@@ -250,7 +303,7 @@
     },
     {
       "report": "acceptance/trust-stale/report.json",
-      "sha256": "9f18b2d4b0640546ab947c0a18d0af418b69dcb06f83c4093eab486662653235",
+      "sha256": "3425ccc9c13e92240064493d8738ad5f4ccc7dd5f21e2b339a6e0fe55ae1a92b",
       "counts": {
         "satisfied": 6,
         "unmet": 4,
@@ -262,7 +315,7 @@
     },
     {
       "report": "acceptance/trust-unaudited/report.json",
-      "sha256": "148305b3ad92cc0672de00673276a418cfe9f3ce90e91c9ed99e4f54075d6e54",
+      "sha256": "677c3f629cb37cc1b94bbf08531f41af57b17a39670463514789376f337d77b9",
       "counts": {
         "satisfied": 9,
         "accepted_with_downgrade": 1,
@@ -276,16 +329,16 @@
   "tests": [
     {
       "file": "unit.tap",
-      "passed": 37,
-      "sha256": "aa7a0f78c732e0a8cc3ca79f755bf65140e7747ed442b6762998a728aca2eb53"
+      "passed": 51,
+      "sha256": "abef070a23b585c3ed8e326bcf766329932920034a3b838f3e7f592f49e0b7ee"
     },
     {
       "file": "acceptance.tap",
       "passed": 17,
-      "sha256": "fb3a11be1e02dad15c1b03d5e13a926492de6a597a624645d990dfa9db86e5a8"
+      "sha256": "73dfb37f89eda1002630fea66cadb9ae118054637fb9f546c6bfd36102c18670"
     }
   ],
   "archive": "v0.1-snapshot-evidence.tar.gz",
-  "sha256": "4f6f7e1625ec043facbed3527488db179d3f01be5188f9c10c3e753685ac449d",
-  "bytes": 807789
+  "sha256": "4c84622a7a3f6ad9a7dee158be8f5c189b3457b2bb141891c4c83ef3d465b71a",
+  "bytes": 2116180
 }

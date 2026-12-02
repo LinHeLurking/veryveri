@@ -143,6 +143,7 @@ function bind(spec: ModuleSpec, ir: SourceIR, irs: SourceIR[]): Operation[] {
     const fn = matches[0];
     if (ops.some((o) => o.fn.symbol === fn.symbol)) throw new Error(`duplicate operation ${fn.symbol}`);
     files.add(fn.loc.file);
+    if (fn.async) throw new Error('Asynchronous operation requires scheduling semantics: '+fn.symbol);
     if (fn.params.length !== 1) throw new Error(`${fn.symbol}: expected one mapped state record parameter`);
     if (fn.effect === 'global_state') throw new Error(`unmodeled global state in ${fn.symbol}`);
     const parameter = fn.params[0];
@@ -178,11 +179,11 @@ function bind(spec: ModuleSpec, ir: SourceIR, irs: SourceIR[]): Operation[] {
   for (const name of [...spec.atomic, ...spec.tasks.keys()])
     if (!spec.operations.includes(name)) throw new Error(`unbound operation in declaration: ${name}`);
   function mayInterfere(stmts: Stmt[]): boolean {
-    const effect = (e: Expr): boolean => ['call', 'unsupported'].includes(e.op) || e.args.some(effect);
+    const effect = (e: Expr): boolean => ['call', 'unsupported','method'].includes(e.op) || e.args.some(effect);
     return stmts.some(
       (s) =>
         (s.kind === 'assign' && s.target?.includes('.')) ||
-        s.kind === 'unsupported' ||
+        s.kind === 'unsupported' || s.kind==='each' ||
         (s.expr && effect(s.expr)) ||
         mayInterfere(s.body ?? []) ||
         mayInterfere(s.otherwise ?? []) ||
@@ -263,7 +264,7 @@ function successor(
         if (config.asserts && !boolean(expr())) event = 'reject';
         break;
       case 'return':
-        if (stmt.expr && stmt.expr.op !== 'null') expr();
+        if (stmt.expr && !['null','undefined'].includes(stmt.expr.op)) expr();
         event = 'return';
         break;
       case 'expr':

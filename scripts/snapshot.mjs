@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -50,11 +51,16 @@ function index(directory) {
 }
 try {
   mkdirSync(bundle, { recursive: true });
-  function check(directory, args) {
-    run(process.execPath, [cli, 'check', ...args, '--out', join(bundle, directory)]);
+  function check(directory, args, cwd=root) {
+    run(process.execPath, [cli, 'check', ...args, '--out', join(bundle, directory)],cwd);
     return index(directory);
   }
-  const self = check('repository', ['src']);
+  run(process.execPath, ['scripts/bootstrap.mjs', '--out', join(bundle, 'bootstrap')]);
+  renameSync(join(bundle, 'bootstrap/finalizer'), join(bundle, 'repository'));
+  const self = index('repository');
+  assert.ok(
+    self.evidence.some((e) => e.symbol.endsWith('::finalizeEvidence') && e.own_level === 'bounded_proved'),
+  );
   for (const symbol of ['withinBudget', 'carriesTrust']) {
     assert.ok(
       self.evidence.some(
@@ -62,6 +68,30 @@ try {
       ),
     );
   }
+  const quantified = ['and','tuple','usable','spelling','interval'];
+  for(const name of quantified) {
+    const claims=self.evidence.filter(row=>row.symbol.endsWith('::'+name) && row.judgment==='normal_postcondition');
+    assert.ok(claims.some(row=>row.effective_level==='bounded_proved' && row.applicability==='normal return on legal inputs'),name);
+  }
+  const bounds=join(scratch,'rows.json');
+  writeFileSync(bounds, JSON.stringify({targets:{'src/evidence/index.ts::finalizeEvidence':{bounds:{'rows.length':[0,2]}}}}));
+  const graphShapes=check('finalizer-static',['src/evidence','src/ir.ts','--config',bounds]);
+  const lengthChecks=graphShapes.evidence.filter(row=>row.symbol.endsWith('::finalizeEvidence') && row.judgment==='normal_postcondition');
+  assert.ok(lengthChecks.some(row=>row.bounds['rows.length'][1]===0 && row.effective_level==='bounded_proved'));
+  function mutation(label,file,before,after) {
+    const original=readFileSync(join(root,file),'utf8');
+    assert.equal(original.split(before).length,2,'expected a unique mutation site in '+file);
+    const cwd=join(scratch,'mutants',label);
+    mkdirSync(join(cwd,dirname(file)),{recursive:true});
+    writeFileSync(join(cwd,file),original.replace(before,after));
+    return check(label,[file],cwd);
+  }
+  const joinMutant=mutation('mutant-and','src/function/calls.ts',"terms.join(' ')}","terms.join(',')}");
+  assert.ok(joinMutant.evidence.some(e=>e.symbol.endsWith('::and') && e.counterexample?.inputs.terms?.length===2));
+  const intervalMutant=mutation('mutant-interval','src/config.ts',
+    '!Number.isSafeInteger(value[0]) ||\n    !Number.isSafeInteger(value[1])','!value.every(Number.isSafeInteger)');
+  assert.ok(intervalMutant.evidence.some(e=>e.symbol.endsWith('::interval') &&
+    e.counterexample?.inputs.value?.length===2 && e.counterexample.inputs.value.every(v=>v?.type==='hole')));
   const functions = check('functions', ['examples/functions']);
   assert.ok(functions.evidence.some((e) => e.policy_result === 'violated' && e.judgment === 'division_domain'));
   assert.ok(
@@ -83,8 +113,13 @@ try {
   writeFileSync(config, '{"fairness":false}');
   const unfair = check('unfair', ['examples/machines/request.py', '--config', config]);
   assert.ok(unfair.evidence.some((e) => e.counterexample?.cycle?.length));
-  run(process.execPath, ['scripts/bootstrap.mjs', '--out', join(bundle, 'bootstrap')]);
-  for (const label of ['implementation', 'mutant-budget', 'mutant-trust', 'composition'])
+  for (const label of [
+    'implementation',
+    'mutant-budget',
+    'mutant-trust',
+    'mutant-propagation',
+    'composition',
+  ])
     index(`bootstrap/${label}`);
   const acceptance = join(bundle, 'acceptance');
   const acceptanceTests = readdirSync(join(root, 'tests/acceptance'))
@@ -133,6 +168,14 @@ try {
     join(output, 'snapshot.json'),
     JSON.stringify({ ...manifest, archive: name, sha256: sha(archive), bytes: archive.length }, null, 2) + '\n',
   );
+  const csv=(value)=>'"'+String(value ?? '').replaceAll('"','""')+'"';
+  const inventory=[['函数','源码文件','行','列','范围','路径条件','阻断原因','调用链','claim_id']];
+  for(const e of self.evidence.filter(row=>row.policy_result==='unknown')) {
+    const loc=e.source_origin;
+    inventory.push([e.symbol,loc.file,loc.line,loc.column,e.scope,e.path_condition,e.coverage_gaps.join(' | '),
+      (e.coverage_trace ?? []).map(f=>f.symbol+' '+f.loc.file+':'+f.loc.line+' '+f.reason).join(' -> '),e.claim_id]);
+  }
+  writeFileSync(join(output,'unknowns.csv'),'\ufeff'+inventory.map(row=>row.map(csv).join(',')).join('\n')+'\n');
   console.log(`Saved ${reports.length} verified reports in ${join(output, name)} (${archive.length} bytes)`);
 } finally {
   assert.equal(realpathSync(scratch), scratch);

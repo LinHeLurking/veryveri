@@ -193,3 +193,17 @@ test('syntax errors produce versioned gaps alongside other valid files', () => {
   }
   assert.equal(result[2].functions[0].name, 'ok');
 });
+
+test('only standard Map constructors lower to collection operations', () => {
+  const [ir] = parse({
+    'maps.ts': `export {};
+    function empty() { const m = new Map<string, bigint>(); return 1n; }
+    function iterable(xs: [string, bigint][]) { return new Map(xs); }
+    function shadow(Map: new () => object) { return new Map(); }`,
+  });
+  const [empty, iterable, shadow] = ir.functions;
+  assert.equal(empty.body[0].expr.op, 'emptyMap');
+  assert.match(empty.assumptions.join(' '), /standard ECMAScript/);
+  assert.equal(iterable.body[0].expr.op,'fromIterable');
+  assert.equal(shadow.body[0].expr.op,'unsupported');
+});

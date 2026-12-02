@@ -23,7 +23,14 @@ EXCEPTIONS = {'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'TypeE
               'AssertionError', 'ZeroDivisionError', 'IndexError', 'KeyError', 'OverflowError'}
 
 
-def spelling(node):
+def spelling(node: ast.AST) -> str:
+    """
+    @contract
+    verify: bounded_proved
+    bounds: node.attributeDepth=0..2
+    ensure not isinstance(node, ast.Name) or result == node.id
+    ensure not isinstance(node, ast.Attribute) or not isinstance(node.value, ast.Name) or result == (node.value.id + "." + node.attr if node.value.id else "")
+    """
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -199,6 +206,8 @@ class Project:
             except (SyntaxError, ValueError):
                 return UNKNOWN
         name = src.expand(spelling(node))
+        if name == 'ast.AST':
+            return dict(kind='PythonAST')
         if name in PRIMITIVES:
             return dict(kind=PRIMITIVES[name])
         if name in self.records and name not in seen:
@@ -217,7 +226,10 @@ class Project:
                 if all(type(v) in (str, int, bool) and (type(v) != int or abs(v) < 2**53) for v in values):
                     return dict(kind='Literal', values=values)
             if name in CONTAINERS:
-                return self.union_type(src, CONTAINERS[name], args, seen)
+                value = self.union_type(src, CONTAINERS[name], args, seen)
+                if value['kind'] == 'Seq':
+                    value['pythonList'] = name in ('list','typing.List')
+                return value
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             return self.union_type(src, 'Union', [node.left, node.right], seen)
         return UNKNOWN if not name or name == 'typing.Any' else dict(kind='Opaque')
@@ -248,6 +260,12 @@ class Lowerer:
         if fn:
             self.params = [dict(name=p.arg, type=project.type(src, p.annotation)) for p in
                            fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs]
+            owner = name.rpartition('.')[0]
+            record = project.records.get(src.expand(owner)) if owner else None
+            self.receiver = None
+            if record and self.params and not fn.decorator_list:
+                self.receiver = self.params[0]['name']
+                self.params[0]['type'] = project.type(src, ast.Name(id=owner))
             self.types.update({p['name']: p['type'] for p in self.params})
             self.locals.update(self.types)
             for item in scope_nodes(fn):
@@ -306,6 +324,19 @@ class Lowerer:
                 return expr('float', loc, value=repr(value), type=dict(kind='Float64'))
             if type(value) == str:
                 return expr('str', loc, value=value)
+        if isinstance(node, ast.List):
+            return expr('sequence', loc, [self.expression(v) for v in node.elts], type=dict(kind='Seq', items=[], pythonList=True))
+        if isinstance(node, ast.Subscript):
+            return expr('index', loc, [self.expression(node.value), self.expression(node.slice)], value='python')
+        if isinstance(node, ast.Await):
+            operand = self.expression(node.value)
+            if operand['op'] == 'call':
+                return dict(operand, awaited=True)
+            return self.unsupported(node, 'await requires a directly resolved coroutine')
+        if isinstance(node, ast.JoinedStr):
+            if any(isinstance(v, ast.FormattedValue) and (v.conversion != -1 or v.format_spec) for v in node.values):
+                return self.unsupported(node, 'unsupported formatted string conversion')
+            return expr('template', loc, [self.expression(v.value if isinstance(v, ast.FormattedValue) else v) for v in node.values])
         if isinstance(node, ast.Name):
             if not self.contract and node.id not in self.locals and node.id in self.src.bindings:
                 self.effects.add('global_state')
@@ -349,6 +380,16 @@ class Lowerer:
     def call(self, node, loc):
         target = self.resolve(node.func)
         raw = spelling(node.func)
+        builtin = lambda name: name not in self.locals and name not in self.src.bindings
+        if not node.keywords and builtin(raw):
+            if raw == 'len' and len(node.args) == 1:
+                return expr('len', loc, [self.expression(node.args[0])])
+            if raw == 'isinstance' and len(node.args) == 2 and self.resolve(node.args[1]) in ('ast.Name','ast.Attribute'):
+                return expr('astIs',loc,[self.expression(node.args[0])],value=self.resolve(node.args[1]).split('.')[1])
+            if raw == 'isinstance' and len(node.args) == 2 and isinstance(node.args[1], ast.Name):
+                tag = node.args[1].id
+                if tag in ('bool', 'int', 'str', 'float', 'list') and builtin(tag):
+                    return expr('pyIs', loc, [self.expression(node.args[0])], value=tag)
         if self.contract and raw == 'old' and len(node.args) == 1 and not node.keywords:
             return expr('old', loc, [self.expression(node.args[0])])
         if target == 'dataclasses.replace' and len(node.args) == 1:
@@ -366,12 +407,29 @@ class Lowerer:
                 args = [self.field(n, v) for n, v in zip(names, node.args + [k.value for k in node.keywords])]
                 return expr('record', loc, args)
             return self.unsupported(node, 'unsupported dataclass constructor')
-        if not raw or node.keywords or any(isinstance(a, ast.Starred) for a in node.args):
+        receiver = None
+        if (getattr(self, 'receiver', None) and isinstance(node.func, ast.Attribute) and
+                isinstance(node.func.value, ast.Name) and node.func.value.id == self.receiver):
+            candidate = self.src.expand(self.name.rpartition('.')[0] + '.' + node.func.attr)
+            if candidate in self.project.functions and not self.project.functions[candidate][2].decorator_list:
+                target, receiver = candidate, node.func.value
+        if not raw or (node.keywords and target not in self.project.functions) or any(isinstance(a, ast.Starred) for a in node.args):
             return self.unsupported(node, 'dynamic call target or unsupported argument binding')
         if target in self.project.functions:
-            origin, name, _ = self.project.functions[target]
+            origin, name, declaration = self.project.functions[target]
+            params = declaration.args
+            positional = params.posonlyargs + params.args
+            names = [p.arg for p in positional + params.kwonlyargs]
+            inputs = ([receiver] if receiver else []) + node.args
+            supplied = [p.arg for p in positional[:len(inputs)]] + [k.arg for k in node.keywords]
+            if (len(inputs) > len(positional) or len(set(supplied)) != len(supplied) or
+                    any(k.arg not in names or k.arg in [p.arg for p in params.posonlyargs] for k in node.keywords)):
+                return self.unsupported(node, 'unsupported positional or keyword arguments')
+            args = [self.expression(a) for a in inputs] + [self.expression(k.value) for k in node.keywords]
+
             raw = origin.file + '::' + name
             self.callees.add(raw)
+            return expr('call', loc, args, value=raw, argNames=supplied)
         elif not self.contract:
             self.effects.add('foreign')
         return expr('call', loc, [self.expression(a) for a in node.args], value=raw)
@@ -629,6 +687,10 @@ class Lowerer:
             self.types = stable
             return dict(kind='try', loc=loc, body=body, handlers=handlers,
                         otherwise=otherwise, final=self.statements(node.finalbody))
+        if isinstance(node, (ast.Break, ast.Continue)):
+            return dict(kind='break' if isinstance(node, ast.Break) else 'continue', loc=loc)
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name) and not node.orelse:
+            return dict(kind='each', loc=loc, target=node.target.id, expr=self.expression(node.iter), body=self.statements(node.body))
         if isinstance(node, ast.Raise):
             cls = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
             reason = self.exception(cls)
@@ -648,10 +710,19 @@ class Lowerer:
         result = dict(name=self.name, symbol=self.src.file + '::' + self.name, language='python',
                       params=self.params, returns=self.project.type(self.src, node.returns),
                       clauses=[], loc=self.src.loc(node), globals=sorted(self.globals))
+        if isinstance(node, ast.AsyncFunctionDef):
+            result['async'] = True
+        if self.receiver:
+            result['receiver'] = self.receiver
+            result['assumptions'] = ['Receiver has the declared dataclass implementation and fields']
+        positional = node.args.posonlyargs + node.args.args
+        defaults = list(zip(positional[len(positional)-len(node.args.defaults):], node.args.defaults))
+        defaults += [(p, v) for p, v in zip(node.args.kwonlyargs, node.args.kw_defaults) if v is not None]
+        result['defaults'] = {p.arg: self.expression(v) for p, v in defaults if isinstance(v, ast.Constant)}
         self.contracts(result, doc)
         result['body'] = self.statements(node.body[1:] if doc else node.body)
-        if (self.generator or isinstance(node, ast.AsyncFunctionDef) or node.args.vararg or node.args.kwarg or
-                node.args.kwonlyargs or any(spelling(d) != 'staticmethod' for d in node.decorator_list)):
+        if (self.generator or node.args.vararg or node.args.kwarg or
+                any(spelling(d) != 'staticmethod' for d in node.decorator_list)):
             result['body'].insert(0, self.unsupported(node, 'unsupported Python signature or decorator', stmt=True))
         result['effect'] = strongest(self.effects)
         return result

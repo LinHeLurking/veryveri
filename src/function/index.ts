@@ -5,7 +5,8 @@ import { type CallSummary, type SummaryFact } from './calls.js';
 import { Flow, type Fact, type Path } from './flow.js';
 import { display, GuardMatcher, project, purePredicate, variable } from './guards.js';
 import { Solver, type QueryResult } from './solver.js';
-import { Terms, type Value } from './values.js';
+import { inputShapes, type InputShape } from './shapes.js';
+import { floating, Terms, type Value } from './values.js';
 
 type Row = Partial<Evidence> & Pick<Evidence, 'judgment' | 'predicate' | 'source_origin'>;
 const all = (xs: string[]) => (xs.length > 1 ? `(and ${xs.join(' ')})` : (xs[0] ?? 'true'));
@@ -24,6 +25,7 @@ function backend(q: Pick<QueryResult, 'artifact' | 'resultArtifact' | 'version' 
 }
 function observe(value: Value | undefined, path: string, observed: Record<string, string>) {
   if (value?.term) observed[path] = value.term;
+  value?.items?.forEach((v, i) => observe(v, path + '[' + i + ']', observed));
   for (const [key, field] of Object.entries(value?.fields ?? {})) observe(field, `${path}.${key}`, observed);
 }
 function calleeNames(fn: Fn): Set<string> {
@@ -63,8 +65,11 @@ class Analyzer {
     readonly fn: Fn,
     readonly ctx: RunContext,
     readonly resolve: (id: string) => CallSummary | undefined,
+    readonly shape: InputShape,
+    readonly definition: (symbol: string) => Fn | undefined,
   ) {
-    this.terms = new Terms(fn);
+    this.terms = new Terms(fn, shape.types);
+    Object.assign(this.bounds, shape.lengths);
     this.solver = new Solver(ctx, fn);
     this.guards = new GuardMatcher(this.terms, fn);
     this.requires = fn.clauses.filter((c) => c.kind === 'require');
@@ -83,34 +88,63 @@ class Analyzer {
         ...fn.bounds,
         ...(ctx.config.targets?.[fn.symbol] ?? ctx.config.targets?.[fn.name])?.bounds,
       };
+      const structural = Object.keys(overrides).some(
+        (key) => key.endsWith('.length') || key.endsWith('.attributeDepth'),
+      );
       const finite = (v: Value): boolean =>
         v.fields
           ? Object.values(v.fields).every(finite)
-          : v.type?.kind === 'Literal' || v.type?.kind === 'Int' || v.type?.kind === 'Bool';
+          : ['Literal', 'Int', 'Bool', 'Null', 'Undefined'].includes(v.type?.kind ?? '');
       for (const [name, v] of this.terms.initial)
-        if (!finite(v))
+        if (!structural && !finite(v))
           this.preGaps.push(`finite input domain unavailable for ${name} (${v.type?.kind ?? 'unknown'})`);
       for (const [name, term] of Object.entries(this.terms.inputs)) {
-        if (this.terms.declarations.get(term) !== 'Int') continue;
+        if (
+          this.terms.declarations.get(term) !== 'Int' ||
+          (structural && !overrides[name]) ||
+          name.endsWith('.#tag') ||
+          (name.endsWith('.length') && !overrides[name])
+        )
+          continue;
         const [lo, hi] = overrides[name] ?? ctx.config.bounds;
         this.bounds[name] = [lo, hi];
         this.limits.push(`(<= ${integer(lo)} ${term})`, `(<= ${term} ${integer(hi)})`);
       }
       for (const key of Object.keys(overrides))
-        if (!this.bounds[key]) this.preGaps.push(`bound names an unavailable integer input: ${key}`);
+        if (
+          !this.bounds[key] &&
+          !(
+            key.endsWith('.length') &&
+            shape.types.has(key.slice(0, -7)) &&
+            shape.types.get(key.slice(0, -7))?.kind !== 'Seq'
+          )
+        )
+          this.preGaps.push(`bound names an unavailable integer input: ${key}`);
     }
-    this.scope = this.limits.length
+    this.scope = Object.keys(this.bounds).length
       ? `typed inputs with inclusive bounds ${JSON.stringify(this.bounds)}`
-      : 'declared input types';
+      : 'declared input types' +
+        (shape.descriptions.length ? ' (' + shape.descriptions.join(', ') + ')' : '');
     this.baseline = [
       `parameter types: ${fn.params.map((p) => `${p.name}: ${p.type.kind}`).join(', ') || 'no parameters'}`,
     ];
+    if (shape.types.size && fn.language === 'typescript')
+      this.baseline.push('Standard ECMAScript values and built-ins');
+    if (Object.keys(shape.lengths).some((k) => k.endsWith('.attributeDepth')))
+      this.baseline.push('Well-formed standard CPython AST nodes, bounded consecutive Attribute.value links');
+    this.baseline.push(...shape.descriptions, ...(fn.assumptions ?? []));
+    if (fn.language === 'typescript' && Object.keys(shape.lengths).length)
+      this.baseline.push(
+        [...shape.types.values()].some((t) => t.kind === 'Seq' && t.elements)
+          ? 'Standard arrays, including holes, with unmodified prototypes and ordinary data elements'
+          : 'Standard dense arrays with typed own elements and unmodified built-in methods',
+      );
     if (fn.language === 'python')
       this.baseline.push(`Python assertions ${ctx.config.asserts ? 'enabled' : 'disabled'}`);
     this.summary = { fn, facts: [], rejections: [], rejectReasons: [], complete: false, bounds: this.bounds };
   }
   get level() {
-    return this.limits.length || this.fn.intent === 'bounded_proved'
+    return Object.keys(this.bounds).length || this.fn.intent === 'bounded_proved'
       ? ('bounded_proved' as const)
       : ('proved' as const);
   }
@@ -119,13 +153,20 @@ class Analyzer {
       symbol: this.fn.symbol,
       target_level: this.fn.intent ?? 'proved',
       max_downgrade: this.fn.budget,
-      bounds: this.limits.length ? this.bounds : null,
+      bounds: Object.keys(this.bounds).length ? this.bounds : null,
       scope: this.scope,
       assumptions: this.baseline,
       ...data,
     });
     // Source-distinct branches may have identical normalized conditions.
-    const suffix = createHash('sha256').update(JSON.stringify(row.source_map)).digest('hex').slice(0, 10);
+    const suffix = createHash('sha256')
+      .update(
+        JSON.stringify(
+          this.shape.descriptions.length ? [row.source_map, this.shape.descriptions] : row.source_map,
+        ),
+      )
+      .digest('hex')
+      .slice(0, 10);
     row.claim_id += `-${suffix}`;
     const existing = this.byIdentity.get(row.claim_id);
     if (existing) return existing;
@@ -138,11 +179,11 @@ class Analyzer {
     loc: Loc,
     observed: Record<string, string> = {},
   ): Promise<QueryResult> => {
-    const assertions = unique([...this.terms.domain, ...conditions].filter((s) => s !== 'true'));
+    const assertions = unique([...conditions].filter((s) => s !== 'true'));
     const key = JSON.stringify([this.terms.declarations.size, assertions, observed, loc]);
     let q = this.cache.get(key);
     if (!q) {
-      q = this.solver.check(this.terms.declarations, assertions, observed, loc);
+      q = this.solver.check(this.terms.declarations, assertions, observed, loc, this.terms.domain);
       this.cache.set(key, q);
     }
     return q;
@@ -150,22 +191,45 @@ class Analyzer {
   private details(p: Path, extra: string[] = []) {
     return {
       path_condition: all([...p.conditions, ...p.facts.map((f) => f.term), ...extra]),
-      source_map: [...p.trace],
+      source_map: [...p.trace, ...(p.gapTrace ?? []).map((frame) => frame.loc)],
+      ...(p.gapTrace?.length ? { coverage_trace: p.gapTrace } : {}),
     };
   }
   private facts(p: Path) {
     return p.facts.map((f) => f.term);
   }
   private observed(p: Path) {
-    const observed = { ...this.terms.inputs };
+    const observed = { ...this.terms.inputs, ...p.environment };
     observe(p.result, 'result', observed);
     for (const param of this.fn.params) observe(p.env.get(param.name), `exit.${param.name}`, observed);
     return observed;
   }
   private model(q: QueryResult, p: Path) {
+    const inputs = Object.fromEntries(Object.keys(this.terms.inputs).map((k) => [k, q.values[k]]));
+    const read = (v: Value, key: string): unknown =>
+      v.items
+        ? v.items.map((item, i) => read(item, key + '[' + i + ']'))
+        : v.fields
+          ? Object.fromEntries(
+              Object.entries(v.fields).map(([name, item]) => [name, read(item, key + '.' + name)]),
+            )
+          : v.hole
+            ? { type: 'hole' }
+            : v.type?.kind === 'NonNumber'
+              ? { type: 'non-number' }
+              : v.type?.kind === 'Null'
+                ? null
+                : v.type?.kind === 'Undefined'
+                  ? { type: 'undefined' }
+                  : q.values[key];
+    for (const [key, v] of this.terms.initial)
+      if (v.items || ['Null', 'Undefined'].includes(v.type?.kind ?? '')) inputs[key] = read(v, key);
     return {
-      inputs: Object.fromEntries(Object.keys(this.terms.inputs).map((k) => [k, q.values[k]])),
-      result: q.values.result,
+      inputs,
+      ...(p.environment
+        ? { environment: Object.fromEntries(Object.keys(p.environment).map((k) => [k, q.values[k]])) }
+        : {}),
+      result: p.result ? read(p.result, 'result') : q.values.result,
       state: Object.fromEntries(Object.entries(q.values).filter(([k]) => !(k in this.terms.inputs))),
       path: p.trace,
     };
@@ -181,10 +245,11 @@ class Analyzer {
     const facts = this.facts(p);
     const loc = data.source_origin;
     const reachable = await this.query([...base, ...facts], loc);
+    const details = this.details(p, extra);
     const row = {
       ...data,
-      ...this.details(p, extra),
-      source_map: unique([loc, ...p.trace, ...(data.source_map ?? [])]),
+      ...details,
+      source_map: unique([loc, ...details.source_map, ...(data.source_map ?? [])]),
     };
     if (reachable.status === 'unsat') {
       if (!facts.length || (await this.query(base, loc)).status === 'unsat') return;
@@ -218,7 +283,9 @@ class Analyzer {
         ...backend(reachable),
         completion: false,
         coverage_gaps: unique(
-          [gap ?? '', ...this.preGaps, reachable.status === 'unknown' ? reachable.reason : ''].filter(Boolean),
+          [gap ?? '', ...this.preGaps, reachable.status === 'unknown' ? reachable.reason : ''].filter(
+            Boolean,
+          ),
         ),
         policy_result: 'unknown',
       });
@@ -244,9 +311,11 @@ class Analyzer {
           const v = q.values[name];
           const sort = this.terms.declarations.get(term);
           const text =
-            sort === 'String'
-              ? `"${Array.from(String(v), (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`).join('')}"`
-              : String(v).replace(/^-(\d+)$/, '(- $1)');
+            sort === 'Float64'
+              ? floating(Number(v)).term
+              : sort === 'String'
+                ? `"${Array.from(String(v).split(''), (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`).join('')}"`
+                : String(v).replace(/^-(\d+)$/, '(- $1)');
           return `(= ${term} ${text})`;
         });
         const witness = [...fixed, ...extra, `(not ${all([...p.conditions, `(not ${pred.term})`])})`];
@@ -307,7 +376,9 @@ class Analyzer {
     let used = unique(paths.flatMap((p) => p.facts));
     const reach = (kept: Fact[]) =>
       any(
-        paths.map((p) => all([...p.conditions, ...p.facts.filter((f) => kept.includes(f)).map((f) => f.term)])),
+        paths.map((p) =>
+          all([...p.conditions, ...p.facts.filter((f) => kept.includes(f)).map((f) => f.term)]),
+        ),
       );
     let q = await this.query([...this.limits, ...extra, reach(used)], loc);
     if (q.status === 'unsat')
@@ -339,10 +410,24 @@ class Analyzer {
       this.pre,
     );
   }
+  excludedEntry?: Evidence;
   private async consistency(): Promise<boolean> {
     if (!this.requires.length) return true;
     const q = await this.query(this.pre, this.requires[0].loc);
     const contradictory = q.status === 'unsat';
+    if (contradictory && this.shape.descriptions.length) {
+      this.excludedEntry = this.emit({
+        judgment: 'entry_partition',
+        predicate: 'No legal entry in this input shape',
+        source_origin: this.requires[0].loc,
+        source_map: this.requires.map((c) => c.loc),
+        observation_events: ['entry'],
+        applicability: this.scope,
+        own_level: this.level,
+        ...backend(q),
+      });
+      return true;
+    }
     this.emit({
       judgment: 'entry_satisfiability',
       predicate: this.requires.map((c) => c.text).join(' AND '),
@@ -350,8 +435,8 @@ class Analyzer {
       source_map: this.requires.map((c) => c.loc),
       observation_events: ['entry'],
       applicability: 'existence of a legal typed input',
-      scope: 'declared input types',
-      bounds: null,
+      scope: this.shape.descriptions.length ? this.scope : 'declared input types',
+      bounds: this.shape.descriptions.length ? this.bounds : null,
       ...backend(q),
       ...(contradictory
         ? { policy_result: 'violated', completion: true, stop_reason: 'contradictory entry requirements' }
@@ -428,8 +513,14 @@ class Analyzer {
         dependencies: branch.dependencies,
         dependency_scopes: branch.dependency_scopes,
       };
-      if (reject && branch.q.status === 'unsat' && !this.preGaps.length)
-        this.emit({ ...base, own_level: this.level, stop_reason: 'no rejection exits in the checked domain' });
+      if (!reject && this.shape.descriptions.length && !this.preGaps.length && branch.q.status === 'unsat')
+        this.emit({ ...base, own_level: this.level, stop_reason: 'No normal return for this input shape' });
+      else if (reject && branch.q.status === 'unsat' && !this.preGaps.length)
+        this.emit({
+          ...base,
+          own_level: this.level,
+          stop_reason: 'no rejection exits in the checked domain',
+        });
       else
         this.emit({
           ...base,
@@ -478,7 +569,13 @@ class Analyzer {
     if (usable(rows)) this.summary.rejections!.push({ expr: c.expr, evidence: rows });
   }
   private async never(paths: Path[]) {
-    if (this.fn.intent === 'bounded_proved' || this.limits.length || this.preGaps.length) return;
+    if (
+      this.shape.descriptions.length ||
+      this.fn.intent === 'bounded_proved' ||
+      this.limits.length ||
+      this.preGaps.length
+    )
+      return;
     const outputs = paths.filter((p) => p.status === 'return' || p.status === 'gap');
     const { q, dependencies, dependency_scopes } = await this.absence(outputs, this.pre, this.fn.loc);
     if (q.status !== 'unsat') return;
@@ -508,7 +605,9 @@ class Analyzer {
         policy_result: 'violated',
         completion: true,
         dependencies: [row.claim_id],
-        dependency_scopes: { [row.claim_id]: { covered: true, required: all(this.pre), provided: row.scope } },
+        dependency_scopes: {
+          [row.claim_id]: { covered: true, required: all(this.pre), provided: row.scope },
+        },
         ...backend(q),
         stop_reason: 'explicit normal ensure conflicts with proved Never',
       });
@@ -588,7 +687,13 @@ class Analyzer {
       }
       if (holds)
         await this.postcondition(
-          { kind: 'ensure', text: `implicit ensure ${predicate} on reject`, expr, loc: expr.loc, reject: true },
+          {
+            kind: 'ensure',
+            text: `implicit ensure ${predicate} on reject`,
+            expr,
+            loc: expr.loc,
+            reject: true,
+          },
           paths,
           true,
         );
@@ -667,6 +772,8 @@ class Analyzer {
       emit: this.emit,
       asserts: this.ctx.config.asserts,
       maxStates: this.ctx.config.maxStates,
+      maxDepth: this.ctx.config.maxDepth,
+      definition: this.definition,
       pre: this.pre,
       division: this.division.bind(this),
     });
@@ -702,7 +809,13 @@ class Analyzer {
     if (!this.preGaps.length)
       this.summary.incompleteInputs = feasible
         .filter((p) => p.status === 'gap')
-        .map((p) => this.projectInputs(p));
+        .map((p) => ({
+          inputs: this.projectInputs(p),
+          trace: [
+            { symbol: this.fn.symbol, loc: p.trace.at(-1) ?? this.fn.loc, reason: p.reason },
+            ...(p.gapTrace ?? []),
+          ],
+        }));
     this.summary.rejectReasons = unique(feasible.filter((p) => p.status === 'reject').map((p) => p.reason));
     this.summary.validRejectReasons = [];
     for (const p of feasible.filter((p) => p.status === 'reject')) {
@@ -773,6 +886,7 @@ class Analyzer {
 export async function analyzeFunctions(irs: SourceIR[], ctx: RunContext): Promise<Evidence[]> {
   const allFns = irs.flatMap((ir) => ir.functions);
   const bySymbol = new Map(allFns.map((fn) => [fn.symbol, fn]));
+  for (const fn of allFns) for (const local of fn.nested ?? []) bySymbol.set(local.symbol, local);
   const summaries = new Map<string, CallSummary>();
   const active = new Set<Fn>();
   const rows: Evidence[] = [];
@@ -784,12 +898,61 @@ export async function analyzeFunctions(irs: SourceIR[], ctx: RunContext): Promis
     active.add(fn);
     for (const id of calleeNames(fn)) {
       const callee = resolve(fn, id);
-      if (callee) await visit(callee);
+      if (callee && !callee.captures) await visit(callee);
     }
-    const analyzer = new Analyzer(fn, ctx, (id) => summaries.get(resolve(fn, id)?.symbol ?? ''));
-    await analyzer.run();
-    rows.push(...analyzer.rows);
-    summaries.set(fn.symbol, analyzer.summary);
+    const bounds = {
+      ...fn.bounds,
+      ...(ctx.config.targets?.[fn.symbol] ?? ctx.config.targets?.[fn.name])?.bounds,
+    };
+    const variants = inputShapes(fn, bounds, ctx.config.maxStates);
+    const fallback: InputShape = { types: new Map(), descriptions: [], lengths: {} };
+    const shapes = typeof variants === 'string' || fn.unsafe ? [fallback] : variants;
+    const exclusions: Evidence[] = [];
+    const certified: NonNullable<CallSummary['variants']> = [];
+    for (const shape of shapes) {
+      const analyzer = new Analyzer(
+        fn,
+        ctx,
+        (id) => summaries.get(id),
+        shape,
+        (id) => bySymbol.get(id),
+      );
+      if (typeof variants === 'string') analyzer.preGaps.push(variants);
+      await analyzer.run();
+      rows.push(...analyzer.rows);
+      if (analyzer.excludedEntry) exclusions.push(analyzer.excludedEntry);
+      certified.push({ types: shape.types, summary: analyzer.summary });
+      if (!shape.descriptions.length) summaries.set(fn.symbol, analyzer.summary);
+    }
+    if (exclusions.length && exclusions.length === shapes.length) {
+      const requirements = fn.clauses.filter((c) => c.kind === 'require');
+      rows.push(
+        makeEvidence({
+          symbol: fn.symbol,
+          judgment: 'entry_satisfiability',
+          predicate: requirements.map((c) => c.text).join(' AND '),
+          source_origin: requirements[0].loc,
+          source_map: requirements.map((c) => c.loc),
+          observation_events: ['entry'],
+          applicability: 'existence of a legal input across all checked shapes',
+          scope: 'union of checked input shapes',
+          bounds,
+          completion: true,
+          policy_result: 'violated',
+          dependencies: exclusions.map((r) => r.claim_id),
+          stop_reason: 'All checked input shapes contradict the entry requirements',
+        }),
+      );
+    }
+    if (!summaries.has(fn.symbol))
+      summaries.set(fn.symbol, {
+        fn,
+        variants: certified,
+        facts: [],
+        rejectReasons: [],
+        complete: false,
+        bounds: {},
+      });
     active.delete(fn);
   }
   for (const fn of allFns) await visit(fn);

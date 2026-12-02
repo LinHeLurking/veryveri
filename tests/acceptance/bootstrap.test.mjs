@@ -29,6 +29,13 @@ test('生产代码的比较边界与间接信任变异均可由自举发现', (t
         failures.every((e) => e.symbol.endsWith(`::${names[i]}`) && e.counterexample && e.backend_artifact),
     );
   }
+  const detail = execFileSync(
+    process.execPath,
+    ['dist/cli.js', 'show', join(out, 'composition/report.json'), '--claim', 'needsTwoSteps'],
+    { cwd: root, encoding: 'utf8' },
+  );
+  assert.match(detail, /depends on calls\.ts::viaChecked[^\n]*runtime_checked/);
+  assert.match(detail, /depends on calls\.ts::checked[^\n]*runtime_checked/);
   const composition = read('composition');
   assert.ok(
     composition.evidence.some(
@@ -43,4 +50,31 @@ test('生产代码的比较边界与间接信任变异均可由自举发现', (t
       (e) => e.symbol.endsWith('::usesNative') && e.risk_paths.some((p) => p.claims.length >= 3),
     ),
   );
+  for (const [label, status] of [
+    ['finalizer', 'satisfied'],
+    ['mutant-propagation', 'violated'],
+  ]) {
+    const report = read(label);
+    const check = report.evidence.find(
+      (e) => e.symbol.endsWith('::finalizeEvidence') && e.judgment === 'finite_execution',
+    );
+    assert.equal(check.policy_result, status);
+    assert.ok(report.artifacts[check.backend_artifact] && report.artifacts[check.backend_result_artifact]);
+    if (status === 'satisfied') {
+      const staticGap = report.evidence.find((e) => e.symbol === check.symbol && e.judgment === 'coverage');
+      if (staticGap) assert.ok(staticGap.coverage_gaps.every((gap) => !gap.includes('NewExpression')));
+      const grades = report.evidence.filter(
+        (e) => e.symbol.endsWith('::gradeEvidence') && e.judgment === 'normal_postcondition',
+      );
+      assert.ok(grades.length && grades.every((e) => e.effective_level === 'proved'));
+      const budget = report.evidence.find(
+        (e) => e.symbol.endsWith('::withinBudget') && e.effective_level === 'proved',
+      );
+      assert.ok(grades.some((e) => e.dependencies.includes(budget.claim_id)));
+      assert.equal(check.effective_level, 'bounded_proved');
+      assert.equal(check.explored_states_or_depth.cases, 2592);
+    } else {
+      assert.deepEqual(check.counterexample.chain, ['root', 'mid', 'leaf']);
+    }
+  }
 });

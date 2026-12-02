@@ -14,20 +14,37 @@ export function describeType(
   if (flags & ts.TypeFlags.StringLiteral)
     return { kind: 'Literal', values: [(type as ts.StringLiteralType).value] };
   if (flags & ts.TypeFlags.StringLike) return { kind: 'String' };
+  if (flags & ts.TypeFlags.Null) return { kind: 'Null' };
+  if (flags & ts.TypeFlags.Undefined) return { kind: 'Undefined' };
   if (flags & ts.TypeFlags.Never) return { kind: 'Never' };
   if (seen.has(type) || seen.size >= 12) return { kind: 'Opaque' };
   const visited = new Set(seen).add(type);
   const recur = (item: ts.Type) => describeType(checker, item, site, visited);
   if (type.isUnion()) {
     const defined = type.types.filter((t) => !(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
-    if (defined.length < type.types.length) return { kind: 'Option', items: defined.map(recur) };
+    if (defined.length < type.types.length)
+      return {
+        kind: 'Option',
+        items: defined.map(recur),
+        absent: [
+          ...(type.types.some((t) => t.flags & ts.TypeFlags.Null) ? ['Null' as const] : []),
+          ...(type.types.some((t) => t.flags & ts.TypeFlags.Undefined) ? ['Undefined' as const] : []),
+        ],
+      };
     const parts = defined.map(recur);
     if (parts.every((t) => t.kind === 'Literal'))
       return { kind: 'Literal', values: parts.flatMap((t) => t.values) };
     return { kind: 'Union', items: parts };
   }
   if (!(flags & ts.TypeFlags.Object) && !type.isIntersection()) return { kind: 'Unknown' };
-  if (checker.isArrayType(type) || checker.isTupleType(type)) {
+  if (checker.isTupleType(type)) {
+    const tuple = type as ts.TupleTypeReference;
+    if (!tuple.target.elementFlags.every((flag) => flag === ts.ElementFlags.Required))
+      return { kind: 'Opaque' };
+    const elements = checker.getTypeArguments(tuple).map(recur);
+    return { kind: 'Seq', items: elements, elements, length: elements.length };
+  }
+  if (checker.isArrayType(type)) {
     return { kind: 'Seq', items: checker.getTypeArguments(type as ts.TypeReference).map(recur) };
   }
   const symbol = type.getSymbol();
@@ -67,7 +84,8 @@ export function describeType(
     : properties.every((property) =>
         property.declarations?.some(
           (d) =>
-            ts.canHaveModifiers(d) && ts.getModifiers(d)?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword),
+            ts.canHaveModifiers(d) &&
+            ts.getModifiers(d)?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword),
         ),
       );
   return { kind: 'Record', fields, mutable: !readonly };

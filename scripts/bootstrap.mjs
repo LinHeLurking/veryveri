@@ -6,12 +6,16 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { archive } from '../dist/report.js';
+import { makeEvidence } from '../dist/evidence/index.js';
+import { checkFinalizer, domain } from './finalizer-domain.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = resolve(root, 'dist/cli.js');
 const policyFile = 'src/evidence/policy.ts';
 const policy = readFileSync(resolve(root, policyFile), 'utf8');
-const index = readFileSync(resolve(root, 'src/evidence/index.ts'), 'utf8');
+const indexFile = 'src/evidence/index.ts';
+const index = readFileSync(resolve(root, indexFile), 'utf8');
 const args = process.argv.slice(2);
 if (args.length && (args.length !== 2 || args[0] !== '--out'))
   throw Error('Usage: node scripts/bootstrap.mjs [--out DIR]');
@@ -162,11 +166,11 @@ function checkPolicy(data, broken) {
 // Load the same finalizer with the selected source implementation. These
 // fixed input/output examples exercise the actual code that consumes each
 // helper, independently of the TypeScript extractor and proof contracts.
-async function checkRuntime(cwd, text, broken) {
+async function loadRuntime(cwd, indexText, policyText) {
   const runtime = join(scratch, cwd === root ? 'baseline-runtime' : relative(scratch, cwd), 'runtime');
   for (const [name, source] of [
-    ['index', index],
-    ['policy', text],
+    ['index', indexText],
+    ['policy', policyText],
   ]) {
     const js = ts.transpileModule(source, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
@@ -174,7 +178,11 @@ async function checkRuntime(cwd, text, broken) {
     write(join(runtime, `${name}.js`), js);
   }
   write(join(runtime, 'package.json'), '{"type":"module"}');
-  const { finalizeEvidence, makeEvidence } = await import(pathToFileURL(join(runtime, 'index.js')).href);
+  return import(pathToFileURL(join(runtime, 'index.js')).href);
+}
+
+async function checkRuntime(cwd, text, broken) {
+  const { finalizeEvidence, makeEvidence } = await loadRuntime(cwd, index, text);
   const loc = { file: 'oracle.ts', line: 1, column: 1, endLine: 1, endColumn: 2 };
   const evidence = (id, fields) =>
     makeEvidence({
@@ -213,6 +221,46 @@ async function checkRuntime(cwd, text, broken) {
     rows[0].risk_paths.map((p) => p.claims),
     broken === 'carriesTrust' ? [] : [['root', 'mid', 'leaf']],
   );
+}
+
+// Keep the static coverage result alongside a separate, finite execution claim.
+// Execute only this repository's two self-check modules, compiled from the archived inputs.
+async function checkGraphs(label, cwd, inputs) {
+  const out = join(output, label);
+  run(process.execPath, [cli, 'check', ...inputs, '--out', out], cwd);
+  const report = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8'));
+  const stored = ref => {
+    const text = readFileSync(join(out, ref), 'utf8');
+    assert.equal(sha(text), report.artifacts[ref]);
+    return text;
+  };
+  const runtime = await loadRuntime(join(scratch, label + '-execution'),
+    stored(report.sources[indexFile].artifact), stored(report.sources[policyFile].artifact));
+  const { cases, counterexample } = checkFinalizer(runtime.finalizeEvidence, runtime.makeEvidence);
+  const ir = JSON.parse(stored(report.ir_artifact));
+  const fn = ir.find(source => source.file === indexFile).functions.find(fn => fn.name === 'finalizeEvidence');
+  const store = archive(out);
+  const oracle = store.artifact('finalizer-domain.mjs', readFileSync(new URL('./finalizer-domain.mjs', import.meta.url), 'utf8'));
+  const model = store.artifact('finite-graph-check.json', JSON.stringify({
+    domain, oracle, implementation: [indexFile, policyFile].map(file => report.sources[file]),
+    compiler: ts.version, target: 'ES2022', module: 'ESNext',
+  }, null, 2));
+  const result = store.artifact('finite-graph-result.json', JSON.stringify({ cases, counterexample }, null, 2));
+  report.evidence.push(makeEvidence({
+    symbol: fn.symbol, source_origin: fn.loc, judgment: 'finite_execution',
+    predicate: 'Each claim inherits the weakest reachable level and all paths to the trusted leaf; its gate respects the budget.',
+    observation_events: ['return'], applicability: 'enumerated three-node evidence graphs',
+    bounds: domain, scope: domain.scope, target_level: 'bounded_proved',
+    own_level: counterexample ? null : 'bounded_proved', policy_result: counterexample ? 'violated' : 'satisfied',
+    completion: !counterexample, counterexample, explored_states_or_depth: { cases },
+    stop_reason: counterexample ? 'counterexample found' : 'domain exhausted',
+    tool_versions: { node: process.version, typescript: ts.version },
+    backend_artifact: model, backend_result_artifact: result,
+  }));
+  Object.assign(report.artifacts, store.artifacts);
+  store.save(report);
+  console.log(label, cases, 'graph cases,', counterexample ? 'counterexample' : 'domain exhausted', join(out, 'report.json'));
+  return counterexample;
 }
 
 const calls = `/**
@@ -289,6 +337,20 @@ function checkChain(data, names, policies, level) {
 }
 
 try {
+  assert.equal(await checkGraphs('finalizer', root, ['src']), null);
+  const mutant = join(scratch, 'mutant-propagation');
+  write(join(mutant, policyFile), policy);
+  // Keep direct trust, but drop a path already inherited by the child.
+  write(
+    join(mutant, indexFile),
+    replaceOnce(
+      index,
+      'of child.risk_paths ?? []',
+      'of (child.risk_paths ?? []).filter(path => path.claims.length === 1)',
+    ),
+  );
+  const failure = await checkGraphs('mutant-propagation', mutant, [indexFile, policyFile]);
+  assert.deepEqual(failure?.chain, ['root', 'mid', 'leaf']);
   for (const [name, broken, before, after] of [
     ['implementation', undefined],
     ['mutant-budget', 'withinBudget', 'return actual + budget >= target;', 'return actual + budget > target;'],

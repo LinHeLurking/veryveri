@@ -255,3 +255,27 @@ def caller(x: int) -> int:
   assert.ok(returns.every((r) => valid(r) && r.dependencies.length));
   assert.ok(run.of('guarded', 'implicit_postcondition').some((r) => r.observation_events.includes('reject')));
 });
+
+test('a caller can trace a coverage gap through two calls to the actual unsupported operation', async () => {
+  const run = await check(`def leaf(x: int) -> int:
+    if x < 0:
+        return external(x)
+    return x
+
+def middle(x: int) -> int:
+    return leaf(x)
+
+def top(x: int) -> int:
+    return middle(x)
+`);
+  const blocked = run.of('top', 'coverage').find((e) => e.coverage_trace?.length === 2);
+  assert.ok(blocked);
+  assert.deepEqual(
+    blocked.coverage_trace.map((frame) => [frame.symbol, frame.loc.line]),
+    [
+      ['case.py::middle', 7],
+      ['case.py::leaf', 3],
+    ],
+  );
+  assert.match(blocked.coverage_trace.at(-1).reason, /OpaqueCall external/);
+});

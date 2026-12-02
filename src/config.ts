@@ -18,11 +18,18 @@ function object(value: unknown, name: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/**
+ * @contract
+ * verify: bounded_proved
+ * bounds: value.length=0..2
+ * ensure Number.isSafeInteger(result[0]) && Number.isSafeInteger(result[1]) && result[0] <= result[1]
+ */
 function interval(value: unknown, name: string): [number, number] {
   if (
     !Array.isArray(value) ||
     value.length !== 2 ||
-    !value.every(Number.isSafeInteger) ||
+    !Number.isSafeInteger(value[0]) ||
+    !Number.isSafeInteger(value[1]) ||
     value[0] > value[1]
   ) {
     throw Error(`${name} must be an inclusive pair of integers in ascending order`);

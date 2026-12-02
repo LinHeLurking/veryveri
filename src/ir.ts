@@ -9,13 +9,32 @@ export interface Loc {
 }
 
 export type Type =
-  | { kind: 'Int' | 'Bool' | 'Float64' | 'String' | 'Unknown' | 'Opaque' | 'Never' }
+  | { kind: 'Int' | 'Bool' | 'Float64' | 'String' | 'Unknown' | 'Opaque' | 'Never' | 'Null' | 'Undefined' }
+  | { kind: 'TypeScriptNode'; kinds: number[] }
+  | { kind: 'PythonAST' | 'NonNumber' | 'Hole' }
+  | { kind: 'RuntimeTag'; tag: 'function' | 'symbol' | 'object' }
   | { kind: 'Literal'; values: (string | number | boolean)[] }
-  | { kind: 'Record'; fields: Record<string, Type>; mutable: boolean }
-  | { kind: 'Option' | 'Union' | 'Seq' | 'Set' | 'Map'; items: Type[] };
+  | {
+      kind: 'Record';
+      fields: Record<string, Type>;
+      mutable: boolean;
+      astClass?: 'Name' | 'Attribute' | 'Other';
+      syntaxKind?: number | 'other';
+      excludedKinds?: number[];
+    }
+  | {
+      kind: 'Option' | 'Union' | 'Seq' | 'Set' | 'Map';
+      items: Type[];
+      absent?: ('Null' | 'Undefined')[];
+      length?: number;
+      elements?: Type[];
+      pythonList?: boolean;
+    };
 
 /** Integers retain their decimal spelling. Field and call nodes carry a name in value. */
 export interface Expr {
+  argNames?: string[];
+  awaited?: boolean;
   op: string;
   args: Expr[];
   value?: string | boolean;
@@ -24,7 +43,19 @@ export interface Expr {
 }
 
 export interface Stmt {
-  kind: 'assign' | 'if' | 'return' | 'raise' | 'assert' | 'try' | 'expr' | 'unsupported' | 'pass';
+  kind:
+    | 'assign'
+    | 'if'
+    | 'return'
+    | 'raise'
+    | 'assert'
+    | 'try'
+    | 'expr'
+    | 'unsupported'
+    | 'pass'
+    | 'each'
+    | 'break'
+    | 'continue';
   loc: Loc;
   target?: string; // A dotted target writes a record field.
   expr?: Expr;
@@ -55,6 +86,12 @@ export interface Fn {
   returns: Type;
   body: Stmt[];
   clauses: Clause[];
+  nested?: Fn[];
+  captures?: string[];
+  receiver?: string;
+  async?: boolean;
+  defaults?: Record<string, Expr>;
+  assumptions?: string[];
   intent?: Level;
   unsafe?: boolean;
   budget?: number;
@@ -112,6 +149,7 @@ export interface Evidence {
   source_map: Loc[];
   counterexample: unknown;
   coverage_gaps: string[];
+  coverage_trace?: { symbol: string; loc: Loc; reason: string }[];
   completion: boolean;
   explored_states_or_depth: unknown;
   stop_reason: string;

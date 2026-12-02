@@ -83,13 +83,15 @@ export function render(report: Report, detail: boolean, query?: string): string 
     (e) => !query || e.claim_id === query || e.symbol === query || e.symbol.endsWith(`::${query}`),
   );
   if (query && !rows.length) throw Error(`no evidence matching ${query}`);
+  const byId = query && detail ? new Map(report.evidence.map((e) => [e.claim_id, e])) : undefined;
   const totals = new Map<string, number>();
   for (const row of rows) totals.set(row.policy_result, 1 + (totals.get(row.policy_result) ?? 0));
   const lines = [
     `veryveri ${report.version} | ${Object.keys(report.sources).length} source(s), ${rows.length} evidence record(s)`,
     [...totals].map(([status, count]) => `${status} ${count}`).join('  '),
   ];
-  for (const diag of report.diagnostics) lines.push(`${diag.loc.file}:${diag.loc.line}  ${diag.message}`);
+  if (!query)
+    for (const diag of report.diagnostics) lines.push(`${diag.loc.file}:${diag.loc.line}  ${diag.message}`);
   for (const e of rows) {
     if (!detail && (e.policy_result === 'satisfied' || e.policy_result === 'accepted_with_downgrade')) continue;
     lines.push(
@@ -106,7 +108,30 @@ export function render(report: Report, detail: boolean, query?: string): string 
       lines.push(
         `  own=${e.own_level ?? 'unknown'} complete=${e.completion} budget=${e.max_downgrade ?? report.config.maxDowngrade} | ${e.applicability}`,
       );
-      if (e.dependencies.length) lines.push(`  dependencies ${e.dependencies.join(', ')}`);
+      for (const frame of e.coverage_trace ?? [])
+        lines.push(`  blocked in ${frame.symbol} at ${frame.loc.file}:${frame.loc.line}  ${frame.reason}`);
+      if (byId && e.dependencies.length) {
+        const seen = new Set([e.claim_id]);
+        const pending = e.dependencies.map((id) => ({ id, depth: 1 })).reverse();
+        while (pending.length) {
+          const { id, depth } = pending.pop()!;
+          const dep = byId.get(id);
+          const indent = '  '.repeat(depth);
+          if (!dep) {
+            lines.push(`${indent}missing dependency ${id}`);
+            continue;
+          }
+          const origin = dep.source_origin;
+          lines.push(
+            `${indent}depends on ${dep.symbol}  ${dep.predicate}  [${dep.effective_level ?? 'unknown'}, ${dep.policy_result}]  ${origin.file}:${origin.line}  ${id}`,
+          );
+          if (seen.has(id)) continue;
+          seen.add(id);
+          for (const reason of [...dep.coverage_gaps, ...(dep.policy_reasons ?? [])])
+            lines.push(`${indent}  ${reason}`);
+          for (const child of [...dep.dependencies].reverse()) pending.push({ id: child, depth: depth + 1 });
+        }
+      } else if (e.dependencies.length) lines.push(`  dependencies ${e.dependencies.join(', ')}`);
       for (const p of e.risk_paths ?? []) {
         const s = p.trusted_scope;
         lines.push(

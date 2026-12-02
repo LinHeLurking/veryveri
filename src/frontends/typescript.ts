@@ -119,13 +119,20 @@ class Lowering {
     const signature = this.checker.getSignatureFromDeclaration(declaration)!;
     const params = declaration.parameters.map((param) => ({
       name: param.name.getText(),
-      type: this.typeAt(param),
+      type: this.nodeParameter(param) ?? this.typeAt(param),
     }));
-    const returns = describeType(this.checker, signature.getReturnType(), declaration);
+    const async = declaration.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
+    const returnType = signature.getReturnType();
+    const returns = describeType(
+      this.checker,
+      async ? (this.checker.getAwaitedType(returnType) ?? returnType) : returnType,
+      declaration,
+    );
     this.fn = {
       name: binding.name,
       symbol: binding.symbol,
       language: 'typescript',
+      async,
       loc: this.nodeLoc(binding.owner),
       params,
       returns,
@@ -133,6 +140,24 @@ class Lowering {
       clauses: [],
       effect: 'pure',
     };
+    if (
+      ts.isMethodDeclaration(declaration) &&
+      !declaration.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword) &&
+      ts.isClassDeclaration(declaration.parent) &&
+      !declaration.parent.heritageClauses?.length
+    ) {
+      const fields: Record<string, Type> = Object.create(null);
+      for (const member of declaration.parent.members)
+        if (
+          ts.isPropertyDeclaration(member) &&
+          ts.isIdentifier(member.name) &&
+          !member.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)
+        )
+          fields[member.name.text] = this.typeAt(member);
+      this.fn.receiver = 'this';
+      params.unshift({ name: 'this', type: { kind: 'Record', mutable: true, fields } });
+      this.fn.assumptions = ['Receiver has the declared class implementation and plain declared data fields'];
+    }
     for (const param of params) {
       this.locals.add(param.name);
       this.parameterTypes.set(param.name, param.type);
@@ -153,6 +178,37 @@ class Lowering {
   };
   private nodeLoc = (node: ts.Node): Loc => this.range(node.getStart(this.sf), node.end);
   private typeCache = new Map<ts.Type, Type>();
+  private compilerNamespace(node: ts.Node): boolean {
+    const declaration = this.checker.getSymbolAtLocation(node)?.declarations?.[0];
+    const clause =
+      declaration &&
+      (ts.isImportClause(declaration)
+        ? declaration
+        : ts.isNamespaceImport(declaration)
+          ? declaration.parent
+          : undefined);
+    return (
+      !!clause &&
+      ts.isStringLiteral(clause.parent.moduleSpecifier) &&
+      clause.parent.moduleSpecifier.text === 'typescript'
+    );
+  }
+
+  private nodeParameter(param: ts.ParameterDeclaration): Type | undefined {
+    const annotation = param.type;
+    if (
+      !annotation ||
+      !ts.isTypeReferenceNode(annotation) ||
+      !ts.isQualifiedName(annotation.typeName) ||
+      !this.compilerNamespace(annotation.typeName.left)
+    )
+      return;
+    const name = annotation.typeName.right.text;
+    if (['Node', 'Expression', 'Statement'].includes(name)) return { kind: 'TypeScriptNode', kinds: [] };
+    if (name === 'Identifier' || name === 'StringLiteral')
+      return { kind: 'TypeScriptNode', kinds: [ts.SyntaxKind[name]] };
+  }
+
   private typeAt(node: ts.Node): Type {
     const type = this.checker.getTypeAtLocation(node);
     const cached = this.typeCache.get(type);
@@ -181,7 +237,12 @@ class Lowering {
     return this.expr(statement.expression.expression, locate, true, renamed);
   };
 
-  private expr(node: ts.Expression, locate: Locate = this.nodeLoc, predicate = false, renamed?: string): Expr {
+  private expr(
+    node: ts.Expression,
+    locate: Locate = this.nodeLoc,
+    predicate = false,
+    renamed?: string,
+  ): Expr {
     const loc = locate(node);
     const make = (op: string, args: Expr[] = [], value?: string | boolean): Expr => {
       const expression: Expr = { op, args, loc };
@@ -195,8 +256,45 @@ class Lowering {
       this.result.diagnostics.push({ message: reason, loc });
       return make('unsupported', [], reason);
     };
+    if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node))
+      return lower(node.expression);
+    if (ts.isAwaitExpression(node)) {
+      const operand = lower(node.expression);
+      if (operand.op === 'call') return { ...operand, awaited: true };
+      return unsupported('Await requires a modeled promise or a directly resolved async call');
+    }
+    if (ts.isTypeOfExpression(node)) return make('typeof', [lower(node.expression)]);
+    if (ts.isTemplateExpression(node)) {
+      const parts: Expr[] = [{ op: 'str', value: node.head.text, args: [], loc: locate(node.head) }];
+      for (const span of node.templateSpans)
+        parts.push(lower(span.expression), {
+          op: 'str',
+          value: span.literal.text,
+          args: [],
+          loc: locate(span.literal),
+        });
+      return make('template', parts);
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      if (node.elements.some((el) => ts.isSpreadElement(el)))
+        return unsupported('Array spreads require a modeled iterable');
+      return make(
+        'sequence',
+        node.elements.map((el) =>
+          ts.isOmittedExpression(el) ? { op: 'hole', args: [], loc: locate(el) } : lower(el),
+        ),
+      );
+    }
+    if (ts.isElementAccessExpression(node) && !node.questionDotToken)
+      return make('index', [lower(node.expression), lower(node.argumentExpression)]);
     if (ts.isParenthesizedExpression(node)) return lower(node.expression);
     if (ts.isIdentifier(node)) {
+      if (
+        node.text === 'undefined' &&
+        !this.locals.has(node.text) &&
+        (predicate || !this.checker.getSymbolAtLocation(node)?.valueDeclaration)
+      )
+        return make('undefined');
       if (this.shadowed.has(node.text) && !predicate) return unsupported(`Shadowed variable ${node.text}`);
       if (!predicate && !this.locals.has(node.text)) this.effects.add('global_state');
       return make('var', [], node.text === renamed ? 'result' : node.text);
@@ -209,14 +307,38 @@ class Lowering {
     if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword)
       return make('bool', [], node.kind === ts.SyntaxKind.TrueKeyword);
     if (node.kind === ts.SyntaxKind.NullKeyword) return make('null');
+    if (
+      !predicate &&
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      ['Map', 'Set'].includes(node.expression.text) &&
+      (node.arguments?.length ?? 0) <= 1
+    ) {
+      const declaration = this.checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
+      if (declaration && this.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
+        this.fn.assumptions = [
+          ...new Set([
+            ...(this.fn.assumptions ?? []),
+            `The global ${node.expression.text} constructor is the standard ECMAScript built-in`,
+          ]),
+        ];
+        if (node.arguments?.length) return make('fromIterable', [lower(node.arguments[0])]);
+        return make(node.expression.text === 'Map' ? 'emptyMap' : 'emptySet');
+      }
+    }
     if (ts.isBinaryExpression(node)) {
+      if (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+        return make('coalesce', [lower(node.left), lower(node.right)]);
       let op = operators[node.operatorToken.kind];
       if (!op) return unsupported(`Unsupported binary operator ${node.operatorToken.getText()}`);
       const left = lower(node.left),
         right = lower(node.right);
+      if (!predicate && (op === 'and' || op === 'or') && this.typeAt(node.left).kind !== 'Bool')
+        op = op === 'and' ? 'jsAnd' : 'jsOr';
       if (op === '/' || op === '%') {
         const type = predicate ? this.contractType(left) : this.typeAt(node);
         if (type?.kind === 'Int') op = op === '/' ? 'truncdiv' : 'truncmod';
+        else if (type?.kind === 'Float64' && op === '/') op = 'jsdiv';
         else if (type?.kind !== 'Float64') return unsupported('Unknown numeric division semantics');
       }
       return make(op, [left, right]);
@@ -232,14 +354,27 @@ class Lowering {
     }
     if (ts.isConditionalExpression(node))
       return make('ite', [lower(node.condition), lower(node.whenTrue), lower(node.whenFalse)]);
-    if (ts.isPropertyAccessExpression(node) && !node.questionDotToken) {
+    if (ts.isPropertyAccessExpression(node)) {
+      if (
+        !predicate &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'SyntaxKind' &&
+        this.compilerNamespace(node.expression.expression)
+      ) {
+        const kind = ts.SyntaxKind[node.name.text as keyof typeof ts.SyntaxKind];
+        if (typeof kind === 'number') return make('float', [], String(kind));
+      }
       if (
         !predicate &&
         this.checker.getSymbolAtLocation(node.name)?.flags! &
           (ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor)
       )
         return unsupported('Accessor has unmodeled effects');
-      return make('field', [lower(node.expression)], node.name.text);
+      return make(
+        node.questionDotToken ? 'optionalField' : 'field',
+        [lower(node.expression)],
+        node.name.text,
+      );
     }
     if (ts.isObjectLiteralExpression(node)) {
       const fields: Expr[] = [];
@@ -263,6 +398,178 @@ class Lowering {
     }
     if (ts.isCallExpression(node) && !node.questionDotToken) {
       const spelling = staticPath(node.expression);
+      if (!predicate && ts.isIdentifier(node.expression)) {
+        const binding = this.checker
+          .getSymbolAtLocation(node.expression)
+          ?.declarations?.find(ts.isImportSpecifier);
+        if (binding) {
+          const module = binding.parent.parent.parent.moduleSpecifier;
+          const name = (binding.propertyName ?? binding.name).text;
+          if (ts.isStringLiteral(module) && module.text === 'node:child_process' && name === 'spawnSync') {
+            this.effects.add('foreign');
+            this.fn.assumptions = [
+              ...new Set([
+                ...(this.fn.assumptions ?? []),
+                'Node spawnSync outcome is supplied by the environment: exit, signal, system error (including timeout), or synchronous throw',
+              ]),
+            ];
+            return make('call', node.arguments.map(lower), '@process.spawnSync');
+          }
+          if (
+            ts.isAwaitExpression(node.parent) &&
+            ts.isStringLiteral(module) &&
+            module.text === 'node:fs/promises' &&
+            ['readFile', 'writeFile', 'mkdtemp', 'rm'].includes(name)
+          ) {
+            this.effects.add('foreign');
+            this.fn.assumptions = [
+              ...new Set([
+                ...(this.fn.assumptions ?? []),
+                'Node fs/promises ' +
+                  name +
+                  ': settlement may succeed or reject; filesystem contents and completion time are unconstrained',
+              ]),
+            ];
+            return make('call', node.arguments.map(lower), '@fs.' + name);
+          }
+        }
+      }
+      const method = ts.isPropertyAccessExpression(node.expression) ? node.expression : undefined;
+      if (method && !method.questionDotToken) {
+        if (!predicate && this.compilerNamespace(method.expression) && node.arguments.length === 1) {
+          const kindName = method.name.text.slice(2);
+          if (
+            method.name.text.startsWith('is') &&
+            [
+              'Identifier',
+              'StringLiteral',
+              'CallExpression',
+              'VariableStatement',
+              'ObjectLiteralExpression',
+              'ArrayLiteralExpression',
+              'PropertyAccessExpression',
+              'ArrowFunction',
+              'FunctionExpression',
+              'FunctionDeclaration',
+              'BinaryExpression',
+              'PrefixUnaryExpression',
+              'ClassDeclaration',
+            ].includes(kindName)
+          )
+            return make(
+              'tsKind',
+              [lower(node.arguments[0])],
+              String(ts.SyntaxKind[kindName as keyof typeof ts.SyntaxKind]),
+            );
+          if (method.name.text === 'isLiteralExpression')
+            return make(
+              'tsKind',
+              [lower(node.arguments[0])],
+              Array.from(
+                { length: ts.SyntaxKind.LastLiteralToken - ts.SyntaxKind.FirstLiteralToken + 1 },
+                (_, i) => i + ts.SyntaxKind.FirstLiteralToken,
+              ).join(','),
+            );
+        }
+        const native =
+          predicate ||
+          this.checker
+            .getSymbolAtLocation(method.name)
+            ?.declarations?.some((d) => this.program.isSourceFileDefaultLibrary(d.getSourceFile()));
+        if (
+          native &&
+          [
+            'join',
+            'includes',
+            'has',
+            'get',
+            'set',
+            'add',
+            'delete',
+            'some',
+            'every',
+            'map',
+            'filter',
+          ].includes(method.name.text)
+        ) {
+          const args = node.arguments.map((arg) => {
+            if (!predicate && method.name.text === 'map' && ts.isIdentifier(arg)) {
+              const declaration = this.checker.getSymbolAtLocation(arg)?.valueDeclaration;
+              const target =
+                declaration &&
+                this.resolved.get(
+                  ts.isVariableDeclaration(declaration) && declaration.initializer
+                    ? declaration.initializer
+                    : declaration,
+                );
+              if (target) {
+                this.callees.add(target);
+                return { op: 'callback', args: [], value: target, loc: locate(arg) };
+              }
+            }
+            if (
+              !predicate &&
+              staticPath(arg) === 'Number.isSafeInteger' &&
+              ts.isPropertyAccessExpression(arg) &&
+              this.checker.getSymbolAtLocation(arg.expression)?.valueDeclaration?.getSourceFile()
+                .hasNoDefaultLib
+            ) {
+              const loc = locate(arg);
+              return {
+                op: 'lambda',
+                value: '#item',
+                args: [{ op: 'safeInteger', args: [{ op: 'var', value: '#item', args: [], loc }], loc }],
+                loc,
+              };
+            }
+            if (
+              !ts.isArrowFunction(arg) ||
+              ts.isBlock(arg.body) ||
+              arg.parameters.length !== 1 ||
+              !ts.isIdentifier(arg.parameters[0].name) ||
+              arg.parameters[0].initializer ||
+              arg.parameters[0].dotDotDotToken ||
+              arg.modifiers?.length
+            )
+              return lower(arg);
+            const name = arg.parameters[0].name.text;
+            const existing = this.locals.has(name);
+            this.locals.add(name);
+            const body = lower(arg.body);
+            if (!existing) this.locals.delete(name);
+            return { op: 'lambda', value: name, args: [body], loc: locate(arg) };
+          });
+          if (['set', 'add', 'delete'].includes(method.name.text)) this.effects.add('input_mutation');
+          return make('method', [lower(method.expression), ...args], method.name.text);
+        }
+        if (
+          spelling === 'Number.isSafeInteger' &&
+          (predicate ||
+            this.checker.getSymbolAtLocation(method.expression)?.valueDeclaration?.getSourceFile()
+              .hasNoDefaultLib) &&
+          node.arguments.length === 1
+        )
+          return make('safeInteger', [lower(node.arguments[0])]);
+        if (
+          !predicate &&
+          ts.isIdentifier(method.expression) &&
+          method.expression.text === 'Promise' &&
+          this.checker.getSymbolAtLocation(method.expression)?.valueDeclaration?.getSourceFile()
+            .hasNoDefaultLib &&
+          ['resolve', 'reject'].includes(method.name.text) &&
+          ts.isAwaitExpression(node.parent) &&
+          node.arguments.length === 1
+        )
+          return make('call', node.arguments.map(lower), '@Promise.' + method.name.text);
+        if (
+          spelling === 'Array.isArray' &&
+          (predicate ||
+            this.checker.getSymbolAtLocation(method.expression)?.valueDeclaration?.getSourceFile()
+              .hasNoDefaultLib) &&
+          node.arguments.length === 1
+        )
+          return make('isArray', [lower(node.arguments[0])]);
+      }
       if (!spelling) return unsupported('Dynamic call target');
       if (predicate && spelling === 'old' && node.arguments.length === 1)
         return make('old', [lower(node.arguments[0])]);
@@ -277,6 +584,16 @@ class Lowering {
           if (ts.isVariableDeclaration(declaration) && declaration.initializer)
             target = this.resolved.get(declaration.initializer);
           if (target) break;
+        }
+        if (method?.expression.kind === ts.SyntaxKind.ThisKeyword && this.fn.receiver) {
+          const decl = this.checker.getSymbolAtLocation(method.name)?.valueDeclaration;
+          if (decl && ts.isMethodDeclaration(decl) && decl.parent === this.binding.declaration.parent) {
+            target = this.resolved.get(decl);
+            if (target) {
+              this.callees.add(target);
+              return make('call', [lower(method.expression), ...node.arguments.map(lower)], target);
+            }
+          }
         }
         if (target) this.callees.add(target);
         else this.effects.add('foreign');
@@ -307,7 +624,9 @@ class Lowering {
   ): void {
     if (expr.op !== 'call') return;
     const comments = ts.getTrailingCommentRanges(this.sf.text, statement.end) ?? [];
-    const annotation = comments.find((r) => /^\/\/\s*@verify\s+assume:/.test(this.sf.text.slice(r.pos, r.end)));
+    const annotation = comments.find((r) =>
+      /^\/\/\s*@verify\s+assume:/.test(this.sf.text.slice(r.pos, r.end)),
+    );
     if (!annotation) return;
     const scope = this.range(call.getStart(this.sf), annotation.end);
     if (
@@ -369,13 +688,14 @@ class Lowering {
       e.args.forEach(capture);
     };
     capture(claimed);
-    let returns = this.typeAt(call);
+    let returns = this.typeAt(expr.awaited ? call.parent : call);
     if (returns.kind === 'Unknown' && ts.isVariableDeclaration(call.parent) && call.parent.type) {
       returns = this.typeAt(call.parent.type);
     }
     const fn: Fn = {
       name,
       symbol: `${this.result.file}::${name}`,
+      async: expr.awaited,
       language: 'typescript',
       loc,
       params,
@@ -415,14 +735,75 @@ class Lowering {
       this.effects.add('unknown');
       return [{ kind: 'unsupported', loc, reason }];
     };
+    if (ts.isFunctionDeclaration(node) && this.fn.nested?.some((f) => f.symbol === this.resolved.get(node)))
+      return [{ kind: 'pass', loc }];
     if (ts.isBlock(node)) return this.statements(node.statements);
+    if (ts.isBreakStatement(node) && !node.label) return [{ kind: 'break', loc }];
+    if (ts.isContinueStatement(node) && !node.label) return [{ kind: 'continue', loc }];
+    if (ts.isForOfStatement(node)) {
+      const decl = ts.isVariableDeclarationList(node.initializer) && node.initializer.declarations[0];
+      if (
+        !node.awaitModifier &&
+        ts.isVariableDeclarationList(node.initializer) &&
+        node.initializer.flags & ts.NodeFlags.BlockScoped &&
+        decl &&
+        ts.isIdentifier(decl.name) &&
+        !this.shadowed.has(decl.name.text)
+      )
+        return [
+          {
+            kind: 'each',
+            target: decl.name.text,
+            expr: this.expr(node.expression),
+            body: this.statement(node.statement),
+            loc,
+          },
+        ];
+      return unsupported('Unsupported iteration binding or asynchronous iterator');
+    }
     if (ts.isVariableStatement(node)) {
       return node.declarationList.declarations.flatMap((decl) => {
+        if (
+          decl.initializer &&
+          (ts.isArrayBindingPattern(decl.name) || ts.isObjectBindingPattern(decl.name))
+        ) {
+          const temp = '#binding' + decl.pos;
+          const steps: Stmt[] = [{ kind: 'assign', target: temp, expr: this.expr(decl.initializer), loc }];
+          for (const [i, el] of decl.name.elements.entries()) {
+            if (ts.isOmittedExpression(el)) continue;
+            if (
+              !ts.isIdentifier(el.name) ||
+              el.dotDotDotToken ||
+              el.initializer ||
+              (el.propertyName && !ts.isIdentifier(el.propertyName))
+            )
+              return unsupported('Unsupported destructuring default, rest or computed key');
+            const access: Expr = ts.isArrayBindingPattern(decl.name)
+              ? {
+                  op: 'index',
+                  args: [
+                    { op: 'var', value: temp, args: [], loc },
+                    { op: 'float', value: String(i), args: [], loc },
+                  ],
+                  loc,
+                }
+              : {
+                  op: 'field',
+                  args: [{ op: 'var', value: temp, args: [], loc }],
+                  value: el.propertyName?.getText() ?? el.name.text,
+                  loc,
+                };
+            steps.push({ kind: 'assign', target: el.name.text, expr: access, loc: this.nodeLoc(el) });
+          }
+          return steps;
+        }
         if (!ts.isIdentifier(decl.name) || !decl.initializer)
           return unsupported('Unsupported binding or uninitialized declaration');
         const expr = this.expr(decl.initializer);
-        if (ts.isCallExpression(decl.initializer))
-          this.localAssumption(decl.initializer, expr, node, decl.name.text);
+        const initializer = ts.isAwaitExpression(decl.initializer)
+          ? decl.initializer.expression
+          : decl.initializer;
+        if (ts.isCallExpression(initializer)) this.localAssumption(initializer, expr, node, decl.name.text);
         this.effects.add('local_mutation');
         return [{ kind: 'assign', target: decl.name.text, expr, loc: this.nodeLoc(decl) }];
       });
@@ -441,14 +822,14 @@ class Lowering {
       return [
         {
           kind: 'return',
-          expr: node.expression ? this.expr(node.expression) : { op: 'null', args: [], loc },
+          expr: node.expression ? this.expr(node.expression) : { op: 'undefined', args: [], loc },
           loc,
         },
       ];
     if (ts.isThrowStatement(node)) {
       const thrown = node.expression;
       if (
-        ts.isNewExpression(thrown) &&
+        (ts.isNewExpression(thrown) || ts.isCallExpression(thrown)) &&
         ts.isIdentifier(thrown.expression) &&
         ['Error', 'RangeError', 'TypeError', 'ReferenceError', 'SyntaxError'].includes(
           thrown.expression.text,
@@ -456,9 +837,18 @@ class Lowering {
         this.checker
           .getSymbolAtLocation(thrown.expression)
           ?.declarations?.some((d) => d.getSourceFile().hasNoDefaultLib) &&
-        (thrown.arguments ?? []).every((arg) => ts.isStringLiteralLike(arg))
+        (thrown.arguments?.length ?? 0) <= 1
       )
-        return [{ kind: 'raise', reason: thrown.expression.text, loc }];
+        return [
+          ...(thrown.arguments ?? [])
+            .filter((arg) => !ts.isStringLiteralLike(arg))
+            .map((arg) => ({
+              kind: 'expr' as const,
+              expr: { op: 'errorMessage', args: [this.expr(arg)], loc: this.nodeLoc(arg) },
+              loc: this.nodeLoc(arg),
+            })),
+          { kind: 'raise', reason: thrown.expression.text, loc },
+        ];
       return unsupported('Unmodeled thrown value or constructor');
     }
     if (ts.isTryStatement(node))
@@ -494,7 +884,11 @@ class Lowering {
           this.localAssumption(e.right, expr, node, target);
         const root = target.split('.')[0];
         this.effects.add(
-          !this.locals.has(root) ? 'global_state' : target.includes('.') ? 'input_mutation' : 'local_mutation',
+          !this.locals.has(root)
+            ? 'global_state'
+            : target.includes('.')
+              ? 'input_mutation'
+              : 'local_mutation',
         );
         return [{ kind: 'assign', target, expr, loc }];
       }
@@ -518,26 +912,75 @@ class Lowering {
     const body = declaration.body!;
     const collect = (n: ts.Node) => {
       if (ts.isFunctionLike(n)) return;
-      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
+      if ((ts.isVariableDeclaration(n) || ts.isBindingElement(n)) && ts.isIdentifier(n.name)) {
         if (this.locals.has(n.name.text)) this.shadowed.add(n.name.text);
         this.locals.add(n.name.text);
       }
       ts.forEachChild(n, collect);
     };
     collect(body);
+    if (!this.fn.captures && ts.isBlock(body)) {
+      for (const node of body.statements) {
+        if (!ts.isFunctionDeclaration(node) || !node.name || !node.body || this.locals.has(node.name.text))
+          continue;
+        const symbol = this.fn.symbol + '.' + node.name.text + '@' + node.pos;
+        const bindings = new Map(this.resolved).set(node, symbol);
+        const nested = new Lowering(
+          { declaration: node, owner: node, name: node.name.text, symbol },
+          this.result,
+          this.program,
+          bindings,
+        );
+        const captures = new Set<string>();
+        const collectCapture = (ref: ts.Node) => {
+          if (ts.isIdentifier(ref) && this.locals.has(ref.text)) {
+            const decl = this.checker.getSymbolAtLocation(ref)?.valueDeclaration;
+            if (
+              decl &&
+              decl.pos >= declaration.pos &&
+              decl.end <= declaration.end &&
+              !(decl.pos >= node.pos && decl.end <= node.end)
+            )
+              captures.add(ref.text);
+          }
+          ts.forEachChild(ref, collectCapture);
+        };
+        collectCapture(node.body);
+        nested.fn.captures = [...captures];
+        for (const name of captures) nested.locals.add(name);
+        (this.fn.nested ??= []).push(nested.run());
+        // A nested binding is visible only in this function's lexical scope.
+        this.resolved = bindings;
+        this.effects.add(nested.fn.effect);
+        for (const callee of nested.callees) if (callee !== symbol) this.callees.add(callee);
+      }
+    }
+    for (const p of declaration.parameters) {
+      if (!ts.isIdentifier(p.name)) continue;
+      if (p.initializer || p.questionToken) {
+        const value = p.initializer
+          ? this.expr(p.initializer)
+          : { op: 'undefined', args: [], loc: this.nodeLoc(p) };
+        (this.fn.defaults ??= {})[p.name.text] = value;
+      }
+    }
     if (
       declaration.asteriskToken ||
-      declaration.modifiers?.some(
-        (m) => m.kind === ts.SyntaxKind.AsyncKeyword || m.kind === ts.SyntaxKind.Decorator,
-      ) ||
+      declaration.modifiers?.some((m) => m.kind === ts.SyntaxKind.Decorator) ||
       declaration.parameters.some(
-        (p) => !ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken || p.questionToken,
+        (p) =>
+          !ts.isIdentifier(p.name) ||
+          p.dotDotDotToken ||
+          (p.initializer &&
+            !['int', 'float', 'bool', 'str', 'null', 'undefined'].includes(
+              this.fn.defaults![p.name.text].op,
+            )),
       )
     ) {
       this.fn.body = [
         {
           kind: 'unsupported',
-          reason: 'Async, generator, decorated or non-simple function signature',
+          reason: 'Generator, decorator, rest, destructured parameter or nonliteral default',
           loc: this.fn.loc,
         },
       ];

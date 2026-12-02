@@ -115,9 +115,22 @@ export function trustedScope(fn: Fn, ctx: RunContext): TrustedScope {
   };
 }
 
+/**
+ * @contract
+ * verify: proved
+ * ensure result === (target - actual > budget ? 'unmet' : actual >= target ? 'satisfied' : 'accepted_with_downgrade')
+ */
+function gradeEvidence(actual: bigint, target: bigint, budget: bigint): 'satisfied' | 'accepted_with_downgrade' | 'unmet' {
+  if (!withinBudget(actual, target, budget)) return 'unmet';
+  return actual < target ? 'accepted_with_downgrade' : 'satisfied';
+}
+
 /** Compose raw path judgments. Only the backend can establish predicate entailment,
  * argument substitution and coverage at a particular call site. Its scope witness
- * is mandatory for bounded certificates and remains in the exported evidence. */
+ * is mandatory for bounded certificates and remains in the exported evidence.
+ * @contract
+ * ensure result.length === rows.length
+ */
 export function finalizeEvidence(rows: Evidence[], config: Config): Evidence[] {
   const raw = new Map<string, Evidence>();
   for (const row of rows) {
@@ -203,11 +216,10 @@ export function finalizeEvidence(rows: Evidence[], config: Config): Evidence[] {
       policy = insufficient || row.policy_result === 'unmet' ? 'unmet' : 'unknown';
       effective = null;
     } else {
-      const accepted = withinBudget(rank[effective], rank[row.target_level], BigInt(budget));
-      if (!accepted)
+      const grade = gradeEvidence(rank[effective], rank[row.target_level], BigInt(budget));
+      if (grade === 'unmet')
         reasons.add(`Effective ${effective} falls below ${row.target_level} with downgrade budget ${budget}`);
-      if (!accepted || forbidden.length > 0) policy = 'unmet';
-      else policy = rank[effective] < rank[row.target_level] ? 'accepted_with_downgrade' : 'satisfied';
+      policy = forbidden.length ? 'unmet' : grade;
     }
     active.delete(row.claim_id);
     paths.sort(

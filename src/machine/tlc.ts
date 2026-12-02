@@ -7,6 +7,11 @@ import type { Expr } from '../ir.js';
 import type { Graph } from './graph.js';
 import type { Goal, ModuleSpec, Scalar } from './spec.js';
 
+/** @contract
+ * verify: bounded_proved
+ * bounds: terms.length=0..3
+ * ensure result === '<<' + terms.join(', ') + '>>'
+ */
 const tuple = (terms: string[]) => `<<${terms.join(', ')}>>`;
 const tlaValue = (value: Scalar) =>
   typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : JSON.stringify(value);
@@ -100,6 +105,9 @@ export interface TlcResult {
   code: number | string | null;
   stopped?: string;
 }
+/** @contract
+ * ensure !(timeout <= 0) || result.stopped === 'TLC timeout'
+ */
 export async function runTlc(tla: string, cfg: string, timeout: number): Promise<TlcResult> {
   if (timeout <= 0) return { code: null, log: '', stopped: 'TLC timeout' };
   const jar = resolve(

@@ -52,7 +52,7 @@ CLI 读取当前目录的 `veryveri.json`，也支持 `--config FILE`。下面�
 | --- | --- | --- |
 | M1 | `node --test tests/cli.test.mjs` | 对无契约函数执行 CLI，定位零分母，修复后重查并打开修复前的历史反例 |
 | M2 | `npm run acceptance` | 双语提款、零边界变异、拒绝和快照、捕获断言、关闭断言与四条分支 |
-| M3 | `npm run bootstrap` | 对当前仓库使用的降级比较和信任传播函数发送 SMT 查询，再对两份变异副本检查相应性质 |
+| M3 | `npm run bootstrap` | 用 SMT 检查降级与信任规则，在三节点依赖图上穷举运行真实的证据汇总函数，并用变异副本核对反例 |
 | M4 | `node dist/cli.js check examples/machines --out .veryveri/machines --details` | 初态及操作边界、到达步骤、中间状态、逐任务公平性和活性环 |
 | M5 | `npm test` 和 `npm run acceptance` | 前端、后端、证据门控和 CLI 的回归与端到端验收 |
 
@@ -68,6 +68,18 @@ node dist/cli.js show .veryveri/release/snapshot/bootstrap/mutant-budget/report.
 
 `npm run bootstrap` 单独生成可直接打开的 `evidence/bootstrap/` 目录。`tests/acceptance` 中的测试使用临时项目，双语样例还在 Python 与 Node.js 中执行小域输入，独立核对实现的实际输出。[函数验收](tests/acceptance/functions.test.mjs) · [时序验收](tests/acceptance/machines.test.mjs) · [模块语法及模型样例](examples/machines/README.md)
 
+查看本仓库的自检结果：
+
+```sh
+npm run bootstrap
+node dist/cli.js show evidence/bootstrap/finalizer/report.json --claim finalizeEvidence
+node dist/cli.js show evidence/bootstrap/mutant-propagation/report.json --claim finalizeEvidence
+```
+
+静态扫描会给出它在源码里遇到的覆盖缺口。对实际使用的等级判定函数，`show --claim gradeEvidence` 会显示它依赖的预算规则及证明。自举另从归档源码编译并执行 `finalizeEvidence`，穷举三个节点间三条可选前向边、每个节点的三个证据等级、两种输入顺序、三档预算和叶节点是否受信任，共 2,592 组。每组核对所有节点的有效等级、门控结果和信任路径。报告保存输入范围、检查程序和结果。故意丢弃间接路径的副本会给出具体依赖图及预期和实际路径。此项有界结论仅覆盖报告列出的图和配置。
+
+`show --claim` 会按函数名、源码行和证据等级展开已有依赖。若一次调用因被调函数的某条可达路径无法分析而中断，报告还会沿调用列出阻断位置和原因。
+
 协议后端采用设计文档第 12 节保留的直接 TLA+ → TLC 路径。第 13 节的活性用例需要在同一有限模型上切换弱公平性、检查无限行为并还原循环轨迹，TLC 可在同一份规约上提供这三项结果。Lean4 和通用堆分析属于设计文档列出的后续范围。
 
-快照聚焦整型与布尔函数切片、简单记录、可识别的拒绝出口，以及可有限枚举的映射状态。浮点与动态调用保留宿主类型和覆盖信息。复杂堆与别名、未绑定的状态更新、无法解释的异常或超出资源限制的探索可形成 `unknown`。模型输入域来自类型与规约，结论以各条报告列出的范围为准。[完整设计及验收表](docs/DESIGN.md#13-snapshot-验收用例)
+函数验证还支持字符串拼接、IEEE 754 双精度数、有界数组、部分类型守护、局部集合读写、有限循环与递归，以及顺序等待的返回和拒绝。可在规约中用 `bounds: xs.length=0..3` 指定数组长度。每条结论的输入范围、环境假设和剩余缺口都在报告中。[真实函数与反例](docs/analysis-coverage.md) · [当前仓库全部 unknown](evidence/unknowns.csv) · [设计及验收表](docs/DESIGN.md#13-snapshot-验收用例)

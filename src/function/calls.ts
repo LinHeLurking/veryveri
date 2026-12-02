@@ -29,10 +29,11 @@ export interface SummaryFact {
 
 export interface CallSummary {
   fn: Fn;
+  variants?: { types: Map<string, Type>; summary: CallSummary }[];
   facts: SummaryFact[];
   /** Necessary entry predicates for each observed return/reject path. */
   pathInputs?: Map<string, Expr[]>;
-  incompleteInputs?: Expr[][];
+  incompleteInputs?: { inputs: Expr[]; trace: Evidence['coverage_trace'] }[];
   complete: boolean;
   never?: string;
   noReject?: Evidence[];
@@ -53,17 +54,26 @@ export interface CallCase {
   event?: 'reject';
   reason?: string;
   gap?: string;
+  gapTrace?: Evidence['coverage_trace'];
   missing?: string;
   updates?: Map<string, Value>;
 }
 
 type Fact = CallCase['facts'][number];
 
+/** @contract
+ * verify: bounded_proved
+ * bounds: terms.length=0..3
+ * ensure result === (terms.length === 0 ? 'true' : terms.length === 1 ? terms[0] : '(and ' + terms.join(' ') + ')')
+ */
 function and(terms: string[]): string {
   if (terms.length === 0) return 'true';
   return terms.length === 1 ? terms[0] : `(and ${terms.join(' ')})`;
 }
 
+/** @contract
+ * ensure result === (term === 'true' ? 'false' : term === 'false' ? 'true' : '(not ' + term + ')')
+ */
 function not(term: string): string {
   if (term === 'true') return 'false';
   if (term === 'false') return 'true';
@@ -77,6 +87,13 @@ function bounded(ev: Evidence): boolean {
   );
 }
 
+/**
+ * @contract
+ * verify: bounded_proved
+ * bounds: evidence.length=0..2
+ * ensure evidence.length !== 0 || result === false
+ * ensure evidence.length === 0 || evidence[0].completion || result === false
+ */
 function usable(evidence: Evidence[]): boolean {
   return (
     evidence.length > 0 &&
@@ -95,7 +112,11 @@ function premise(term: string, claims: string[], path: string[], provided: strin
   const dependencies = [...new Set(claims)];
   // Even a total certificate can inherit bounded evidence through its own calls.
   const witness = { covered: true, required: and(path), provided };
-  return { term, dependencies, dependency_scopes: Object.fromEntries(dependencies.map((id) => [id, witness])) };
+  return {
+    term,
+    dependencies,
+    dependency_scopes: Object.fromEntries(dependencies.map((id) => [id, witness])),
+  };
 }
 
 function withFacts(conditions: string[], facts: Fact[]): string[] {
@@ -127,6 +148,11 @@ function integerTerm(n: number): string {
 function boundDomain(bounds: CallSummary['bounds'], entry: Map<string, Value>): string | undefined {
   const conditions: string[] = [];
   for (const [key, [lo, hi]] of Object.entries(bounds)) {
+    const seq = key.endsWith('.length') ? readPath(entry, key.slice(0, -7)).items : undefined;
+    if (seq) {
+      if (seq.length < lo || seq.length > hi) return 'false';
+      continue;
+    }
     const value = readPath(entry, key);
     if (value.sort !== 'Int' || !value.term) return undefined;
     conditions.push(`(<= ${integerTerm(lo)} ${value.term} ${integerTerm(hi)})`);
@@ -138,6 +164,24 @@ function boundDomain(bounds: CallSummary['bounds'], entry: Map<string, Value>): 
 // literal-typed parameter cannot be instantiated with an arbitrary string.
 function typeDomain(value: Value, type: Type, loc: Loc): string | undefined {
   if (value.gap) return undefined;
+  if (type.kind === 'Null' || type.kind === 'Undefined')
+    return value.type?.kind === type.kind ? 'true' : undefined;
+  if (type.kind === 'Seq' && value.items && (type.elements || type.items.length === 1)) {
+    if (value.items.some((item) => item.hole)) return undefined;
+    if (type.length !== undefined && value.items.length !== type.length) return 'false';
+    const domains = value.items.map((item, i) => typeDomain(item, type.elements?.[i] ?? type.items[0], loc));
+    return domains.some((x) => x === undefined)
+      ? undefined
+      : and(domains.filter((x): x is string => x !== undefined && x !== 'true'));
+  }
+  if (type.kind === 'Option' || type.kind === 'Union') {
+    if (type.kind === 'Option' && (type.absent ?? ['Null']).some((k) => k === value.type?.kind))
+      return 'true';
+    const cases = type.items
+      .map((t) => typeDomain(value, t, loc))
+      .filter((t): t is string => t !== undefined);
+    return cases.includes('true') ? 'true' : cases.length ? '(or ' + cases.join(' ') + ')' : undefined;
+  }
   if (type.kind === 'Record') {
     if (!value.fields) return undefined;
     const terms: string[] = [];
@@ -254,6 +298,10 @@ function postState(summary: CallSummary, e: Expr, entry: Map<string, Value>, svc
     const receivers = new Set<Value['fields']>();
     for (const [index, param] of summary.fn.params.entries()) {
       const actual = entry.get(param.name)!;
+      if (actual.items || actual.sequenceLength || actual.entries) {
+        gap = 'Unmodeled collection effects at ' + summary.fn.symbol + ' on ' + param.name;
+        continue;
+      }
       if (!actual.fields || actual.type?.kind !== 'Record') continue;
       if (actual.type.mutable && receivers.has(actual.fields)) {
         gap = `Aliased mutable arguments at call to ${summary.fn.symbol}`;
@@ -262,7 +310,7 @@ function postState(summary: CallSummary, e: Expr, entry: Map<string, Value>, svc
       receivers.add(actual.fields);
       const callerPath = pathName(e.args[index]);
       for (const [key, field] of Object.entries(actual.fields)) {
-        if (field.fields) {
+        if (field.fields || field.items || field.sequenceLength || field.entries) {
           gap = `Unsupported nested heap effects at ${summary.fn.symbol} argument ${param.name}.${key}`;
           continue;
         }
@@ -305,15 +353,59 @@ export async function applyCall(
   svc: CallServices,
 ): Promise<CallCase[]> {
   const symbol = String(e.value);
-  const summary = svc.resolve(symbol);
-  const value = svc.terms.fresh(summary?.fn.returns ?? { kind: 'Opaque' }, `call_${symbol}`);
-  const gapCase = (gap: string, conditions: string[] = []): CallCase => ({ value, conditions, facts: [], gap });
-  if (!summary) return [gapCase(`OpaqueCall ${symbol}: no verified summary`)];
-  const { fn } = summary;
+  const initialSummary = svc.resolve(symbol);
+  let selected = initialSummary;
+  const value = svc.terms.fresh(initialSummary?.fn.returns ?? { kind: 'Opaque' }, `call_${symbol}`);
+  const gapCase = (gap: string, conditions: string[] = []): CallCase => ({
+    value,
+    conditions,
+    facts: [],
+    gap,
+  });
+  if (!initialSummary) return [gapCase(`OpaqueCall ${symbol}: no verified summary`)];
+  const { fn } = initialSummary;
+  if (Boolean(fn.async) !== Boolean(e.awaited))
+    return [gapCase('Unsupported promise consumption at ' + fn.symbol)];
+  if (e.argNames || fn.defaults) {
+    const names = e.argNames ?? fn.params.slice(0, args.length).map((p) => p.name);
+    if (names.length !== args.length) return [gapCase('Argument count mismatch for ' + fn.symbol)];
+    const actuals = new Map(names.map((name, i) => [name, { value: args[i], expr: e.args[i] }]));
+    const expressions: Expr[] = [];
+    const bound: Value[] = [];
+    for (const param of fn.params) {
+      const actual = actuals.get(param.name);
+      const def = fn.defaults?.[param.name];
+      if (def && (!actual || (fn.language === 'typescript' && actual.value.type?.kind === 'Undefined'))) {
+        const value = evalExpr(def, new Map(), new Map());
+        expressions.push(def);
+        bound.push(value);
+      } else if (actual) {
+        expressions.push(actual.expr);
+        bound.push(actual.value);
+      } else return [gapCase('Missing argument ' + param.name + ' at ' + fn.symbol)];
+    }
+    args = bound;
+    e = { ...e, args: expressions };
+  }
   if (args.length !== fn.params.length) return [gapCase(`Argument count mismatch for ${fn.symbol}`)];
   const entry = new Map(fn.params.map((p, i) => [p.name, args[i]] as const));
+  if (initialSummary.variants) {
+    const matches = initialSummary.variants.filter(({ types }) =>
+      [...types].every(([key, type]) => {
+        const actual = entry.get(key)!;
+        if (type.kind === 'Seq') return !!actual.items && actual.items.length === type.length;
+        if (type.kind === 'Literal' || type.kind === 'Record')
+          return JSON.stringify(actual.type) === JSON.stringify(type);
+        return actual.sort === type.kind || actual.type?.kind === type.kind;
+      }),
+    );
+    if (matches.length !== 1) return [gapCase('No unique verified input shape at ' + fn.symbol)];
+    selected = matches[0].summary;
+  }
+  const summary = selected!;
   const types = fn.params.map((p, i) => typeDomain(args[i], p.type, e.loc));
-  if (types.some((t) => t === undefined)) return [gapCase(`Unverified argument type at call to ${fn.symbol}`)];
+  if (types.some((t) => t === undefined))
+    return [gapCase(`Unverified argument type at call to ${fn.symbol}`)];
   const typeCondition = and(types.filter((t): t is string => t !== undefined && t !== 'true'));
   const requires = fn.clauses
     .filter((c) => c.kind === 'require')
@@ -398,7 +490,9 @@ export async function applyCall(
     if (event === 'return') current.set('result', value);
     const fullPath = [...path, ...conditions];
     for (const fact of summary.facts.filter((f) => f.event === event)) {
-      const valid = fact.evidence.filter((ev) => usable([ev]) && (covered || !(boundedSummary || bounded(ev))));
+      const valid = fact.evidence.filter(
+        (ev) => usable([ev]) && (covered || !(boundedSummary || bounded(ev))),
+      );
       if (!valid.length) continue;
       const v = purePredicate(fact.expr, current, entry);
       if (!v.term) continue;
@@ -475,14 +569,14 @@ export async function applyCall(
         for (const reason of possible) results.push(eventCase('reject', normalInput, covered, reason));
       }
       if (!summary.complete && inSummary) {
-        for (const possibleGap of summary.incompleteInputs ?? [[]]) {
-          const when = inputCondition(possibleGap);
-          results.push(
-            gapCase(
-              `Incomplete call summary for ${fn.symbol}`,
-              when === 'true' ? normalInput : [...normalInput, when],
-            ),
+        for (const possibleGap of summary.incompleteInputs ?? [{ inputs: [], trace: undefined }]) {
+          const when = inputCondition(possibleGap.inputs);
+          const blocked = gapCase(
+            `Incomplete call summary for ${fn.symbol}`,
+            when === 'true' ? normalInput : [...normalInput, when],
           );
+          blocked.gapTrace = possibleGap.trace;
+          results.push(blocked);
         }
       }
     }
@@ -525,7 +619,10 @@ export async function applyCall(
     const unspecified = allowed === 'true' ? invalid : [...invalid, allowed];
     if (await reachable(unspecified))
       results.push(
-        gapCase(`Behavior outside the preconditions of ${fn.symbol} has no rejection certificate`, unspecified),
+        gapCase(
+          `Behavior outside the preconditions of ${fn.symbol} has no rejection certificate`,
+          unspecified,
+        ),
       );
   }
   return results;
