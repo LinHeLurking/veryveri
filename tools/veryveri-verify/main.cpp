@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "core/analysis/Guards.h"
+#include "core/proofs/CallSites.h"
 #include "core/proofs/DomainBounds.h"
 #include "core/proofs/TheoremIndex.h"
 #include "core/analysis/Preconditions.h"
@@ -619,7 +620,9 @@ Evidence toEvidence(const Claim &claim, const BackendResult &result,
 json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
                          const std::vector<Evidence> &evidence,
                          StringRef moduleDigest,
-                         const proofs::TheoremIndex &theorems) {
+                         const proofs::TheoremIndex &theorems,
+                         const std::vector<std::vector<proofs::CallSiteFact>>
+                             &callSiteFacts) {
   json::Array claims;
   size_t failed = 0;
   for (size_t index = 0; index < outcomes.size(); ++index) {
@@ -691,6 +694,29 @@ json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
                                           {"verdict", path.verdict},
                                           {"conditions", strings(path.conditions)},
                                           {"callees", strings(path.callees)}});
+           return array;
+         }()},
+        // What each call in this claim's function needs from the path that
+        // reaches it, with the callee's clauses substituted by the actual
+        // arguments.
+        {"call_sites", [&] {
+           auto strings = [](const std::vector<std::string> &items) {
+             json::Array values;
+             for (const std::string &item : items)
+               values.push_back(item);
+             return values;
+           };
+           json::Array array;
+           for (const proofs::CallSiteFact &site :
+                callSiteFacts[index])
+             array.push_back(json::Object{
+                 {"callee", site.callee},
+                 {"line", static_cast<int64_t>(site.line)},
+                 {"column", static_cast<int64_t>(site.column)},
+                 {"premises", strings(site.premises)},
+                 {"established", site.established},
+                 {"reason", site.reason},
+             });
            return array;
          }()},
         {"assumptions", [&] {
@@ -899,6 +925,18 @@ int run() {
       break;
   }
 
+  // Call-site facts are computed once, next to the module they describe.
+  std::vector<std::vector<proofs::CallSiteFact>> callSiteFacts;
+  callSiteFacts.reserve(outcomes.size());
+  for (const ClaimOutcome &outcome : outcomes) {
+    auto function = module->lookupSymbol<FuncOp>(outcome.claim.function);
+    if (!function || function.isExternal()) {
+      callSiteFacts.emplace_back();
+      continue;
+    }
+    callSiteFacts.push_back(proofs::analyzeCallSites(function));
+  }
+
   std::vector<Evidence> evidence;
   for (const ClaimOutcome &outcome : outcomes) {
     const Claim &claim = outcome.claim;
@@ -983,7 +1021,8 @@ int run() {
       errs() << "veryveri-verify: cannot write report: " << ec.message() << "\n";
       return 2;
     }
-    report << reportToJSON(outcomes, evidence, moduleDigest, theorems);
+    report << reportToJSON(outcomes, evidence, moduleDigest, theorems,
+                           callSiteFacts);
   }
 
   // A contradictory published pair is a defect in the run itself, not a claim

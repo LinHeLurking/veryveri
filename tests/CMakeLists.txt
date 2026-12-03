@@ -100,6 +100,10 @@ add_test(NAME vv-guards COMMAND vv-guards-test)
 add_test(NAME vv-runtime-checked
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
 
+# A call site's premise: the callee's clause with the actual arguments.
+add_test(NAME vv-callsites
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/callsite-check.sh $<TARGET_FILE:veryveri-verify>)
+
 # A bounded conclusion is inherited only inside the range it states.
 add_test(NAME vv-bounded-scope
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/bounded-scope-check.sh $<TARGET_FILE:veryveri-verify>)
