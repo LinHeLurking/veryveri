@@ -218,6 +218,76 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
     }
   });
 
+  // A model contributes one claim per invariant and per temporal goal.  The
+  // task names the model and its declared operations; the backend reads the
+  // module for their bodies, so the atomicity premise and the operation set
+  // stay attached to what was actually declared.
+  module.walk([&](ModelOp model) {
+    std::vector<std::string> operations;
+    std::vector<std::string> environment;
+    for (Operation &entry : model.getBody().front().without_terminator()) {
+      if (auto operation = dyn_cast<OperationOp>(entry))
+        operations.push_back(operation.getCallee().str());
+      else if (auto action = dyn_cast<EnvActionOp>(entry))
+        environment.push_back(action.getSymName().str());
+    }
+
+    auto addTemporal = [&](std::string id, StringRef property,
+                           SourceRange origin, std::string scope) {
+      Claim claim;
+      claim.id = model.getSymName().str() + "#" + id;
+      claim.origin = origin;
+      claim.function = model.getSymName().str();
+      claim.target = levelAttr(model, "vv.target", target);
+      claim.maxDowngrade = intAttr(model, "vv.max_downgrade", maxDowngrade);
+      claim.domain = scope;
+      claim.predicate = property.str();
+
+      Task task;
+      task.header.claimId = claim.id;
+      task.header.sourceDigest = sourceDigest.str();
+      task.header.moduleDigest = moduleDigest.str();
+      task.header.origin = claim.origin;
+      task.header.domain = claim.domain;
+      task.header.exit = ExitKind::Exit;
+      task.header.limits.timeoutMs = intAttr(model, "vv.timeout_ms", 15000);
+      task.header.limits.maxStates = intAttr(model, "vv.max_states", 100000);
+      task.header.limits.maxDepth = intAttr(model, "vv.max_depth", 100);
+      task.kind = TaskKind::Temporal;
+
+      TemporalPayload payload;
+      payload.model = model.getSymName().str();
+      payload.initial = "init@" + std::to_string(
+                                     rangeOf(model.getLoc()).startLine);
+      payload.operations = operations;
+      payload.environmentActions = environment;
+      payload.property = property.str();
+      task.temporal = std::move(payload);
+
+      claim.task = std::move(task);
+      claims.push_back(std::move(claim));
+    };
+
+    unsigned invariantIndex = 0;
+    for (Operation &entry : model.getBody().front().without_terminator()) {
+      if (auto invariant = dyn_cast<InvariantOp>(entry)) {
+        ++invariantIndex;
+        std::string scope = "reachable states of " +
+                            model.getSymName().str() + " through " +
+                            std::to_string(operations.size()) +
+                            " declared operation(s)";
+        addTemporal("invariant" + std::to_string(invariantIndex) + "-" +
+                        invariant.getName().str(),
+                    invariant.getName(), rangeOf(invariant.getLoc()), scope);
+      } else if (auto temporal = dyn_cast<TemporalOp>(entry)) {
+        addTemporal("temporal-" + temporal.getName().str() + "-" +
+                        temporal.getKind().str(),
+                    temporal.getName(), rangeOf(temporal.getLoc()),
+                    "temporal goal over " + model.getSymName().str());
+      }
+    }
+  });
+
   return claims;
 }
 

@@ -27,3 +27,8 @@ add_test(NAME vv-library COMMAND vv-library-test)
 # results, evidence composition and exit codes.
 add_test(NAME vv-driver-e2e
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/driver-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# Model claims: invariants and temporal goals become bounded tasks that name
+# the declared operations.
+add_test(NAME vv-model-e2e
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/model-check.sh $<TARGET_FILE:veryveri-verify>)
