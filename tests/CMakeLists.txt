@@ -12,3 +12,8 @@ add_test(NAME vv-ir-invalid-ensure
 add_executable(vv-protocol-test unit/protocol-test.cpp)
 target_link_libraries(vv-protocol-test PRIVATE VeryVeriVerification)
 add_test(NAME vv-protocol COMMAND vv-protocol-test)
+
+# Gating checks: strength, downgrade budget and trust are separate judgments.
+add_executable(vv-evidence-test unit/evidence-test.cpp)
+target_link_libraries(vv-evidence-test PRIVATE VeryVeriEvidence)
+add_test(NAME vv-evidence COMMAND vv-evidence-test)
