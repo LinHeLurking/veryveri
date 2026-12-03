@@ -100,6 +100,10 @@ add_test(NAME vv-guards COMMAND vv-guards-test)
 add_test(NAME vv-runtime-checked
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
 
+# The acceptance map must point at checks that exist.
+add_test(NAME vv-acceptance-map
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/acceptance-map.sh)
+
 # A rejection leaves the state its contract says it leaves.
 if(TARGET veryveri-lean)
   add_test(NAME vv-reject-state
