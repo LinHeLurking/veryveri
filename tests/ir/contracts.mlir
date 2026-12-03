@@ -25,7 +25,7 @@ func.func @rejecting(%value: !vv.int) {
 func.func @records(%rows: !vv.seq<!vv.record<id: !vv.string>>) -> !vv.seq<!vv.int> {
   %ids = vv.call @ids(%rows) : (!vv.seq<!vv.record<id: !vv.string>>) -> !vv.seq<!vv.int>
   %note = vv.opaque_call "native.batch"(%rows) {local_contract = "pure"} : (!vv.seq<!vv.record<id: !vv.string>>) -> !vv.seq<!vv.int>
-  vv.trust_scope attributes {reason = "reviewed", audit_status = "approved", audit_digest = "sha256:0"} {
+  vv.trust_scope attributes {contract = "ensure normalized(result)", reason = "reviewed", audit_status = "approved", audit_digest = "sha256:0"} {
     vv.yield
   }
   %gap = vv.unsupported {what = "dynamic dispatch"} : !vv.map<!vv.string, !vv.int>

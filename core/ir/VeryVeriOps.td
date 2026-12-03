@@ -241,8 +241,11 @@ def VeryVeri_TrustScopeOp : VeryVeri_Op<"trust_scope", [
     trust boundary, never as proof: consumers inherit it as an explicit
     assumption and the evidence keeps its source location and audit digest.
   }];
-  let arguments = (ins StrAttr:$reason, StrAttr:$audit_status,
-                   OptionalAttr<StrAttr>:$audit_digest);
+  let arguments = (ins
+      StrAttr:$contract,        // what the developer vouches for
+      StrAttr:$reason,          // why the boundary exists
+      StrAttr:$audit_status,
+      OptionalAttr<StrAttr>:$audit_digest);
   let regions = (region SizedRegion<1>:$body);
   let assemblyFormat = "attr-dict-with-keyword $body";
 }

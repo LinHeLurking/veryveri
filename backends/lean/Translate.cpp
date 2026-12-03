@@ -1606,7 +1606,11 @@ bool Compiler::compileOp(Operation *op) {
     entry.auditStatus = trust.getAuditStatus().str();
     if (auto digest = trust.getAuditDigest())
       entry.digest = digest->str();
-    entry.contract = trust.getReason().str();
+    // `vv.trust_scope` carries one developer text (`reason`): it is both the
+    // contract that was vouched for and the reason the scope exists, so the two
+    // protocol fields hold the same words until the op grows a separate
+    // contract attribute.  The analysis only reads the audit state and digest.
+    entry.contract = trust.getContract().str();
     st.trustedScopes.push_back(std::move(entry));
     return true;
   }
