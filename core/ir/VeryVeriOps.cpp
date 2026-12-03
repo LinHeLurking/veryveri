@@ -239,6 +239,98 @@ LogicalResult QuantifyOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// Sequence construction and folds
+//===----------------------------------------------------------------------===//
+
+LogicalResult SeqEmptyOp::verify() {
+  if (!isa<SeqType>(getResult().getType()))
+    return emitOpError() << "produces " << getResult().getType()
+                         << ", expected a sequence";
+  return success();
+}
+
+LogicalResult SeqAppendOp::verify() {
+  auto sequence = dyn_cast<SeqType>(getSequence().getType());
+  if (!sequence)
+    return emitOpError() << "appends to " << getSequence().getType()
+                         << ", expected a sequence";
+  if (sequence.getElementType() != getElement().getType())
+    return emitOpError() << "sequence holds " << sequence.getElementType()
+                         << ", cannot append " << getElement().getType();
+  return success();
+}
+
+ParseResult FoldOp::parse(OpAsmParser &parser, OperationState &result) {
+  OpAsmParser::UnresolvedOperand sequence, init;
+  Type sequenceType, accumulatorType, resultType;
+  if (parser.parseOperand(sequence) || parser.parseComma() ||
+      parser.parseOperand(init) ||
+      parser.parseOptionalAttrDict(result.attributes) ||
+      parser.parseColonType(sequenceType) || parser.parseComma() ||
+      parser.parseType(accumulatorType) || parser.parseArrow() ||
+      parser.parseType(resultType))
+    return failure();
+  if (parser.resolveOperand(sequence, sequenceType, result.operands) ||
+      parser.resolveOperand(init, accumulatorType, result.operands))
+    return failure();
+
+  auto seq = dyn_cast<SeqType>(sequenceType);
+  if (!seq)
+    return parser.emitError(parser.getCurrentLocation())
+           << "expects a sequence to fold over, got " << sequenceType;
+  result.addTypes(resultType);
+
+  OpAsmParser::Argument element, accumulator;
+  element.type = seq.getElementType();
+  accumulator.type = accumulatorType;
+  Region *body = result.addRegion();
+  if (parser.parseRegion(*body, {element, accumulator}))
+    return failure();
+  return success();
+}
+
+void FoldOp::print(OpAsmPrinter &printer) {
+  printer << ' ' << getSequence() << ", " << getInit();
+  printer.printOptionalAttrDict(getOperation()->getAttrs());
+  printer << " : " << getSequence().getType() << ", " << getInit().getType()
+          << " -> " << getResult().getType() << ' ';
+  printer.printRegion(getBody(), /*printEntryBlockArgs=*/true);
+}
+
+LogicalResult FoldOp::verify() {
+  auto sequence = dyn_cast<SeqType>(getSequence().getType());
+  if (!sequence)
+    return emitOpError() << "folds over " << getSequence().getType()
+                         << ", expected a sequence";
+  Type accumulator = getInit().getType();
+  if (getResult().getType() != accumulator)
+    return emitOpError() << "starts from " << accumulator << " but produces "
+                         << getResult().getType();
+
+  Block &entry = getBody().front();
+  if (entry.getNumArguments() != 2)
+    return emitOpError()
+           << "expects the body to bind the element and the accumulator, got "
+           << entry.getNumArguments() << " block arguments";
+  if (entry.getArgument(0).getType() != sequence.getElementType())
+    return emitOpError() << "binds the element as "
+                         << entry.getArgument(0).getType()
+                         << " but the sequence holds "
+                         << sequence.getElementType();
+  if (entry.getArgument(1).getType() != accumulator)
+    return emitOpError() << "binds the accumulator as "
+                         << entry.getArgument(1).getType()
+                         << " but it starts from " << accumulator;
+
+  auto yield = dyn_cast<YieldOp>(entry.getTerminator());
+  if (!yield || yield.getValues().size() != 1 ||
+      yield.getValues().front().getType() != accumulator)
+    return emitOpError() << "expects the body to yield the next accumulator of "
+                         << "type " << accumulator;
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // EnsureOp
 //===----------------------------------------------------------------------===//
 

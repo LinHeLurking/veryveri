@@ -54,6 +54,25 @@ func.func @shapes(%rows: !vv.seq<!vv.record<id: !vv.string, amount: !vv.int>>,
   return %same : i1
 }
 
+// A sequence is a value: it is built from the empty sequence by appends, and a
+// loop that carries one value over it is a fold.
+func.func @weakest(%levels: !vv.seq<!vv.int>, %own: !vv.int) -> !vv.int {
+  %none = vv.seq.empty : !vv.seq<!vv.int>
+  %one = vv.seq.append %none, %own : !vv.seq<!vv.int>, !vv.int
+  %count = vv.len %one : !vv.seq<!vv.int>
+  %least = vv.fold %levels, %own {binder = "dependency"} : !vv.seq<!vv.int>, !vv.int -> !vv.int {
+  ^bb0(%dependency: !vv.int, %effective: !vv.int):
+    %weaker = vv.cmp %dependency, %effective {predicate = "slt"} : !vv.int, !vv.int
+    %next = scf.if %weaker -> (!vv.int) {
+      scf.yield %dependency : !vv.int
+    } else {
+      scf.yield %effective : !vv.int
+    }
+    vv.yield %next : !vv.int
+  }
+  return %least : !vv.int
+}
+
 vv.model @ledger : !vv.record<debit: !vv.int, credit: !vv.int> {
   vv.init {
     %one = vv.int.const 1

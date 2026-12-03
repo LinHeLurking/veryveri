@@ -142,6 +142,52 @@ def VeryVeri_QuantifyOp : VeryVeri_Op<"quantify", [
   let hasVerifier = 1;
 }
 
+def VeryVeri_SeqEmptyOp : VeryVeri_PureOp<"seq.empty"> {
+  let summary = "The empty sequence of an element type";
+  let description = [{
+    A default-constructed `std::vector<T>` and a Python `[]` both start here.
+    The element type comes from the result type, so an empty sequence is never
+    untyped.
+  }];
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "attr-dict `:` type($result)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_SeqAppendOp : VeryVeri_PureOp<"seq.append", [
+    AllTypesMatch<["sequence", "result"]>]> {
+  let summary = "A sequence extended by one element at the end";
+  let description = [{
+    Sequences are values: `push_back` and `list.append` produce a new sequence
+    and the frontend rebinds the variable.  Mutation through an alias is not
+    expressed by this operation; a frontend that cannot rule it out reports a
+    gap instead.
+  }];
+  let arguments = (ins AnyType:$sequence, AnyType:$element);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$sequence `,` $element attr-dict `:` type($sequence) `,` type($element)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_FoldOp : VeryVeri_Op<"fold", [
+    RecursiveMemoryEffects, SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "Left fold of a finite sequence with one accumulator";
+  let description = [{
+    The body runs once per element, in order, and yields the next accumulator.
+    This is the meaning of a `for element in sequence` loop whose only carried
+    state is one value and which does not leave the loop early.  It is a total
+    operation on a finite sequence, so it needs no loop invariant: a backend
+    models it by recursion on the sequence.  A loop with an early exit, several
+    carried values or an effect in its body is not a fold and stays a gap.
+    `binder` names the element in the source for diagnostics.
+  }];
+  let arguments = (ins AnyType:$sequence, AnyType:$init, StrAttr:$binder);
+  let results = (outs AnyType:$result);
+  let regions = (region SizedRegion<1>:$body);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Contract and observation points
 //===----------------------------------------------------------------------===//
