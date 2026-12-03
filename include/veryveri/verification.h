@@ -103,6 +103,10 @@ struct RunOptions {
   std::string verifyCommand;
   /// Compilation database used to parse the registered translation units.
   std::string compileDb = "compile_commands.json";
+  /// Print the full detail of every claim, not only the ones that failed:
+  /// scope, per-path conditions and callee chains, the premises a proof rests
+  /// on and the trust boundaries it depends on.
+  bool verbose = false;
   std::ostream *out = nullptr;
 };
 

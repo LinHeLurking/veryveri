@@ -206,6 +206,9 @@ int run(int argc, char **argv, const RunOptions &options) {
       return 2;
   }
 
+  bool verbose = options.verbose ||
+                 std::getenv("VERYVERI_VERBOSE") != nullptr;
+
   // 3. Present the report, one line per claim, in registration order.
   std::string reportPath = reportDir + "/report.json";
   auto buffer = MemoryBuffer::getFile(reportPath);
@@ -245,6 +248,47 @@ int run(int argc, char **argv, const RunOptions &options) {
       out << "  effective=" << *effective;
     out << '\n';
 
+    // A reader deciding whether to trust a verdict needs the same facts the
+    // report holds: where the claim lives, which paths were decided, what the
+    // conclusion rests on and which boundaries it trusts.  Failures always
+    // show it; a passing claim shows it too when the run asked for detail.
+    bool detail = verbose || !passed;
+    if (detail) {
+      if (auto scope = entry->getString("scope"); scope && !scope->empty())
+        out << "           scope: " << *scope << '\n';
+      if (auto *paths = entry->getArray("paths"))
+        for (const json::Value &path : *paths) {
+          auto *finding = path.getAsObject();
+          if (!finding)
+            continue;
+          out << "           path " << finding->getString("verdict").value_or("?")
+              << ": " << finding->getString("description").value_or("") << '\n';
+          if (auto *callees = finding->getArray("callees")) {
+            std::string chain;
+            for (const json::Value &callee : *callees)
+              if (auto name = callee.getAsString()) {
+                if (!chain.empty())
+                  chain += " -> ";
+                chain += name->str();
+              }
+            if (!chain.empty())
+              out << "             through: " << chain << '\n';
+          }
+        }
+      if (auto *assumptions = entry->getArray("assumptions"))
+        for (const json::Value &assumption : *assumptions)
+          if (auto text = assumption.getAsString())
+            out << "           assumes: " << *text << '\n';
+      if (auto *risks = entry->getArray("risk_paths"))
+        for (const json::Value &risk : *risks)
+          if (auto text = risk.getAsString())
+            out << "           trusts: " << *text << '\n';
+    }
+
+    if (auto *gaps = entry->getArray("coverage_gaps"))
+      for (const json::Value &gap : *gaps)
+        if (auto text = gap.getAsString())
+          out << "           gap: " << *text << '\n';
     if (auto *obligations = entry->getArray("obligations"))
       for (const json::Value &obligation : *obligations)
         if (auto text = obligation.getAsString())

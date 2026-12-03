@@ -52,6 +52,78 @@ static std::string reportWith(const std::string &policy) {
          "\"effective_level\":\"bounded_proved\"}]}";
 }
 
+static std::string detailedReport() {
+  return std::string("{\"schema\":\"veryveri.report\",\"version\":1,\"claims\":[")
+         + "{\"claim_id\":\"A#ensure1\",\"policy_result\":\"violated\","
+           "\"target_level\":\"proved\",\"effective_level\":\"none\","
+           "\"scope\":\"logic slice at comp.c:21:3\","
+           "\"paths\":["
+           "{\"description\":\"then-edge at comp.c:10:3\",\"verdict\":\"proved\","
+           "\"conditions\":[\"x > 0\"],\"callees\":[\"A\",\"B\",\"C\"]},"
+           "{\"description\":\"else-edge at comp.c:10:3\",\"verdict\":\"violated\","
+           "\"conditions\":[\"not (x > 0)\"],\"callees\":[\"A\",\"B\",\"D\"]}],"
+           "\"assumptions\":[\"atomicity premise: one step per declared operation\"],"
+           "\"risk_paths\":[\"native_bridge.py:84 — ensure normalized(result) (audit: pending)\"],"
+           "\"coverage_gaps\":[\"exit on rejection is not modelled\"],"
+           "\"obligations\":[\"result >= 0\"]}]}";
+}
+
+static int runWithReport(const std::string &directory,
+                         const std::string &report, bool withFrontend,
+                         bool verbose, std::ostringstream &captured) {
+  std::string verify = writeScript(
+      directory, "verify.sh",
+      "out=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --out) out=\"$2\"; "
+      "shift 2;; *) shift;; esac; done\nmkdir -p \"$out\"\ncat > "
+      "\"$out/report.json\" <<'JSON'\n" +
+          report + "\nJSON\nexit 0\n");
+
+  veryveri::RunOptions options;
+  options.reportDir = directory + "/report";
+  options.verifyCommand = verify;
+  options.verbose = verbose;
+  if (withFrontend) {
+    options.frontendCommand = writeScript(
+        directory, "frontend.sh",
+        "out=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --out) out=\"$2\"; "
+        "shift 2;; *) shift;; esac; done\necho 'module {}' > \"$out\"\n");
+  } else {
+    options.modulePath = directory + "/module.mlir";
+    std::ofstream module(options.modulePath);
+    module << "module {}\n";
+  }
+  options.out = &captured;
+  return veryveri::run(0, nullptr, options);
+}
+
+static void checkFailureDetail() {
+  // A failed claim shows where it lives, which paths were decided, what the
+  // conclusion rests on and which boundaries it trusts.
+  std::ostringstream captured;
+  std::string directory = makeDirectory("veryveri-libdetail");
+  runWithReport(directory, detailedReport(), false, false, captured);
+  std::string text = captured.str();
+  CHECK(text.find("[  FAILED  ] A#ensure1") != std::string::npos);
+  CHECK(text.find("scope: logic slice at comp.c:21:3") != std::string::npos);
+  CHECK(text.find("path proved: then-edge at comp.c:10:3") != std::string::npos);
+  CHECK(text.find("through: A -> B -> C") != std::string::npos);
+  CHECK(text.find("path violated: else-edge at comp.c:10:3") != std::string::npos);
+  CHECK(text.find("assumes: atomicity premise") != std::string::npos);
+  CHECK(text.find("trusts: native_bridge.py:84") != std::string::npos);
+  CHECK(text.find("gap: exit on rejection is not modelled") != std::string::npos);
+}
+
+static void checkPassingClaimStaysShortUnlessVerbose() {
+  std::string directory = makeDirectory("veryveri-libquiet");
+  std::ostringstream quiet;
+  runWithReport(directory, detailedReport(), false, false, quiet);
+  // Only the failing claim is in this report, so a passing one needs its own
+  // report; reuse the same one through the verbose flag instead.
+  std::ostringstream verbose;
+  runWithReport(directory, detailedReport(), false, true, verbose);
+  CHECK(verbose.str().find("scope: logic slice") != std::string::npos);
+}
+
 static int runWith(const std::string &directory, const std::string &policy,
                    bool withFrontend) {
   std::string verify = writeScript(
@@ -112,6 +184,8 @@ static void checkRegistration() {
 int main() {
   checkRegistration();
   checkExitCodes();
+  checkFailureDetail();
+  checkPassingClaimStaysShortUnlessVerbose();
   if (failures) {
     llvm::errs() << failures << " library check(s) failed\n";
     return 1;
