@@ -6,6 +6,7 @@
 include "VeryVeriDialect.td"
 include "VeryVeriTypes.td"
 include "mlir/IR/OpBase.td"
+include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/CallInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/ControlFlowInterfaces.td"
@@ -261,6 +262,86 @@ def VeryVeri_OpaqueCallOp : VeryVeri_Op<"opaque_call", [MemoryEffects<[MemRead, 
                    OptionalAttr<StrAttr>:$local_contract);
   let results = (outs Variadic<AnyType>:$results);
   let assemblyFormat = "$symbol `(` $operands `)` attr-dict `:` functional-type($operands, $results)";
+}
+
+//===----------------------------------------------------------------------===//
+// Finite-state models
+//===----------------------------------------------------------------------===//
+
+def VeryVeri_ModelOp : VeryVeri_Op<"model", [
+    Symbol, SymbolTable, SingleBlockImplicitTerminator<"YieldOp">,
+    IsolatedFromAbove, RecursiveMemoryEffects]> {
+  let summary = "A finite-state model built from declared operations";
+  let description = [{
+    A model names its state schema once and contains the initial state, the
+    declared atomic operations, environment actions, invariants and temporal
+    goals.  Scheduling semantics are not a per-model choice: the runtime's weak
+    fairness is the same for every project, so it is not an attribute here.
+  }];
+  let arguments = (ins
+      SymbolNameAttr:$sym_name,
+      TypeAttr:$stateType
+  );
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "$sym_name attr-dict-with-keyword `:` $stateType $body";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_InitOp : VeryVeri_Op<"init", [
+    RecursiveMemoryEffects, SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "Initial state of the enclosing model";
+  let arguments = (ins);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "attr-dict-with-keyword $body";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_OperationOp : VeryVeri_Op<"operation", [Symbol, RecursiveMemoryEffects]> {
+  let summary = "Atomic model operation bound to a source function";
+  let description = [{
+    One call of the source function is one state transition.  The operation
+    carries the source symbol so a counterexample can be mapped back to the
+    declaration, and the atomicity premise travels with every result derived
+    from the model rather than being assumed silently.
+  }];
+  let arguments = (ins SymbolNameAttr:$sym_name, FlatSymbolRefAttr:$callee);
+  let assemblyFormat = "$sym_name `=` $callee attr-dict";
+}
+
+def VeryVeri_EnvActionOp : VeryVeri_Op<"env_action", [Symbol]> {
+  let summary = "Environment action the implementation does not perform itself";
+  let arguments = (ins SymbolNameAttr:$sym_name, StrAttr:$effect);
+  let assemblyFormat = "$sym_name attr-dict `:` $effect";
+}
+
+def VeryVeri_InvariantOp : VeryVeri_Op<"invariant", [
+    ParentOneOf<["ModelOp"]>, RecursiveMemoryEffects,
+    SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "State invariant checked in the initial state and after steps";
+  let description = [{
+    With `on`, the invariant is limited to the listed boundaries of the named
+    operation (`transfer[entry,exit]`); without it, the initial state is checked
+    too, which is what makes a zero-step violation possible.
+  }];
+  let arguments = (ins StrAttr:$name, OptionalAttr<StrAttr>:$on);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "$name attr-dict-with-keyword $body";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_TemporalOp : VeryVeri_Op<"temporal", [
+    ParentOneOf<["ModelOp"]>, RecursiveMemoryEffects,
+    SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "Temporal goal over a model: always, eventually or leads_to";
+  let description = [{
+    `always` and `eventually` yield one predicate; `leads_to` yields a source
+    and a target predicate.  Fairness is the shared weak-fairness semantics,
+    so a goal never carries its own scheduling assumption.
+  }];
+  let arguments = (ins StrAttr:$name, StrAttr:$kind);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "$name attr-dict-with-keyword $body";
+  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//

@@ -320,3 +320,80 @@ LogicalResult SnapshotOp::verify() {
                          << " but declares " << snapshotType;
   return success();
 }
+
+//===----------------------------------------------------------------------===//
+// Models
+//===----------------------------------------------------------------------===//
+
+LogicalResult ModelOp::verify() {
+  if (!getStateType())
+    return emitOpError() << "requires a state type";
+  unsigned inits = 0;
+  for (Operation &nested : getBody().front().without_terminator()) {
+    if (isa<InitOp>(nested))
+      ++inits;
+    if (!isa<InitOp, OperationOp, EnvActionOp, InvariantOp, TemporalOp>(nested))
+      return emitOpError() << "contains " << nested.getName()
+                           << ", which is not part of a model";
+  }
+  if (inits != 1)
+    return emitOpError() << "expects exactly one init block, found " << inits;
+  return success();
+}
+
+LogicalResult InitOp::verify() {
+  auto model = (*this)->getParentOfType<ModelOp>();
+  if (!model)
+    return emitOpError() << "must be nested in a vv.model";
+  auto yield = dyn_cast<YieldOp>(getBody().front().getTerminator());
+  if (!yield || yield.getValues().size() != 1)
+    return emitOpError() << "expects one yielded state";
+  if (yield.getValues().front().getType() != model.getStateType())
+    return emitOpError() << "yields " << yield.getValues().front().getType()
+                         << " but the model state is " << model.getStateType();
+  return success();
+}
+
+LogicalResult InvariantOp::verify() {
+  auto model = (*this)->getParentOfType<ModelOp>();
+  if (!model)
+    return emitOpError() << "must be nested in a vv.model";
+  Block &entry = getBody().front();
+  if (entry.getNumArguments() != 1 ||
+      entry.getArgument(0).getType() != model.getStateType())
+    return emitOpError() << "expects one state argument of type "
+                         << model.getStateType();
+  auto yield = dyn_cast<YieldOp>(entry.getTerminator());
+  if (!yield || yield.getValues().size() != 1 ||
+      !isa<IntegerType>(yield.getValues().front().getType()))
+    return emitOpError() << "expects a boolean predicate";
+  return success();
+}
+
+LogicalResult TemporalOp::verify() {
+  auto model = (*this)->getParentOfType<ModelOp>();
+  if (!model)
+    return emitOpError() << "must be nested in a vv.model";
+  StringRef kind = getKind();
+  if (kind != "always" && kind != "eventually" && kind != "leads_to")
+    return emitOpError() << "expects kind \"always\", \"eventually\" or "
+                            "\"leads_to\", got \""
+                         << kind << "\"";
+  Block &entry = getBody().front();
+  if (entry.getNumArguments() != 1 ||
+      entry.getArgument(0).getType() != model.getStateType())
+    return emitOpError() << "expects one state argument of type "
+                         << model.getStateType();
+  auto yield = dyn_cast<YieldOp>(entry.getTerminator());
+  if (!yield)
+    return emitOpError() << "expects a yield terminator";
+  size_t expected = kind == "leads_to" ? 2 : 1;
+  if (yield.getValues().size() != expected)
+    return emitOpError() << "expects " << expected << " yielded predicates, got "
+                         << yield.getValues().size();
+  for (Value predicate : yield.getValues())
+    if (!isa<IntegerType>(predicate.getType()))
+      return emitOpError() << "expects boolean predicates, got "
+                           << predicate.getType();
+  return success();
+}
