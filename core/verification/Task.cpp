@@ -143,6 +143,12 @@ json::Value veryveri::verification::toJSON(const Task &task) {
         {"predicate", task.logic->predicate},
         {"predicate_text", task.logic->predicateText},
         {"entry_conditions", std::move(entry)},
+        {"entry_condition_texts", [&] {
+           json::Array texts;
+           for (const std::string &text : task.logic->entryConditionTexts)
+             texts.push_back(text);
+           return texts;
+         }()},
         {"observations", std::move(observations)},
     };
   }

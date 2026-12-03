@@ -1,0 +1,11 @@
+@PACKAGE_INIT@
+
+# The native core is built against a pinned LLVM/MLIR.  Consumers use the same
+# MLIR package, so a project cannot accidentally link against a second copy
+# whose operation semantics differ.
+include(CMakeFindDependencyMacro)
+find_dependency(MLIR CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/VeryVeriTargets.cmake")
+
+check_required_components(VeryVeri)

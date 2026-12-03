@@ -61,6 +61,29 @@ static std::string environment(const char *name) {
   return {};
 }
 
+/// Splits a configured command line into arguments.
+///
+/// A checker is a command, not a path: `VERYVERI_VERIFY="veryveri-verify
+/// --logic-backend veryveri-lean"` is the ordinary case for a project that
+/// uses two backends.  Splitting on whitespace keeps that usable without
+/// pretending to implement shell quoting.
+static SmallVector<std::string> splitCommand(const std::string &command) {
+  SmallVector<std::string> parts;
+  std::string current;
+  for (char character : command) {
+    if (character == ' ' || character == '\t') {
+      if (!current.empty())
+        parts.push_back(std::move(current));
+      current.clear();
+      continue;
+    }
+    current.push_back(character);
+  }
+  if (!current.empty())
+    parts.push_back(std::move(current));
+  return parts;
+}
+
 /// Runs a command with the given arguments and reports failure to the user.
 static int runCommand(StringRef program, ArrayRef<StringRef> arguments,
                       StringRef what, raw_ostream &errors) {
@@ -135,7 +158,17 @@ int run(int argc, char **argv, const RunOptions &options) {
     for (const std::string &argument : storage)
       arguments.push_back(argument);
 
-    int status = runCommand(frontend, arguments, "frontend", errors);
+    SmallVector<std::string> frontendParts = splitCommand(frontend);
+    if (frontendParts.empty()) {
+      errors << "veryveri: the configured frontend is empty\n";
+      return 2;
+    }
+    std::string frontendProgram = frontendParts.front();
+    SmallVector<StringRef> frontendArguments;
+    for (size_t index = 1; index < frontendParts.size(); ++index)
+      frontendArguments.push_back(frontendParts[index]);
+    frontendArguments.append(arguments.begin(), arguments.end());
+    int status = runCommand(frontendProgram, frontendArguments, "frontend", errors);
     if (status != 0) {
       errors << "veryveri: the frontend did not produce the shared IR\n";
       return 2;
@@ -155,7 +188,18 @@ int run(int argc, char **argv, const RunOptions &options) {
     arguments.push_back(modulePath);
     arguments.push_back("--out");
     arguments.push_back(reportDir);
-    int status = runCommand(verify, arguments, "verification driver", errors);
+    SmallVector<std::string> verifyParts = splitCommand(verify);
+    if (verifyParts.empty()) {
+      errors << "veryveri: the configured verification driver is empty\n";
+      return 2;
+    }
+    std::string verifyProgram = verifyParts.front();
+    SmallVector<StringRef> verifyArguments;
+    for (size_t index = 1; index < verifyParts.size(); ++index)
+      verifyArguments.push_back(verifyParts[index]);
+    verifyArguments.append(arguments.begin(), arguments.end());
+    int status =
+        runCommand(verifyProgram, verifyArguments, "verification driver", errors);
     // The driver returns 1 for failed claims and 2 for a broken run; both are
     // reported to the caller, but only 2 means the run never happened.
     if (status == 2)

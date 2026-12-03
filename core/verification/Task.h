@@ -95,7 +95,11 @@ struct LogicPayload {
   /// to decide what to prove.
   std::string predicateText;
   /// Conditions accumulated along the execution prefix, in evaluation order.
+  /// Each entry names the clause (`require@<line>:<column>`) so a backend
+  /// locates it in the module instead of re-parsing source text.
   std::vector<std::string> entryConditions;
+  /// The same conditions as the developer wrote them, for the report.
+  std::vector<std::string> entryConditionTexts;
   /// Values that must exist before the observation point and their names.
   std::vector<std::string> observations;
 };

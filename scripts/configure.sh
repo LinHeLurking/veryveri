@@ -14,4 +14,5 @@ cmake -S "$root" -B "$build" -G Ninja \
   -DLLVM_DIR="$toolchain/lib/cmake/llvm" \
   -DClang_DIR="$toolchain/lib/cmake/clang" \
   -DCLANG_DIR="$toolchain/lib/cmake/clang" \
-  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DCMAKE_INSTALL_LIBDIR=lib

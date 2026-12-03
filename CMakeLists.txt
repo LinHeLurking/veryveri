@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(veryveri LANGUAGES C CXX)
+project(veryveri VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,3 +52,33 @@ add_subdirectory(frontends/cpp)
 if(VERYVERI_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
+
+# Installable package: a project links VeryVeriTestLib the way it links any
+# other test library, and finds it with find_package(VeryVeri).
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(TARGETS VeryVeriTestLib VeryVeriIR
+  EXPORT VeryVeriTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT VeryVeriTargets
+  NAMESPACE VeryVeri::
+  FILE VeryVeriTargets.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/veryveri)
+
+configure_package_config_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/VeryVeriConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/VeryVeriConfig.cmake
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/veryveri)
+write_basic_package_version_file(
+  ${CMAKE_CURRENT_BINARY_DIR}/VeryVeriConfigVersion.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion)
+install(FILES
+  ${CMAKE_CURRENT_BINARY_DIR}/VeryVeriConfig.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/VeryVeriConfigVersion.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/veryveri)

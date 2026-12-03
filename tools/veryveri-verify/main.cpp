@@ -171,14 +171,14 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
     // precede it, including when the clause sits inside a nested region such
     // as an `scf.if` the frontend kept.
     SmallVector<std::string> prefixConditions;
+    SmallVector<std::string> prefixTexts;
     unsigned index = 0;
     function.walk([&](Operation *operation) {
       if (auto require = dyn_cast<RequireOp>(operation)) {
-        prefixConditions.push_back(
-            stringAttr(require, "vv.reason").empty()
-                ? "require@" +
-                      std::to_string(rangeOf(require.getLoc()).startLine)
-                : stringAttr(require, "vv.reason"));
+        SourceRange range = rangeOf(require.getLoc());
+        prefixConditions.push_back("require@" +
+                                   std::to_string(range.startLine));
+        prefixTexts.push_back(stringAttr(require, "vv.reason"));
         return;
       }
       auto ensure = dyn_cast<EnsureOp>(operation);
@@ -218,6 +218,7 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
       payload.predicateText = stringAttr(ensure, "vv.predicate");
       payload.entryConditions.assign(prefixConditions.begin(),
                                      prefixConditions.end());
+      payload.entryConditionTexts.assign(prefixTexts.begin(), prefixTexts.end());
       if (auto result = ensure.getResult())
         payload.observations.push_back("result");
       task.logic = std::move(payload);
