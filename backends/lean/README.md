@@ -1,0 +1,156 @@
+# `backends/lean` — VeryVeri Lean 4 logic backend
+
+`veryveri-lean` implements `check(task)` for logic tasks: it takes one `.mlir`
+module in the `vv` dialect and one task JSON (`core/verification/Task.h`),
+locates the `vv.ensure` whose source location is the task origin, translates
+its dependency slice to Lean 4, runs the pinned Lean kernel, and writes a
+`veryveri.result` JSON (`core/verification/Result.h`) plus the generated proof
+as an artifact.
+
+## Invocation
+
+The backend boundary is the one the core driver uses:
+
+```
+veryveri-lean <task.json> <module.mlir> <result.json>
+```
+
+Options: `--lean <path>` (default: `lean` on `PATH`), `--workdir <dir>`
+(default: the directory of `<result.json>`), `--prelude <Semantics.lean>`,
+`--print-lean <file>` (write the generated file where a human can read it),
+`--diagnose-log <log>` (classify a captured Lean log; used by the gate tests).
+
+A result is always written, even for `tool_error`; the process exits 0 whenever
+it produced a result. A non-zero exit means the checker itself failed and the
+core reports that as a tool error, never as a program conclusion.
+
+## What the result means
+
+| kernel/search outcome | `kind` | `level` |
+| --- | --- | --- |
+| kernel accepted the claim theorem, every definedness obligation accepted, no diagnostic in the file, only allowed axioms | `proved` | `proved` |
+| kernel accepted the claim theorem only under unproved definedness obligations (conditional conclusion) | `unknown` | `none` |
+| kernel accepted the concrete negated instance `bounds ∧ conditions ∧ obligations ∧ ¬claim` | `violated` | `none` |
+| a translation gap in the dependency slice | `unknown` | `none` |
+| kernel rejected the theorem and no counterexample was found | `unknown` / `incomplete` | `none` |
+| task/module mismatch, unreadable prelude, generated file does not compile | `tool_error` | `none` |
+
+Allowed axioms are `propext`, `Quot.sound`, `Classical.choice`. `sorryAx`, any
+other axiom, any `error:` diagnostic, and any timeout make `proved` impossible.
+The axiom set is read from `#print axioms <theorem>` in the same run.
+
+## Translation
+
+Types:
+
+| shared IR | Lean |
+| --- | --- |
+| `!vv.int` | `Int` (mathematical, unbounded) |
+| `i1` | `Bool` |
+| `iN`, N > 1 | `Int` + an explicit width range `[lo, hi]` for the parameter and a range obligation for every arithmetic result |
+| `!vv.string` | `String` |
+| `!vv.record<...>` | a generated Lean `structure VvRec_<hash>` with `DecidableEq` |
+| `!vv.snapshot<T>` | `T` (the pure value slice has no mutable aliasing) |
+
+Operations:
+
+| operation | translation |
+| --- | --- |
+| `vv.int.const`, `vv.string.const` | literal |
+| `vv.add` / `vv.sub` / `vv.mul` | `+` / `-` / `*` |
+| `vv.div` / `vv.rem` | `Int.ediv` / `Int.emod` + a nonzero-divisor obligation at the operation's location |
+| `vv.cmp` | the `Int`/`String`/`Bool`/record comparison; `eq`/`ne` on any modelled type, ordered predicates on integers |
+| `vv.snapshot` / `vv.old` | the captured value |
+| `vv.field` / `vv.construct` | structure projection / construction |
+| `vv.call`, `func.call` | the callee's body is inlined recursively (a checked per-function theorem is not published by the core yet) |
+| `scf.if` | `if-then-else` |
+| `arith.addi/subi/muli` | machine arithmetic + a no-overflow obligation at the operation |
+| `arith.divsi/remsi` | `Int.tdiv` / `Int.tmod` (C/C++ truncation) + nonzero-divisor and no-overflow obligations |
+| `arith.cmpi`, `arith.select`, `arith.andi/ori/xori`, `arith.extsi/trunci` | comparisons, ite, boolean connectives, width obligations |
+| `vv.require` | entry-condition hypothesis (or, inside an inlined callee, a call-site obligation) |
+| `vv.assume` | hypothesis, recorded as a premise |
+| `vv.trust_scope` | recorded as `trusted_scopes`; its body has no values and cannot feed a claim |
+
+The slice is the dependency cone of the observation predicate, its `result`
+operand and the entry conditions. An unmodelled operation earlier in the
+execution prefix does not poison a claim that does not read it — the
+`slice-isolation` test is the design's acceptance example.
+
+Explicit gaps (each carries the original operation's source location): any
+other operation, any other type, containers (`vv.seq/set/map/option`,
+`vv.len/index/range/quantify`), floats, `vv.opaque_call`, `vv.unsupported`,
+multi-block control flow and `cf.*`, recursive calls, calls to functions without
+a body, multiple results/returns, exits other than normal return
+(`on = "reject" / "exit"`), and free-form textual predicates (the backend
+refuses to substitute a different predicate).
+
+## Proof generation
+
+For each claim the backend emits:
+
+* `def vv_def_<fn>` for the analysed functions (artifact; used for readability);
+* `def vv_cond_<k>_<fn>` for each entry condition;
+* `def vv_claim_<fn>` for the observed predicate;
+* `def vv_obl_<n>` and `theorem vv_obl_<n>_holds` for each definedness
+  obligation (division by zero, signed overflow), each commented with its
+  source location;
+* `theorem vv_claim_<fn>_holds : ∀ params, bounds → conditions → obligations → claim`,
+  proved with a bounded tactic battery (`simp`/`omega`/`decide`/`trivial`/`split`);
+* `#print axioms` for every theorem.
+
+If an obligation theorem fails while the claim theorem is accepted, the claim is
+a *conditional* conclusion: the result is `unknown`, `proof.premises` lists the
+assumed conditions, and every remaining obligation is reported with its source
+location and, when the search finds one, a concrete boundary witness (this is
+the `x = INT_MAX` case of the §12 acceptance case).
+
+Counterexamples are searched in a bounded enumeration over the declared input
+domain using a concrete evaluator built from the same `Term` tree as the Lean
+definitions. A candidate is only reported as `violated` after Lean accepts the
+concrete theorem `bounds ∧ conditions ∧ obligations ∧ ¬ claim`, so a
+disagreement between the evaluator and the translation surfaces as `unknown`,
+never as a false counterexample.
+
+## Build
+
+The top-level `CMakeLists.txt` does not add this directory yet. Either wire it
+with `add_subdirectory(backends/lean)`, or build the standalone tree:
+
+```
+cmake -S backends/lean -B build-lean -G Ninja \
+  -DMLIR_DIR=/data/toolchain/llvm/lib/cmake/mlir \
+  -DLLVM_DIR=/data/toolchain/llvm/lib/cmake/llvm
+ninja -C build-lean -j 16
+```
+
+`-DVERYVERI_BUILD_CORE_TOOLS=ON` additionally builds `veryveri-verify` /
+`veryveri-opt` so the real end-to-end path can be exercised.
+
+Tests:
+
+```
+python3 tests/lean/run_cases.py --tool build-lean/veryveri-lean
+```
+
+or `ctest -R vv-lean-cases` once the directory is wired.
+
+Pinned checker: Lean 4.36.0 (`/root/.local/bin/lean`).
+
+## Deferred
+
+* Multi-block control flow, loops, recursion and `cf.*` need path conditions,
+  loop invariants and induction; today they are explicit gaps.
+* Containers, maps, strings beyond equality, and floats are gaps.
+* `vv.cmp` float predicates, `vv.quantify`, `vv.range`, `vv.index` and `vv.len`
+  are gaps.
+* Reject/exit observations require the reject-path model of DESIGN §4.4.
+* Free-form predicate expressions in `logic.predicate` are refused; the backend
+  uses the `vv.ensure` condition (the core's `ensure@<line>` reference).
+* Source-language division rounding: `vv.div`/`vv.rem` are Euclidean
+  (`Int.ediv`/`Int.emod`); machine `arith.divsi/remsi` truncate
+  (`Int.tdiv`/`Int.tmod`). A frontend that needs Python floor division for a
+  machine-typed value must emit a distinct operation.
+* Nonlinear arithmetic (no Mathlib `nlinarith`): such claims stay `unknown`.
+* Per-function checked theorems and call-site instantiation: `vv.call` is
+  inlined; once `core/proofs` publishes a theorem index, the backend should use
+  the callee theorem instead of inlining.

@@ -1,0 +1,174 @@
+//===- Translate.h - shared IR to Lean 4 definitions and theorems -*- C++ -*-===//
+//
+// The Lean backend translates the dependency slice of one observation point
+// into Lean definitions and states one theorem:
+//
+//   for all formal parameters,
+//     if the entry conditions and the definedness obligations hold,
+//     then the predicate holds at the observation point.
+//
+// Everything that cannot be translated becomes an explicit `Gap` carrying the
+// original operation's source location; nothing is approximated.  The model
+// below is the single source of truth for the generated definitions, for the
+// definedness obligations, and for the concrete counterexample search, so the
+// three cannot disagree about the semantics.  The kernel still checks every
+// claim: a counterexample is only reported after Lean accepts the concrete
+// negated instance.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef VERYVERI_BACKENDS_LEAN_TRANSLATE_H
+#define VERYVERI_BACKENDS_LEAN_TRANSLATE_H
+
+#include "core/verification/Task.h"
+
+#include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Error.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace veryveri::lean {
+
+struct SourceLoc {
+  std::string file;
+  uint32_t line = 0;
+  uint32_t column = 0;
+
+  std::string str() const;
+  bool likelySame(const SourceLoc &other) const;
+};
+
+struct Gap {
+  SourceLoc loc;
+  std::string what;
+  std::string describe() const;
+};
+
+struct Obligation {
+  std::string name;        // Lean definition name of the obligation
+  std::string def;         // `def <name> (params) : Prop := <prop>`
+  std::string description; // human readable
+  SourceLoc loc;
+};
+
+enum class TypeKind { Int, Bool, String, Record, MachineInt };
+
+struct LeanType;
+using LeanTypePtr = std::shared_ptr<const LeanType>;
+
+struct LeanType {
+  TypeKind kind = TypeKind::Int;
+  std::string lean;   // Lean type expression
+  unsigned width = 0; // machine integer width
+  std::vector<std::string> fieldLean;
+  std::vector<std::string> fieldSource;
+  std::vector<LeanTypePtr> fieldTypes;
+};
+
+struct Param {
+  std::string name;                // Lean binder name
+  LeanTypePtr type;
+  std::vector<std::string> bounds; // Prop expressions for machine integers
+};
+
+/// A concrete value for the counterexample search.  Integers are exact in
+/// `__int128`; `defined == false` means the execution reached an operation
+/// whose source semantics has a domain obligation (divide by zero, signed
+/// overflow) and therefore is not a program behaviour to compare against.
+struct ConcreteValue {
+  enum class Kind { Int, Bool, String, Record } kind = Kind::Int;
+  __int128 i = 0;
+  bool b = false;
+  std::string s;
+  std::vector<std::pair<std::string, ConcreteValue>> fields;
+  bool defined = true;
+  std::string undefReason;
+  SourceLoc undefLoc;
+};
+
+struct Counterexample {
+  bool found = false;
+  std::vector<ConcreteValue> args;
+  std::string reason;
+  /// A concrete input that makes a definedness obligation fail inside the
+  /// declared input domain.  This is a coverage gap, never a violation.
+  bool hasDomainWitness = false;
+  std::vector<ConcreteValue> domainWitnessArgs;
+  std::string domainWitnessReason;
+  SourceLoc domainWitnessLoc;
+  /// The search stopped because the enumeration budget was exhausted.
+  bool budgetExhausted = false;
+  /// Number of concrete inputs evaluated.
+  unsigned exploredStates = 0;
+};
+
+namespace detail {
+struct ModelState;
+} // namespace detail
+
+struct ClaimModel {
+  bool ok = false;
+  std::string error;          // tool-level failure when !ok
+
+  std::string claimId;
+  std::string function;       // MLIR symbol actually analysed
+  SourceLoc observation;
+  std::string observationNote;
+
+  std::vector<std::string> recordDecls;
+  std::vector<std::string> functionDefs;
+  std::vector<std::string> condDefs;   // `def ... : Prop := ...`
+  std::vector<std::string> condNames;
+  std::vector<std::string> condTexts;
+  std::string claimDef;                // `def ... : Prop := ...`
+  std::string claimName;               // the def name
+  std::vector<std::string> functionDefNames;
+  std::vector<Obligation> obligations;
+  std::vector<Gap> gaps;
+  std::vector<std::string> trustedScopes;
+  std::vector<std::string> assumptions;
+  std::string scope;
+  std::vector<Param> params;
+
+  std::shared_ptr<detail::ModelState> state;
+
+  bool hasGaps() const { return !gaps.empty(); }
+  std::string paramBinders() const;
+  std::string argumentList() const;
+
+  /// `∀ params, bounds → conditions → obligations → claim`
+  std::string theoremStatement(bool includeObligationHyps) const;
+  std::string definitionsText() const;
+  std::vector<std::string> simpLemmas() const;
+  std::string claimTheoremName() const { return claimName + "_holds"; }
+  /// The unconditional statement: the claim theorem with every definedness
+  /// obligation discharged by its own checked theorem.
+  std::string provedTheoremName() const { return claimName + "_proved"; }
+  /// Lean source with the claim theorem.  With `withObligationTheorems` each
+  /// definedness obligation is also proved; without it the claim is checked
+  /// conditionally on them.
+  std::string renderProofFile(bool withObligationTheorems) const;
+  /// Concrete negated instance: bounds ∧ conditions ∧ obligations ∧ ¬claim.
+  std::string renderCounterexampleFile(const std::vector<ConcreteValue> &args,
+                                       const std::string &theoremName) const;
+};
+
+/// Builds the model for the task's observation point.
+llvm::Expected<ClaimModel> buildClaimModel(mlir::ModuleOp module,
+                                           const verification::Task &task,
+                                           llvm::StringRef modulePath,
+                                           llvm::StringRef moduleText);
+
+/// Enumerates concrete inputs inside the declared domain and returns the first
+/// one that falsifies the predicate while satisfying the entry conditions and
+/// every definedness obligation.  The caller must still have Lean accept the
+/// concrete negated instance before reporting `violated`.
+Counterexample searchCounterexample(const ClaimModel &model,
+                                    unsigned budget = 4096);
+
+} // namespace veryveri::lean
+
+#endif // VERYVERI_BACKENDS_LEAN_TRANSLATE_H

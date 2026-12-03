@@ -1,0 +1,672 @@
+//===- main.cpp - veryveri-lean, the Lean 4 logic backend -----------------===//
+//
+// Invocation (the boundary the core uses, see docs/mlir-migration.md):
+//
+//     veryveri-lean <task.json> <module.mlir> <result.json>
+//
+// The backend reads the task, parses the same module, locates the observation
+// point by its source location, translates the dependency slice to Lean 4,
+// runs the pinned kernel, and writes a `veryveri.result` JSON.
+//
+// The result kind is derived from what happened, never from what was hoped:
+//
+//   proved      the kernel accepted the claim theorem with only the allowed
+//               axioms and no diagnostic in the file
+//   violated    the kernel accepted the concrete negated instance
+//   unknown     a gap, an unfinished proof, or an unproved obligation remains
+//   incomplete  the kernel or the search ran out of budget
+//   tool_error  the backend could not do its job (never a program conclusion)
+//
+//===----------------------------------------------------------------------===//
+
+#include "LeanTool.h"
+#include "TaskIO.h"
+#include "Translate.h"
+
+#include "core/ir/VeryVeriDialect.h"
+#include "core/verification/Result.h"
+#include "core/verification/Task.h"
+
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+
+using namespace llvm;
+using namespace mlir;
+using namespace veryveri;
+using namespace veryveri::lean;
+using namespace veryveri::verification;
+
+namespace {
+
+cl::OptionCategory leanCategory("veryveri-lean options");
+
+cl::opt<std::string> taskPath(cl::Positional, cl::desc("<task.json>"),
+                              cl::init(""), cl::cat(leanCategory));
+cl::opt<std::string> modulePath(cl::Positional, cl::desc("<module.mlir>"),
+                                cl::init(""), cl::cat(leanCategory));
+cl::opt<std::string> resultPath(cl::Positional, cl::desc("<result.json>"),
+                                cl::cat(leanCategory));
+cl::opt<std::string> leanPath("lean", cl::desc("Path to the Lean executable"),
+                              cl::init(""), cl::cat(leanCategory));
+cl::opt<std::string> workDir("workdir",
+                             cl::desc("Directory for proof artifacts and the "
+                                      "kernel output; defaults to the "
+                                      "directory of <result.json>"),
+                             cl::init(""), cl::cat(leanCategory));
+cl::opt<std::string> preludeOverride(
+    "prelude", cl::desc("Path to Semantics.lean"), cl::init(""),
+    cl::cat(leanCategory));
+cl::opt<std::string> printFile("print-lean",
+                               cl::desc("Print the generated Lean file"),
+                               cl::init(""), cl::cat(leanCategory));
+cl::opt<std::string> diagnoseLog(
+    "diagnose-log",
+    cl::desc("Diagnose a captured Lean log and print the acceptance decision "
+             "as JSON (used by the gate tests)"),
+    cl::init(""), cl::cat(leanCategory));
+
+std::string describeConcrete(const LeanType &type, const ConcreteValue &value,
+                             unsigned depth = 0) {
+  switch (type.kind) {
+  case TypeKind::Int:
+  case TypeKind::MachineInt:
+    return std::to_string(static_cast<long long>(value.i));
+  case TypeKind::Bool:
+    return value.b ? "true" : "false";
+  case TypeKind::String:
+    return "\"" + value.s + "\"";
+  case TypeKind::Record: {
+    if (depth > 3)
+      return "{...}";
+    std::string text = "{";
+    for (size_t index = 0; index < type.fieldSource.size(); ++index) {
+      if (index)
+        text += ", ";
+      text += type.fieldSource[index] + " = ";
+      const ConcreteValue *field = nullptr;
+      for (const auto &entry : value.fields)
+        if (entry.first == type.fieldLean[index]) {
+          field = &entry.second;
+          break;
+        }
+      text += field ? describeConcrete(*type.fieldTypes[index], *field, depth + 1)
+                    : "?";
+    }
+    text += "}";
+    return text;
+  }
+  }
+  return "?";
+}
+
+std::string safeName(StringRef text) {
+  std::string result;
+  for (char character : text)
+    result.push_back(isAlnum(character) || character == '-' || character == '_'
+                         ? character
+                         : '_');
+  return result;
+}
+
+std::string readFileOrEmpty(StringRef path) {
+  auto buffer = MemoryBuffer::getFile(path);
+  if (!buffer)
+    return "";
+  return (*buffer)->getBuffer().str();
+}
+
+/// Finds the line range of a declaration in the generated file.  Used to
+/// attribute a diagnostic to the declaration it belongs to.
+struct LineRange {
+  uint32_t start = 0;
+  uint32_t end = 0;
+};
+
+LineRange declarationRange(StringRef text, StringRef keyword,
+                           StringRef name) {
+  LineRange range;
+  std::string needle = (keyword + " " + name).str();
+  SmallVector<StringRef> lines;
+  text.split(lines, '\n');
+  for (size_t index = 0; index < lines.size(); ++index) {
+    if (!range.start && lines[index].contains(needle)) {
+      range.start = static_cast<uint32_t>(index + 1);
+      continue;
+    }
+    if (range.start) {
+      StringRef line = lines[index];
+      bool startsDeclaration =
+          line.starts_with("theorem ") || line.starts_with("def ") ||
+          line.starts_with("structure ") || line.starts_with("-- obligation:");
+      if (startsDeclaration) {
+        range.end = static_cast<uint32_t>(index);
+        return range;
+      }
+    }
+  }
+  if (range.start)
+    range.end = static_cast<uint32_t>(lines.size());
+  return range;
+}
+
+BackendResult baseResult(const Task &task, const LeanTool *tool) {
+  BackendResult result;
+  result.claimId = task.header.claimId;
+  result.kind = ResultKind::ToolError;
+  result.level = Level::None;
+  result.checker.name = "veryveri-lean";
+  result.checker.version = tool ? tool->version() : "unknown";
+  return result;
+}
+
+void failWith(BackendResult &result, std::string message) {
+  result.kind = ResultKind::ToolError;
+  result.level = Level::None;
+  result.errors.push_back(std::move(message));
+}
+
+/// Writes one artifact and records it in the result.
+void addArtifact(BackendResult &result, StringRef role, StringRef path,
+                 StringRef workDir) {
+  Artifact artifact;
+  artifact.role = role.str();
+  artifact.path = path.str();
+  SmallString<256> full(workDir);
+  sys::path::append(full, path);
+  if (auto digest = digestOfFile(full))
+    artifact.digest = *digest;
+  result.artifacts.push_back(std::move(artifact));
+}
+
+/// The core reports the location of every remaining obligation; keep the
+/// helper in one place.
+verification::Obligation makeObligation(StringRef what, const SourceLoc &where,
+                                       StringRef reason) {
+  verification::Obligation obligation;
+  obligation.what = what.str();
+  obligation.reason = reason.str();
+  verification::SourceRange range;
+  range.file = where.file;
+  range.startLine = where.line;
+  range.startColumn = where.column;
+  range.endLine = where.line;
+  range.endColumn = where.column;
+  obligation.locations.push_back(std::move(range));
+  return obligation;
+}
+
+std::string leanFileHeader(const Task &task, StringRef modulePath) {
+  std::string header = "-- Generated by veryveri-lean\n";
+  header += "-- claim: " + task.header.claimId + "\n";
+  header += "-- module: " + modulePath.str() + "\n";
+  header += "-- source digest: " + task.header.sourceDigest +
+            "  module digest: " + task.header.moduleDigest + "\n";
+  header += "-- This file is checked by the Lean 4 kernel; nothing in it is\n";
+  header += "-- trusted unless the kernel accepts it.\n\n";
+  return header;
+}
+
+std::string findPrelude() {
+  if (!preludeOverride.empty())
+    return preludeOverride;
+  if (sys::fs::exists(VERYVERI_LEAN_SEMANTICS_PATH))
+    return VERYVERI_LEAN_SEMANTICS_PATH;
+  // Installed layout: <prefix>/bin/veryveri-lean + <prefix>/share/veryveri.
+  SmallString<256> executable(sys::fs::getMainExecutable("veryveri-lean", nullptr));
+  SmallString<256> candidate(
+      sys::path::parent_path(sys::path::parent_path(executable)));
+  sys::path::append(candidate, "share", "veryveri", "Semantics.lean");
+  return candidate.str().str();
+}
+
+int diagnoseLogMode() {
+  auto buffer = MemoryBuffer::getFile(diagnoseLog);
+  if (!buffer) {
+    errs() << "veryveri-lean: cannot read log '" << diagnoseLog << "'\n";
+    return 2;
+  }
+  LeanRun run = parseLeanOutput((*buffer)->getBuffer());
+  json::Object axioms;
+  for (const auto &entry : run.axioms) {
+    json::Array names;
+    for (const std::string &axiom : entry.second.axioms)
+      names.push_back(axiom);
+    axioms[entry.first] = json::Object{
+        {"reported", entry.second.reported},
+        {"axioms", std::move(names)},
+        {"allowed", axiomsAllowed(entry.second)},
+    };
+  }
+  json::Array errors;
+  for (const LeanMessage &message : run.messages)
+    if (message.severity == "error")
+      errors.push_back(message.text);
+  json::Object decision{
+      {"errors", std::move(errors)},
+      {"axioms", std::move(axioms)},
+      {"timed_out", run.timedOut},
+  };
+  json::OStream out(outs(), 2);
+  out.value(json::Value(std::move(decision)));
+  outs() << "\n";
+  return 0;
+}
+
+/// Runs a generated file and returns the run, adding the file and log as
+/// artifacts.
+Expected<LeanRun> runGenerated(LeanTool &tool, StringRef directory,
+                               StringRef fileName, StringRef text,
+                               uint32_t timeoutMs, BackendResult &result) {
+  SmallString<256> path(directory);
+  sys::path::append(path, fileName);
+  {
+    std::error_code ec;
+    raw_fd_ostream stream(path, ec);
+    if (ec)
+      return createStringError(ec, "cannot write " + path.str());
+    stream << text;
+    if (stream.has_error())
+      return createStringError(inconvertibleErrorCode(),
+                               "cannot write " + path.str());
+  }
+  addArtifact(result, "lean-proof", fileName, directory);
+
+  Expected<LeanRun> run = tool.run(path, timeoutMs);
+  if (!run)
+    return run.takeError();
+  addArtifact(result, "lean-log", fileName.str() + ".stdout", directory);
+  return run;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  InitLLVM init(argc, argv);
+  cl::ParseCommandLineOptions(argc, argv, "VeryVeri Lean 4 logic backend\n");
+
+  if (!diagnoseLog.empty())
+    return diagnoseLogMode();
+
+  if (taskPath.empty() || modulePath.empty() || resultPath.empty()) {
+    errs() << "veryveri-lean: expected <task.json> <module.mlir> <result.json>\n";
+    return 2;
+  }
+
+  // The result file must always be written: the core distinguishes a written
+  // tool_error from a crashed checker.
+  BackendResult result;
+  auto finish = [&](int code) {
+    if (Error error = writeResult(resultPath, result)) {
+      errs() << "veryveri-lean: " << toString(std::move(error)) << "\n";
+      return 2;
+    }
+    return code;
+  };
+
+  Expected<Task> task = readTask(taskPath);
+  if (!task) {
+    result.claimId = "";
+    failWith(result, toString(task.takeError()));
+    return finish(0);
+  }
+  result = baseResult(*task, nullptr);
+
+  // Artifacts live next to the result file unless the caller overrides the
+  // directory; the core invokes the backend with only the three paths.
+  if (workDir.empty()) {
+    StringRef parent = sys::path::parent_path(resultPath);
+    workDir = parent.empty() ? "." : parent.str();
+  }
+  if (std::error_code ec = sys::fs::create_directories(workDir)) {
+    failWith(result, "cannot create the artifact directory '" +
+                         std::string(workDir) + "': " + ec.message());
+    return finish(0);
+  }
+
+  Expected<LeanTool> tool = LeanTool::create(leanPath, workDir);
+  if (!tool) {
+    failWith(result, toString(tool.takeError()));
+    return finish(0);
+  }
+  result.checker.version = tool->version();
+
+  MLIRContext context;
+  context.allowUnregisteredDialects(false);
+  context.loadDialect<arith::ArithDialect, cf::ControlFlowDialect,
+                      func::FuncDialect, scf::SCFDialect,
+                      vv::VeryVeriDialect>();
+  OwningOpRef<ModuleOp> module =
+      parseSourceFile<ModuleOp>(modulePath, &context);
+  if (!module) {
+    failWith(result, "cannot parse module '" + modulePath + "'");
+    return finish(0);
+  }
+  if (failed(verify(*module))) {
+    failWith(result, "module '" + modulePath + "' does not verify");
+    return finish(0);
+  }
+
+  std::string moduleText = readFileOrEmpty(modulePath);
+  Expected<ClaimModel> model = buildClaimModel(*module, *task, modulePath,
+                                               moduleText);
+  if (!model) {
+    failWith(result, toString(model.takeError()));
+    return finish(0);
+  }
+  model->claimId = task->header.claimId;
+  result.scope = model->scope;
+  result.trustedScopes = model->trustedScopes;
+
+  std::string prelude = readFileOrEmpty(findPrelude());
+  if (prelude.empty()) {
+    failWith(result, "cannot read the Lean prelude (Semantics.lean)");
+    return finish(0);
+  }
+
+  std::string baseName = safeName(task->header.claimId);
+  if (baseName.empty())
+    baseName = "claim";
+  std::string proofName = "proof-" + baseName + ".lean";
+  uint32_t timeoutMs = task->header.limits.timeoutMs;
+
+  std::vector<std::string> premises = model->condTexts;
+  for (const Param &parameter : model->params)
+    for (const std::string &bound : parameter.bounds)
+      premises.push_back(bound);
+  // Model-level assumptions (declared domain not translated, division
+  // semantics, local `vv.assume` clauses) go to the protocol's explicit
+  // `assumptions` field; `proof.premises` stays the theorem's hypotheses.
+  result.assumptions = model->assumptions;
+
+  // A translation gap is a conclusion about what this run did not check.  The
+  // definitions that could be translated are still archived for inspection.
+  if (model->hasGaps()) {
+    std::string text = leanFileHeader(*task, modulePath) + prelude + "\n" +
+                       model->definitionsText();
+    for (const Gap &gap : model->gaps) {
+      result.coverageGaps.push_back(gap.describe());
+      result.obligations.push_back(
+          makeObligation("translation gap", gap.loc, gap.what));
+    }
+    result.kind = ResultKind::Unknown;
+    result.level = Level::None;
+    result.completion =
+        "no theorem was generated: " +
+        std::to_string(model->gaps.size()) +
+        " operation(s) of the dependency slice are not modelled";
+    if (!printFile.empty()) {
+      std::error_code ec;
+      raw_fd_ostream stream(printFile, ec);
+      stream << text;
+    }
+    {
+      SmallString<256> path(workDir);
+      sys::path::append(path, proofName);
+      std::error_code ec;
+      raw_fd_ostream stream(path, ec);
+      if (!ec)
+        stream << text;
+      addArtifact(result, "lean-translation", proofName, workDir);
+    }
+    return finish(0);
+  }
+
+  // Stage 1: definitions, obligations and the claim, checked in one run.
+  std::string text = leanFileHeader(*task, modulePath) + prelude + "\n" +
+                     model->renderProofFile(/*withObligationTheorems=*/true);
+  if (!printFile.empty()) {
+    std::error_code ec;
+    raw_fd_ostream stream(printFile, ec);
+    stream << text;
+  }
+  Expected<LeanRun> run =
+      runGenerated(*tool, workDir, proofName, text, timeoutMs, result);
+  if (!run) {
+    failWith(result, toString(run.takeError()));
+    return finish(0);
+  }
+  if (run->timedOut) {
+    result.kind = ResultKind::Incomplete;
+    result.level = Level::None;
+    result.completion = "the Lean kernel exceeded the task timeout (" +
+                        std::to_string(timeoutMs) + " ms)";
+    result.obligations.push_back(makeObligation(
+        "unfinished proof", model->observation, "kernel timeout"));
+    return finish(0);
+  }
+
+  std::string claimTheorem = model->claimTheoremName();
+  LineRange claimRange =
+      declarationRange(text, "theorem", claimTheorem);
+  std::vector<const LeanMessage *> claimErrors =
+      run->errorsIn(claimRange.start, claimRange.end);
+  const AxiomReport *claimAxioms = run->axiomsOf(claimTheorem);
+  bool claimAccepted = claimErrors.empty() && claimAxioms &&
+                       axiomsAllowed(*claimAxioms);
+
+  // The composed theorem discharges every obligation; only its acceptance
+  // (in a file with no diagnostic anywhere) may produce `proved`.
+  std::string provedTheorem = model->provedTheoremName();
+  LineRange provedRange = declarationRange(text, "theorem", provedTheorem);
+  std::vector<const LeanMessage *> provedErrors =
+      run->errorsIn(provedRange.start, provedRange.end);
+  const AxiomReport *provedAxioms = run->axiomsOf(provedTheorem);
+  bool provedAccepted = provedErrors.empty() && provedAxioms &&
+                        axiomsAllowed(*provedAxioms);
+
+  // Which obligations failed?
+  std::vector<size_t> failedObligations;
+  std::vector<const LeanMessage *> otherErrors;
+  for (size_t index = 0; index < model->obligations.size(); ++index) {
+    std::string obligationTheorem =
+        model->obligations[index].name + "_holds";
+    LineRange range = declarationRange(text, "theorem", obligationTheorem);
+    bool failed = !run->errorsIn(range.start, range.end).empty();
+    const AxiomReport *axioms = run->axiomsOf(obligationTheorem);
+    if (!axioms || !axiomsAllowed(*axioms))
+      failed = true;
+    if (failed)
+      failedObligations.push_back(index);
+  }
+  for (const LeanMessage *message : run->errors()) {
+    bool inClaim = (message->line >= claimRange.start &&
+                    message->line <= claimRange.end) ||
+                   (message->line >= provedRange.start &&
+                    message->line <= provedRange.end);
+    bool inObligation = false;
+    for (size_t index = 0; index < model->obligations.size(); ++index) {
+      LineRange range = declarationRange(
+          text, "theorem", model->obligations[index].name + "_holds");
+      if (message->line >= range.start && message->line <= range.end)
+        inObligation = true;
+    }
+    if (!inClaim && !inObligation)
+      otherErrors.push_back(message);
+  }
+
+  if (!otherErrors.empty()) {
+    result.kind = ResultKind::ToolError;
+    result.level = Level::None;
+    for (const LeanMessage *message : otherErrors)
+      result.errors.push_back("lean: " + message->text);
+    result.completion =
+        "the generated Lean file did not compile; this is a backend failure, "
+        "not a conclusion about the program";
+    return finish(0);
+  }
+
+  if (provedAccepted && claimAccepted && failedObligations.empty()) {
+    result.kind = ResultKind::Proved;
+    result.level = Level::Proved;
+    result.completion = "the Lean 4 kernel accepted theorem " + provedTheorem;
+    ProofFacts facts;
+    facts.theorem = provedTheorem;
+    facts.axioms = provedAxioms->axioms;
+    facts.premises = premises;
+    result.proof = std::move(facts);
+    result.scope += "; proved on the full declared input domain";
+    return finish(0);
+  }
+
+  if (claimAccepted && !failedObligations.empty()) {
+    // Conditional conclusion: the claim holds under the unproved definedness
+    // obligations.  Report the sub-domain and the obligations with locations.
+    // Archive a clean conditional proof: the same definitions and claim
+    // theorem, without the obligation theorems that failed.
+    std::string conditionalName = "conditional-" + baseName + ".lean";
+    std::string conditionalText =
+        leanFileHeader(*task, modulePath) + prelude + "\n" +
+        model->renderProofFile(/*withObligationTheorems=*/false);
+    Expected<LeanRun> conditionalRun =
+        runGenerated(*tool, workDir, conditionalName, conditionalText,
+                     timeoutMs, result);
+    bool conditionalClean =
+        conditionalRun && !conditionalRun->timedOut &&
+        conditionalRun->errors().empty() &&
+        conditionalRun->axiomsOf(claimTheorem) &&
+        axiomsAllowed(*conditionalRun->axiomsOf(claimTheorem));
+    if (!conditionalRun) {
+      consumeError(conditionalRun.takeError());
+    }
+
+    result.kind = ResultKind::Unknown;
+    result.level = Level::None;
+    result.completion =
+        "the kernel accepted " + claimTheorem +
+        " only under " + std::to_string(failedObligations.size()) +
+        " unproved definedness obligation(s); the claim is proved on the "
+        "sub-domain where those hold" +
+        (conditionalClean
+             ? "; the clean conditional artifact is " + conditionalName
+             : "");
+    ProofFacts facts;
+    facts.theorem = claimTheorem;
+    facts.axioms = claimAxioms->axioms;
+    facts.premises = premises;
+    for (size_t index : failedObligations) {
+      const lean::Obligation &obligation = model->obligations[index];
+      facts.premises.push_back("assumed: " + obligation.description);
+      facts.uncovered.push_back(obligation.description + " at " +
+                                obligation.loc.str());
+    }
+    result.proof = std::move(facts);
+
+    Counterexample search = searchCounterexample(*model);
+    for (size_t index : failedObligations) {
+      const lean::Obligation &obligation = model->obligations[index];
+      std::string reason =
+          "not proved from the entry conditions and parameter types";
+      if (search.hasDomainWitness &&
+          search.domainWitnessLoc.likelySame(obligation.loc)) {
+        reason += "; witness: ";
+        for (size_t argument = 0; argument < search.domainWitnessArgs.size();
+             ++argument) {
+          const Param &parameter = model->params[argument];
+          if (parameter.type->kind == TypeKind::MachineInt ||
+              parameter.type->kind == TypeKind::Int) {
+            if (argument)
+              reason += ", ";
+            reason += parameter.name + " = " +
+                      std::to_string((long long)search.domainWitnessArgs[argument].i);
+          }
+        }
+        reason += " — " + search.domainWitnessReason;
+      }
+      result.obligations.push_back(
+          makeObligation(obligation.description, obligation.loc, reason));
+      result.coverageGaps.push_back(obligation.description + " at " +
+                                    obligation.loc.str());
+    }
+    return finish(0);
+  }
+
+  // Stage 2: the claim theorem itself was rejected.  Look for a concrete
+  // counterexample and let the kernel check the concrete instance.
+  Counterexample search = searchCounterexample(*model);
+  if (search.found) {
+    std::string counterexampleName = "vv_counterexample";
+    std::string counterexampleText =
+        leanFileHeader(*task, modulePath) + prelude + "\n" +
+        model->renderCounterexampleFile(search.args, counterexampleName);
+    std::string counterexampleFile = "counterexample-" + baseName + ".lean";
+    Expected<LeanRun> counterexampleRun =
+        runGenerated(*tool, workDir, counterexampleFile, counterexampleText,
+                     timeoutMs, result);
+    if (!counterexampleRun) {
+      failWith(result, toString(counterexampleRun.takeError()));
+      return finish(0);
+    }
+    if (counterexampleRun->timedOut) {
+      result.kind = ResultKind::Incomplete;
+      result.level = Level::None;
+      result.completion = "the kernel timed out checking the counterexample";
+      return finish(0);
+    }
+    const AxiomReport *axioms = counterexampleRun->axiomsOf(counterexampleName);
+    LineRange range =
+        declarationRange(counterexampleText, "theorem", counterexampleName);
+    bool accepted = counterexampleRun->errors().empty() && axioms &&
+                    axiomsAllowed(*axioms) &&
+                    counterexampleRun->errorsIn(range.start, range.end).empty();
+    if (accepted) {
+      result.kind = ResultKind::Violated;
+      result.level = Level::None;
+      result.completion =
+          "the Lean 4 kernel accepted the concrete negated instance " +
+          counterexampleName;
+      ExplorationFacts facts;
+      facts.exploredStates = search.exploredStates;
+      facts.exploredDepth = 1;
+      facts.stopReason = "counterexample found";
+      std::vector<std::string> trace;
+      for (size_t index = 0; index < search.args.size(); ++index) {
+        const ConcreteValue &value = search.args[index];
+        trace.push_back(model->params[index].name + " = " +
+                        describeConcrete(*model->params[index].type, value));
+      }
+      trace.push_back("predicate false at " + model->observation.str());
+      facts.trace = std::move(trace);
+      result.exploration = std::move(facts);
+      return finish(0);
+    }
+    result.obligations.push_back(makeObligation(
+        "counterexample candidate rejected by the kernel", model->observation,
+        "the concrete instance searched from the model was not accepted; the "
+        "claim stays unresolved"));
+  }
+
+  result.kind = search.budgetExhausted ? ResultKind::Incomplete
+                                       : ResultKind::Unknown;
+  result.level = Level::None;
+  result.completion = "the kernel did not accept the claim theorem and no "
+                      "concrete counterexample was found";
+  if (claimAxioms) {
+    std::string axioms;
+    for (const std::string &axiom : claimAxioms->axioms)
+      axioms += (axioms.empty() ? "" : ", ") + axiom;
+    result.completion += "; axioms of the rejected attempt: [" + axioms + "]";
+  }
+  std::string kernelMessage;
+  for (const LeanMessage *message : claimErrors)
+    kernelMessage += (kernelMessage.empty() ? "" : "; ") + message->text;
+  result.obligations.push_back(makeObligation(
+      "predicate at the observation point", model->observation,
+      "the generated theorem could not be proved" +
+          (kernelMessage.empty() ? "" : ": " + kernelMessage)));
+  return finish(0);
+}
