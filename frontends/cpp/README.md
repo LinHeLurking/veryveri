@@ -86,6 +86,28 @@ within a control-flow scope, so `if (x < 0) throw` produces `x >= 0` and matches
 emitted as `vv.require {vv.kind = "domain"}` at the operation and reported as a
 premise of the claim, not as a clause a guard must establish.
 
+### Trusted declarations (`unsafe`)
+
+`verify: unsafe_proved` (or `unsafe_bounded_proved`) declares that the developer,
+not the tool, vouches for the contract (DESIGN §6.6).  Every `require`/`ensure`
+of that function is emitted inside a `vv.trust_scope` carrying the declared
+lines, the contract's free text as `reason`, and its audit state:
+
+```mlir
+vv.trust_scope attributes {contract = "require amount >= 0; ensure result >= 0",
+                           reason = "Legacy pricing depends on a rounding rule …",
+                           audit_status = "pending"} {
+  vv.ensure %4 result %3 : !vv.int {vv.predicate = "result >= 0"} loc("ledger.cpp":17:12)
+  vv.yield loc("ledger.cpp":17:12)
+} loc("ledger.cpp":17:12)
+```
+
+`audit: approved <digest>` in the same comment sets `audit_status = "approved"`
+and `audit_digest`; without it the declaration is `pending`, because a first
+declaration is unaudited.  The function keeps `vv.target = "unsafe_proved"`, and
+a construct inside it is still an ordinary `vv.unsupported` gap: the declaration
+covers the contract, not the analysis.
+
 ## The analysed slice
 
 | C++ | shared IR |

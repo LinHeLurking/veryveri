@@ -70,7 +70,8 @@ Operations:
 | `vv.field` / `vv.construct` | structure projection / construction |
 | `vv.call`, `func.call` | the callee's body is inlined recursively (a checked per-function theorem is not published by the core yet) |
 | `cf.cond_br` / `cf.br`, block arguments | the callee CFG is walked path by path; block arguments are replaced by the incoming values on each edge and a join becomes nested `if`s |
-| `scf.if` | `if-then-else` |
+| `scf.if` | `if-then-else` when its value is used; an `ensure` *inside* a branch is its own claim whose hypotheses include that branch's condition (or its negation) |
+| `func.return` without a value | void exit; the claim ends at the observation point, and a void function gets no value definition |
 | `arith.addi/subi/muli` | machine arithmetic + a no-overflow obligation at the operation |
 | `arith.divsi/remsi` | `Int.tdiv` / `Int.tmod` (C/C++ truncation) + nonzero-divisor and no-overflow obligations |
 | `arith.cmpi`, `arith.select`, `arith.andi/ori/xori`, `arith.extsi/trunci` | comparisons, ite, boolean connectives, width obligations |
@@ -79,7 +80,7 @@ Operations:
 | `vv.trust_scope` | recorded as `trusted_scopes`; its body has no values and cannot feed a claim |
 
 The slice is the dependency cone of the observation predicate, its `result`
-operand and the entry conditions. An unmodelled operation earlier in the
+operand, the enclosing branch conditions and the entry conditions. An unmodelled operation earlier in the
 execution prefix does not poison a claim that does not read it — the
 `slice-isolation` test is the design's acceptance example.
 
@@ -148,11 +149,16 @@ Pinned checker: Lean 4.36.0 (`/root/.local/bin/lean`).
 
 ## Deferred
 
+* An observation point is only followed through `scf.if` regions; other
+  region-bearing operations around an `ensure` are reported as a gap.
 * Loops and recursion need invariants and induction; today they are explicit
   gaps carrying the loop/callee location.  Straight-line multi-block CFGs
   (`cf.cond_br`/`cf.br`, joins with block arguments, switch returns) are
   covered by path enumeration; a path marked unreachable by `vv.assume %false`
-  is excluded.
+  is excluded.  An observation inside an `scf.if` branch is analysed on the
+  path that reaches it, with the branch condition (or its negation) as an
+  explicit hypothesis; the four-branch acceptance row is covered by
+  `tests/lean/cases/four-branch.mlir`.
 * Containers, maps, strings beyond equality, and floats are gaps.
 * `vv.cmp` float predicates, `vv.quantify`, `vv.range`, `vv.index` and `vv.len`
   are gaps.

@@ -120,9 +120,45 @@ def _decorator_dotted(node: ast.expr) -> str:
         return ""
 
 
-def _is_property_decorator(node: ast.expr, dsl: lower.DSLBindings) -> bool:
+def _property_decorator(node: ast.expr, dsl: lower.DSLBindings) -> str | None:
+    """`"property"`, `"unsafe_property"` or None for a decorator."""
     dotted = _decorator_dotted(node)
-    return bool(dotted) and dsl.matches(dotted, "property")
+    if not dotted:
+        return None
+    for kind in ("unsafe_property", "property"):
+        if dsl.matches(dotted, kind):
+            return kind
+    return None
+
+
+def _decorator_keyword(node: ast.expr, name: str) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    for keyword in node.keywords:
+        if keyword.arg == name and isinstance(keyword.value, ast.Constant):
+            if isinstance(keyword.value.value, str):
+                return keyword.value.value
+    return None
+
+
+def _ensure_clause_texts(function: ast.FunctionDef | ast.AsyncFunctionDef, dsl: lower.DSLBindings) -> list[str]:
+    """Source text of every `v.ensure(...)` condition in a property body.
+
+    The trusted scope's `contract` attribute has to name what the developer
+    promises, so the text comes from the clauses themselves.
+    """
+    texts: list[str] = []
+    for node in ast.walk(function):
+        if not isinstance(node, ast.Call):
+            continue
+        try:
+            dotted = symbols.dotted_name(node.func)
+        except ValueError:
+            continue
+        if not dsl.matches(dotted, "ensure") or not node.args:
+            continue
+        texts.append(f"ensure {ast.unparse(node.args[0])}")
+    return texts
 
 
 def _property_label(node: ast.FunctionDef) -> str:
@@ -265,11 +301,25 @@ def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction
         _record_signature_gaps(project, gaps, function, symbol)
         declared = contract_module.parse(function)
         attributes: dict[str, str] = {}
+        trust = None
         if declared is not None and declared.target:
             # The target decides which analysis owns the claim: a
             # `runtime_checked` declaration is checked by the guard analysis,
             # not handed to a solver.
             attributes["vv.target"] = declared.target
+            if declared.target in ("unsafe_proved", "unsafe_bounded_proved"):
+                clauses = [
+                    f"require {ast.unparse(clause.expression)}"
+                    for clause in declared.requires
+                ] + [
+                    f"ensure {ast.unparse(clause.expression)}"
+                    for clause in declared.ensures
+                ]
+                trust = lower.TrustSpec(
+                    contract="; ".join(clauses) or "declared unsafe contract",
+                    reason=declared.reason or "declared unsafe contract",
+                    loc=declared.loc or function.loc,
+                )
         emitter = FunctionEmitter(
             symbol=symbol,
             parameters=parameters,
@@ -289,6 +339,7 @@ def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction
             is_property=False,
             contract=declared,
             optimize=not asserts_enabled,
+            trust=trust,
         )
         lowerer.bind_parameters(parameters)
         lowerer.run(function.node.body)
@@ -299,19 +350,40 @@ def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction
     for node in verify.tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        if not any(_is_property_decorator(decorator, dsl) for decorator in node.decorator_list):
+        property_kind = None
+        property_decorator = None
+        for decorator in node.decorator_list:
+            kind = _property_decorator(decorator, dsl)
+            if kind is not None:
+                property_kind, property_decorator = kind, decorator
+                break
+        if property_kind is None:
             continue
         function = symbols.Function(node.name, node, verify)
         symbol = registry.reserve(function)
         parameters, _ = project.signature(function)
         _record_signature_gaps(project, gaps, function, symbol)
         loc = ir.loc_of(verify.display, node)
+        attributes = {"vv.property": _property_label(node)}
+        trust = None
+        if property_kind == "unsafe_property":
+            # An unsafe property is an explicit premise: its `ensure` clauses
+            # are declared, not proved, so they are wrapped in a trust scope
+            # with the clauses as the contract and an unaudited status.
+            attributes["vv.target"] = "unsafe_proved"
+            clauses = _ensure_clause_texts(node, dsl)
+            trust = lower.TrustSpec(
+                contract="; ".join(clauses) or "declared unsafe property",
+                reason=_decorator_keyword(property_decorator, "reason")
+                or "declared unsafe property",
+                loc=loc,
+            )
         emitter = FunctionEmitter(
             symbol=symbol,
             parameters=parameters,
             result=None,
             loc=loc,
-            attributes={"vv.property": _property_label(node)},
+            attributes=attributes,
         )
         lowerer = lower.Lowerer(
             project=project,
@@ -323,6 +395,7 @@ def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction
             module=verify,
             result_type=None,
             is_property=True,
+            trust=trust,
         )
         if isinstance(node, ast.AsyncFunctionDef):
             lowerer.statement_gap("async property function", loc)

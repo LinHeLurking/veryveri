@@ -258,6 +258,59 @@ CASES_LIST = [
         },
     },
     {
+        "name": "nested-ensure-region",
+        "module": "nested-ensure.mlir",
+        "task": task("nested#ensure1", "p.py", 10, 9, function="nested",
+                     entry_conditions=["require@8"]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "scope_contains": "then-branch of `scf.if`",
+        },
+    },
+    {
+        "name": "four-branch-a",
+        "module": "four-branch.mlir",
+        "task": task("four#ensure1", "four.c", 5, 5, function="four"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "scope_contains": "then-branch of `scf.if`",
+        },
+    },
+    {
+        "name": "four-branch-b",
+        "module": "four-branch.mlir",
+        "task": task("four#ensure3", "four.c", 8, 5, function="four"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "scope_contains": "else-branch of `scf.if`",
+        },
+    },
+    {
+        "name": "four-branch-c",
+        "module": "four-branch.mlir",
+        "task": task("four#ensure2", "four.c", 6, 5, function="four"),
+        "expect": {
+            "kind": "violated",
+            "level": "none",
+            "scope_contains": "then-branch of `scf.if`",
+            "trace_contains": ["predicate false at four.c:6:5"],
+        },
+    },
+    {
+        "name": "four-branch-d",
+        "module": "four-branch.mlir",
+        "task": task("four#ensure4", "four.c", 12, 5, function="four"),
+        "expect": {
+            "kind": "unknown",
+            "level": "none",
+            "obligations": [{"line": 11, "column": 8}],
+            "gaps_contain": ["native.batch"],
+        },
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),

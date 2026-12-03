@@ -34,6 +34,23 @@ class FunctionRegistry(Protocol):
 
 
 @dataclass(frozen=True)
+class TrustSpec:
+    """An explicit trusted boundary the developer declares.
+
+    The scope is a premise, not evidence: the core records its contract,
+    location and audit state and lets the trust policy decide whether anything
+    may rely on it (DESIGN §6.6).  A first declaration is unaudited, so the
+    default status is `pending`.
+    """
+
+    contract: str
+    reason: str
+    loc: ir.Loc
+    audit_status: str = "pending"
+    audit_digest: str | None = None
+
+
+@dataclass(frozen=True)
 class Value:
     """One SSA value and the shared-IR type it carries."""
 
@@ -121,6 +138,7 @@ class Lowerer:
         is_property: bool,
         contract: "contract_module.Contract | None" = None,
         optimize: bool = False,
+        trust: TrustSpec | None = None,
     ) -> None:
         self.project = project
         self.emitter = emitter
@@ -141,6 +159,10 @@ class Lowerer:
         #: An exit guard is only an exit guard immediately before the return,
         #: but the `vv.ensure` it establishes must be emitted *before* it.
         self._pending_exit_guard: tuple[Value, ir.Loc, str] | None = None
+        #: A trusted scope around the function body; the `return` stays outside
+        #: the region because a function terminator cannot be nested.
+        self.trust = trust
+        self._deferred_return: tuple[str | None, ir.VVType | None, ir.Loc] | None = None
         #: Pure expressions memoised by their SSA-normalised form.  Guard
         #: analysis compares clauses by value identity, so writing the same
         #: condition twice must reuse the same SSA value instead of a
@@ -156,6 +178,8 @@ class Lowerer:
             self.env[name] = Value(self.emitter.argument(index), type_)
 
     def run(self, body: list[ast.stmt]) -> None:
+        if self.trust is not None:
+            self._open_trust_scope()
         if self.contract is not None:
             self._emit_contract_requires()
         for position, statement in enumerate(body):
@@ -170,6 +194,12 @@ class Lowerer:
                         "unreachable statement", ir.loc_of(self.module.display, unreachable)
                     )
                 break
+        if self.trust is not None:
+            self._close_trust_scope()
+        if self._deferred_return is not None:
+            ssa, type_, loc = self._deferred_return
+            self.emitter.return_value(ssa, type_, loc)
+            return
         if self._returned:
             return
         if self.result_type is not None:
@@ -191,6 +221,29 @@ class Lowerer:
         else:
             loc = ir.loc_of(self.module.display, body[-1]) if body else ir.Loc(self.module.display, 1, 1)
             self.emitter.return_value(None, None, loc)
+
+    #===-------------------------------------------------------------------===#
+    # Trusted declarations
+    #===-------------------------------------------------------------------===#
+
+    def _open_trust_scope(self) -> None:
+        assert self.trust is not None
+        attributes = [
+            f"contract = {ir.mlir_string(self.trust.contract)}",
+            f"reason = {ir.mlir_string(self.trust.reason)}",
+            f"audit_status = {ir.mlir_string(self.trust.audit_status)}",
+        ]
+        if self.trust.audit_digest:
+            attributes.append(f"audit_digest = {ir.mlir_string(self.trust.audit_digest)}")
+        rendered = ", ".join(attributes)
+        self.emitter.line(f"vv.trust_scope attributes {{{rendered}}} {{")
+        self.emitter.reindent()
+
+    def _close_trust_scope(self) -> None:
+        assert self.trust is not None
+        self.emitter.line("vv.yield")
+        self.emitter.dedent()
+        self.emitter.line(f"}} {self.trust.loc.mlir()}")
 
     #===-------------------------------------------------------------------===#
     # Statements
@@ -290,7 +343,10 @@ class Lowerer:
                 self._emit_contract_ensures(void_value, loc, emit_guard=True)
             else:
                 self._flush_exit_guard()
-            self.emitter.return_value(None, None, loc)
+            if self.trust is not None:
+                self._deferred_return = (None, None, loc)
+            else:
+                self.emitter.return_value(None, None, loc)
             self._returned = True
             return
         value = self.expr(node.value)
@@ -319,7 +375,12 @@ class Lowerer:
             self._emit_contract_ensures(value, loc, emit_guard=True)
         else:
             self._flush_exit_guard()
-        self.emitter.return_value(value.ssa, value.type, loc)
+        if self.trust is not None:
+            # The clauses and body live inside the trusted region; the function
+            # terminator must stay outside it.
+            self._deferred_return = (value.ssa, value.type, loc)
+        else:
+            self.emitter.return_value(value.ssa, value.type, loc)
         self._returned = True
 
     #===-------------------------------------------------------------------===#

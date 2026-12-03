@@ -909,6 +909,12 @@ bool Compiler::compileBlock(Block &block, Operation *stop, Term *returnValue) {
     if (&op == stop)
       return true;
     if (auto ret = dyn_cast<func::ReturnOp>(op)) {
+      if (ret.getNumOperands() == 0) {
+        // A void return carries no value; callers that need one (a `vv.call`
+        // expecting a result) report their own gap.
+        *returnValue = Term{};
+        return true;
+      }
       if (ret.getNumOperands() != 1) {
         return fail(op.getLoc(),
                     "a function with " +
@@ -2046,8 +2052,27 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   if (explicitConditions)
     explicitTexts = task.logic->entryConditions;
 
-  // The dependency slice: only operations the observed predicate (and the
-  // entry conditions) actually depend on are translated.  An unmodelled
+  // The observation point may sit inside nested `scf.if` regions.  The
+  // enclosing conditions from the outermost to the innermost define the path
+  // that reaches it; each one (or its negation) is a hypothesis of the claim.
+  std::vector<Operation *> regionPath;
+  for (Operation *parent = ensure->getParentOp();
+       parent && parent != function.getOperation();
+       parent = parent->getParentOp()) {
+    if (isa<scf::IfOp>(parent)) {
+      regionPath.push_back(parent);
+    } else if (parent->getNumRegions() > 0) {
+      state.gap(ensure.getLoc(),
+                "observation point inside '" + detail::opName(parent) +
+                    "' is not modelled (only `scf.if` regions carry a path "
+                    "condition today)");
+      break;
+    }
+  }
+  std::reverse(regionPath.begin(), regionPath.end());
+
+  // The dependency slice: only operations the observed predicate, its result
+  // and the path conditions actually depend on are translated.  An unmodelled
   // operation earlier in the execution prefix therefore does not poison a
   // claim that does not read it, which is exactly the per-assertion slice the
   // design asks for.
@@ -2055,68 +2080,142 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   detail::collectSlice(ensure.getCondition(), claimSlice);
   if (auto result = ensure.getResult())
     detail::collectSlice(result, claimSlice);
-  for (Operation &op : entry)
+  for (Operation *ancestor : regionPath)
+    if (auto ifOp = dyn_cast<scf::IfOp>(ancestor))
+      detail::collectSlice(ifOp.getCondition(), claimSlice);
+  function.walk([&](Operation *op) {
     if (auto require = dyn_cast<RequireOp>(op))
       detail::collectSlice(require.getCondition(), claimSlice);
     else if (auto assume = dyn_cast<AssumeOp>(op))
       detail::collectSlice(assume.getCondition(), claimSlice);
+  });
   compiler.slice = &claimSlice;
+
+  struct PathClause {
+    Value condition;
+    std::string text;
+    uint32_t line = 0;
+  };
+  std::vector<PathClause> pathClauses;
+  std::string branchScope;
+
+  // Walks the operations that execute before the observation point, entering
+  // the region that contains it and recording the branch condition.
+  std::function<bool(Block &, unsigned)> walk =
+      [&](Block &block, unsigned depth) -> bool {
+    for (Operation &op : block) {
+      if (&op == ensure.getOperation())
+        return true;
+
+      if (depth < regionPath.size() && &op == regionPath[depth]) {
+        auto ifOp = cast<scf::IfOp>(&op);
+        detail::Term condition;
+        if (!compiler.termFor(ifOp.getCondition(), &condition))
+          return false;
+        Operation *next = depth + 1 < regionPath.size()
+                              ? regionPath[depth + 1]
+                              : ensure.getOperation();
+        Region *chosen = nullptr;
+        bool thenBranch = true;
+        if (ifOp.getThenRegion().isAncestor(next->getParentRegion())) {
+          chosen = &ifOp.getThenRegion();
+        } else if (ifOp.getElseRegion().isAncestor(next->getParentRegion())) {
+          chosen = &ifOp.getElseRegion();
+          thenBranch = false;
+        }
+        if (!chosen) {
+          state.gap(ensure.getLoc(),
+                    "the observation point is not reachable through the "
+                    "enclosing `scf.if` regions");
+          return false;
+        }
+        detail::Term branchCondition =
+            thenBranch ? condition : compiler.negate(condition);
+        model.state->conditions.push_back(branchCondition);
+        std::string text = std::string(thenBranch ? "then" : "else") +
+                           "-branch of `scf.if` at " +
+                           detail::sourceLocOf(op.getLoc()).str();
+        model.condTexts.push_back(text);
+        branchScope += (branchScope.empty() ? "" : "; ") + text + " — " +
+                       detail::propOf(branchCondition);
+        if (!chosen->hasOneBlock()) {
+          state.gap(op.getLoc(), "`scf.if` region with several blocks is not "
+                                 "modelled");
+          return false;
+        }
+        return walk(chosen->front(), depth + 1);
+      }
+
+      if (auto require = dyn_cast<RequireOp>(&op)) {
+        detail::Term condition;
+        if (!compiler.termFor(require.getCondition(), &condition))
+          return false;
+        SourceLoc where = detail::sourceLocOf(op.getLoc());
+        pathClauses.push_back(
+            {require.getCondition(), "require at " + where.str(), where.line});
+        continue;
+      }
+      if (auto assume = dyn_cast<AssumeOp>(&op)) {
+        detail::Term condition;
+        if (!compiler.termFor(assume.getCondition(), &condition))
+          return false;
+        std::optional<bool> constant =
+            condition.eval ? condition.eval->constantBool() : std::nullopt;
+        if (constant && !*constant) {
+          state.gap(op.getLoc(),
+                    "the observation point is unreachable: the path is "
+                    "excluded by `vv.assume %false`");
+          return false;
+        }
+        SourceLoc where = detail::sourceLocOf(op.getLoc());
+        pathClauses.push_back(
+            {assume.getCondition(),
+             "assume at " + where.str() + ": " + assume.getReason().str(),
+             where.line});
+        continue;
+      }
+
+      if (op.hasTrait<OpTrait::IsTerminator>()) {
+        state.gap(op.getLoc(),
+                  "the observation point is not reachable on the modelled path "
+                  "(control flow ends before it)");
+        return false;
+      }
+      if (compiler.skipped(&op))
+        continue;
+      if (!compiler.compileOp(&op))
+        return false;
+    }
+    state.gap(block.getParentOp()->getLoc(),
+              "the observation point is not in the modelled execution path");
+    return false;
+  };
 
   // The claim's own function is on the stack too: a call back to it is
   // recursion and must not expand forever.
   state.callStack.push_back(function.getSymName().str());
-
-  bool found = false;
-  for (Operation &op : entry) {
-    if (auto require = dyn_cast<RequireOp>(op)) {
-      if (explicitConditions)
-        continue;
-      detail::Term condition;
-      if (!compiler.termFor(require.getCondition(), &condition))
-        break;
-      model.state->conditions.push_back(condition);
-      model.condTexts.push_back("require at " +
-                                detail::sourceLocOf(op.getLoc()).str());
-      continue;
-    }
-    if (auto assume = dyn_cast<AssumeOp>(op)) {
-      if (explicitConditions)
-        continue;
-      detail::Term condition;
-      if (!compiler.termFor(assume.getCondition(), &condition))
-        break;
-      model.state->conditions.push_back(condition);
-      model.condTexts.push_back("assume at " +
-                                detail::sourceLocOf(op.getLoc()).str() + ": " +
-                                assume.getReason().str());
-      continue;
-    }
-    if (compiler.skipped(&op))
-      continue;
-    if (&op == ensure.getOperation()) {
-      detail::Term predicate;
-      if (!compiler.termFor(ensure.getCondition(), &predicate))
-        break;
-      if (predicate.type->kind != TypeKind::Bool) {
-        state.gap(op.getLoc(), "the observation predicate is not a boolean");
-        break;
-      }
-      model.state->claim = predicate;
-      found = true;
-      break;
-    }
-    if (!compiler.compileOp(&op))
-      break;
-  }
+  bool found = walk(entry, 0);
   state.callStack.pop_back();
+
+  if (found) {
+    detail::Term predicate;
+    if (!compiler.termFor(ensure.getCondition(), &predicate)) {
+      found = false;
+    } else if (predicate.type->kind != TypeKind::Bool) {
+      state.gap(ensure.getLoc(), "the observation predicate is not a boolean");
+      found = false;
+    } else {
+      model.state->claim = predicate;
+    }
+  }
 
   if (!found && state.gaps.empty())
     state.gap(ensure.getLoc(),
-              "the observation point is not provable from the function entry "
-              "block in the modelled control flow (multi-block control flow is "
-              "not modelled)");
+              "the observation point is not reachable in the modelled control "
+              "flow");
 
   // Resolve explicitly listed entry conditions by their source location.
+  std::vector<uint32_t> explicitLines;
   if (explicitConditions) {
     for (const std::string &text : explicitTexts) {
       std::optional<detail::ClauseRef> reference =
@@ -2129,9 +2228,11 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         state.gap(ensure.getLoc(),
                   "entry condition '" + text +
                       "' does not name a clause in the module (expected "
-                      "`require@<line>` or `assume@<line>`)");
+                      "`require@<line>` or `require@<line>:<column>`)");
         continue;
       }
+      if (reference)
+        explicitLines.push_back(reference->line);
       detail::Term condition;
       Value value = isAssume ? llvm::cast<AssumeOp>(clause).getCondition()
                              : llvm::cast<RequireOp>(clause).getCondition();
@@ -2141,6 +2242,23 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       model.condTexts.push_back(text);
     }
   }
+
+  // Clauses on the path that the task did not list are still hypotheses: the
+  // core's entry-prefix derivation only walks the entry block, so a `require`
+  // inside a branch would otherwise be dropped.
+  for (const PathClause &clause : pathClauses) {
+    if (std::find(explicitLines.begin(), explicitLines.end(), clause.line) !=
+        explicitLines.end())
+      continue;
+    detail::Term condition;
+    if (!compiler.termFor(clause.condition, &condition))
+      continue;
+    model.state->conditions.push_back(condition);
+    model.condTexts.push_back(clause.text);
+  }
+
+  if (!branchScope.empty())
+    model.scope += "; path conditions: " + branchScope;
 
   // Domain text is reported but not translated: the generated theorem is stated
   // over the full parameter domains, which is stronger than the declared
@@ -2228,6 +2346,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     detail::Term returned;
     if (!definitionCompiler.compileBody(callee, parameters, &returned))
       continue;
+    if (!returned.type)
+      continue; // void function: no value definition to emit
     std::string name =
         "vv_def_" + detail::sanitizeIdent(callee.getSymName(), "f");
     model.functionDefs.push_back("def " + name + " " + defParams + ": " +

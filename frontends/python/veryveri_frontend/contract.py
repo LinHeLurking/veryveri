@@ -41,18 +41,26 @@ class Contract:
     """The declared target and clauses of one function."""
 
     target: str | None = None
+    #: Developer's stated reason for a trusted declaration.
+    reason: str | None = None
     requires: list[Clause] = field(default_factory=list)
     ensures: list[Clause] = field(default_factory=list)
     loc: ir.Loc | None = None
 
     @property
     def empty(self) -> bool:
-        return self.target is None and not self.requires and not self.ensures
+        return (
+            self.target is None
+            and self.reason is None
+            and not self.requires
+            and not self.ensures
+        )
 
 
 _REQUIRE = re.compile(r"^\s*require\s+(.+?)\s*$")
 _ENSURE = re.compile(r"^\s*ensure\s+(.+?)(?:\s+on\s+(reject|exit|return))?\s*$")
 _VERIFY = re.compile(r"^\s*verify:\s*(\S+)\s*$")
+_REASON = re.compile(r"^\s*reason:\s*(.+?)\s*$")
 _MARKER = re.compile(r"^\s*@contract\s*$")
 
 
@@ -106,6 +114,10 @@ def _parse_lines(
         verify = _VERIFY.match(stripped)
         if verify:
             contract.target = verify.group(1)
+            continue
+        reason = _REASON.match(stripped)
+        if reason:
+            contract.reason = reason.group(1)
             continue
         ensure = _ENSURE.match(stripped)
         if ensure:
