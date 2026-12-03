@@ -159,11 +159,23 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
     // symbol, which is why they stay in the module.
     if (function.isExternal())
       return;
+    // Walk in program order so a clause observes the require conditions that
+    // precede it, including when the clause sits inside a nested region such
+    // as an `scf.if` the frontend kept.
+    SmallVector<std::string> prefixConditions;
     unsigned index = 0;
-    for (Operation &op : function.getBody().front()) {
-      auto ensure = dyn_cast<EnsureOp>(&op);
+    function.walk([&](Operation *operation) {
+      if (auto require = dyn_cast<RequireOp>(operation)) {
+        prefixConditions.push_back(
+            stringAttr(require, "vv.reason").empty()
+                ? "require@" +
+                      std::to_string(rangeOf(require.getLoc()).startLine)
+                : stringAttr(require, "vv.reason"));
+        return;
+      }
+      auto ensure = dyn_cast<EnsureOp>(operation);
       if (!ensure)
-        continue;
+        return;
       ++index;
 
       Claim claim;
@@ -175,6 +187,7 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
       claim.domain = stringAttr(function, "vv.domain");
       if (claim.domain.empty())
         claim.domain = domainDefault.str();
+
       Task task;
       task.header.claimId = claim.id;
       task.header.sourceDigest = sourceDigest.str();
@@ -188,34 +201,26 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
 
       LogicPayload payload;
       payload.function = claim.function;
-      // The backend parses the same module, so references are the printed
-      // SSA names plus the observation's source location.
+      // The backend parses the same module, so the reference is the printed
+      // SSA name plus the observation's source location.
       payload.predicate = stringAttr(ensure, "vv.predicate");
       if (payload.predicate.empty())
         payload.predicate = "ensure@" + std::to_string(claim.origin.startLine);
-      for (Operation &prefix : function.getBody().front()) {
-        if (&prefix == ensure.getOperation())
-          break;
-        if (auto require = dyn_cast<RequireOp>(&prefix))
-          payload.entryConditions.push_back(
-              stringAttr(require, "vv.reason").empty()
-                  ? "require@" + std::to_string(rangeOf(require.getLoc()).startLine)
-                  : stringAttr(require, "vv.reason"));
-      }
+      payload.entryConditions.assign(prefixConditions.begin(),
+                                     prefixConditions.end());
       if (auto result = ensure.getResult())
         payload.observations.push_back("result");
       task.logic = std::move(payload);
 
-      if (auto deps = function->getAttrOfType<ArrayAttr>("vv.dependencies")) {
-        for (Attribute dep : deps)
-          if (auto text = dyn_cast<StringAttr>(dep))
+      if (auto deps = function->getAttrOfType<ArrayAttr>("vv.dependencies"))
+        for (Attribute dependency : deps)
+          if (auto text = dyn_cast<StringAttr>(dependency))
             task.header.dependencies.push_back(text.getValue().str());
-      }
 
       claim.predicate = task.logic->predicate;
       claim.task = std::move(task);
       claims.push_back(std::move(claim));
-    }
+    });
   });
 
   // A model contributes one claim per invariant and per temporal goal.  The
