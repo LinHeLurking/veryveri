@@ -87,3 +87,12 @@ add_test(NAME vv-runtime-checked
 # Trust policy: a trusted declaration is gated separately from its strength.
 add_test(NAME vv-trust
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/trust-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# Entry-clause consistency: a contradictory contract is a violation.
+add_executable(vv-preconditions-test unit/preconditions-test.cpp)
+target_link_libraries(vv-preconditions-test PRIVATE VeryVeriAnalysis MLIRParser MLIRFuncDialect MLIRArithDialect MLIRControlFlowDialect MLIRSCFDialect)
+add_test(NAME vv-preconditions COMMAND vv-preconditions-test)
+
+# Contradictory entry clauses are a violation of the specification.
+add_test(NAME vv-contradiction
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/contradiction-check.sh $<TARGET_FILE:veryveri-verify>)

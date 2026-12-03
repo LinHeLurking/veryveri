@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "core/analysis/Guards.h"
+#include "core/analysis/Preconditions.h"
 #include "core/evidence/Evidence.h"
 #include "core/ir/VeryVeriDialect.h"
 #include "core/ir/VeryVeriOps.h"
@@ -309,6 +310,44 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
   });
 
   return claims;
+}
+
+/// Reports a contradiction in the claim's own entry clauses.
+///
+/// A contract that cannot be satisfied says nothing about the implementation.
+/// The design makes that a violation rather than an empty input domain, and
+/// names the clauses that exclude each other.
+static std::optional<BackendResult> checkPreconditions(ModuleOp module,
+                                                       const Claim &claim) {
+  auto function = module.lookupSymbol<FuncOp>(claim.function);
+  if (!function || function.isExternal())
+    return std::nullopt;
+
+  analysis::PreconditionResult preconditions =
+      analysis::analyzePreconditions(function);
+  if (!preconditions.unsatisfiable && preconditions.contradictions.empty())
+    return std::nullopt;
+
+  BackendResult result;
+  result.claimId = claim.id;
+  result.kind = ResultKind::Violated;
+  result.level = Level::None;
+  result.checker = {"precondition-analysis", "1"};
+  result.completion = "the entry contract cannot be satisfied";
+  result.scope = claim.domain;
+  for (const analysis::Contradiction &contradiction :
+       preconditions.contradictions) {
+    Obligation obligation;
+    obligation.what = "entry clauses: " + contradiction.first + " and " +
+                      contradiction.second;
+    obligation.reason = contradiction.reason;
+    if (contradiction.firstLine)
+      obligation.locations.push_back(
+          {claim.origin.file, contradiction.firstLine, 0,
+           contradiction.firstLine, 0});
+    result.obligations.push_back(std::move(obligation));
+  }
+  return result;
 }
 
 /// Builds `runtime_checked` evidence for one clause from the guards the source
@@ -667,11 +706,17 @@ int run() {
   std::vector<ClaimOutcome> outcomes;
   std::vector<Evidence> evidence;
   for (const Claim &claim : claims) {
-    // `runtime_checked` is evidence from the source itself, not from a solver:
-    // the analysis confirms the guards the code executes.
-    BackendResult result = claim.target == Level::RuntimeChecked
-                               ? analyzeRuntimeGuards(*module, claim)
-                               : runBackend(claim, inputModule, outputPath);
+    // A contradictory contract is a violation of the specification, whatever
+    // backend would have been asked to check it.
+    std::optional<BackendResult> contradiction =
+        checkPreconditions(*module, claim);
+    BackendResult result =
+        contradiction ? *contradiction
+                      : (claim.target == Level::RuntimeChecked
+                             // `runtime_checked` is evidence from the source
+                             // itself, not from a solver.
+                             ? analyzeRuntimeGuards(*module, claim)
+                             : runBackend(claim, inputModule, outputPath));
 
     GateInput input;
     input.target = claim.target;
