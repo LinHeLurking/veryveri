@@ -85,8 +85,14 @@ proved > bounded_proved > runtime_checked
 
 ## 当前覆盖
 
-已支持：整数与布尔算术、比较与短路、记录字段与构造、序列/映射/集合的长度与索引、半开区间、`all`/`any` 量化、调用（跨函数内联与跨翻译单元）、快照与 `old`、`require`/`ensure`、源码守护（`throw`、`raise`、`assert`、拒绝返回、仅日志）的 `runtime_checked` 确认、矛盾入口条款的直接 `violated`、显式覆盖缺口、有限状态模型的不变量与时序目标。
+已支持：
 
-未支持即显式缺口，不会静默通过：循环与归纳、可变别名与指针、浮点特殊值、模板与动态分派、语句内部（非入口、非出口）的断言、`try` 中被吞掉的守护、拒绝出口在 Lean 后端的建模、容器类型在 Lean 后端中的翻译、性质内嵌在分支中的逐分支结论（进行中）。
+- **语言构造**：整数与布尔算术、比较与短路（`&&`/`and`、`||`/`or`、`!`/`not`）、三元式、分支、记录字段与构造、`std::vector`/列表作为值序列（`seq.empty`/`append`/`len`/`index`/`range`/`fold`）、`old(...)` 快照、`require`/`ensure`（含 `on reject`）、跨函数与跨翻译单元调用。
+- **证据来源**：Lean 内核证明（含逐路径结论与调用点摘要复用）、TLC 有限模型、源码守护的 `runtime_checked`、显式 `unsafe` 声明、矛盾入口条款的直接 `violated`、`Never`（无正常出口）。
+- **组合与门控**：已证摘要作为调用点前提（前提不成立时不假设、退回内联并说明）、降级沿依赖链累计、有界结论只在声明的范围内继承、信任边界按审计状态门控。
+
+未支持即显式缺口，不会静默通过：带提前退出的循环与需要归纳的循环、符号 `vv.range`、集合/映射/option/bytes、浮点特殊值、指针与别名、模板与动态分派、`try` 中未被建模的形态、语句内部既非入口也非出口的断言。
+
+验收：`docs/acceptance.md` 把设计 §12 的每一行映射到当次会运行的检查，`tests/e2e/acceptance-map.sh`（CTest `vv-acceptance-map`）核对映射不指向不存在的检查。
 
 自举：`tests/e2e/bootstrap-check.sh` 用本仓库自己的前端与后端检查 `core/` 的真实 C++ 代码，并要求缺口定位到具体构造；`tests/e2e/install-check.sh` 与 `tests/e2e/install-python-check.sh` 验证安装后的下游工程能跑通、且修改实现后同一测试失败。
