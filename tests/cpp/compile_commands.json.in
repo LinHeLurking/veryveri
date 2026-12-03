@@ -60,6 +60,21 @@
     "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/guards/assertions.cpp"
   },
   {
+    "directory": "@VERYVERI_CPP_FIXTURES@/reject",
+    "file": "@VERYVERI_CPP_FIXTURES@/reject/clamp.cpp",
+    "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/reject/clamp.cpp"
+  },
+  {
+    "directory": "@VERYVERI_CPP_FIXTURES@/reject",
+    "file": "@VERYVERI_CPP_FIXTURES@/reject/clamp-wrong-reject.cpp",
+    "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/reject/clamp-wrong-reject.cpp"
+  },
+  {
+    "directory": "@VERYVERI_CPP_FIXTURES@/reject",
+    "file": "@VERYVERI_CPP_FIXTURES@/reject/clamp-no-reject.cpp",
+    "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/reject/clamp-no-reject.cpp"
+  },
+  {
     "directory": "@VERYVERI_CPP_FIXTURES@/separate",
     "file": "@VERYVERI_CPP_FIXTURES@/separate/ledger.verify.cpp",
     "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -I@VERYVERI_CPP_FIXTURES@/separate -c @VERYVERI_CPP_FIXTURES@/separate/ledger.verify.cpp"

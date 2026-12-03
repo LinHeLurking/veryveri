@@ -34,6 +34,17 @@ else()
     HINTS "${CMAKE_BINARY_DIR}/tools/veryveri-verify"
           "${VERYVERI_CPP_REPO_ROOT}/build/tools/veryveri-verify")
 endif()
+# The Lean backend proves the reject clauses; prefer the in-tree target.
+if(TARGET veryveri-lean)
+  set(VERYVERI_LEAN_EXECUTABLE $<TARGET_FILE:veryveri-lean>)
+else()
+  find_program(VERYVERI_LEAN_EXECUTABLE veryveri-lean
+    HINTS "${CMAKE_BINARY_DIR}/backends/lean"
+          "${VERYVERI_CPP_REPO_ROOT}/build/backends/lean")
+endif()
+if(NOT VERYVERI_LEAN_EXECUTABLE)
+  set(VERYVERI_LEAN_EXECUTABLE "-")
+endif()
 if(NOT VERYVERI_OPT_EXECUTABLE OR NOT VERYVERI_VERIFY_EXECUTABLE)
   message(WARNING
     "tests/cpp: veryveri-opt/veryveri-verify not found; the C++ frontend tests "
@@ -72,7 +83,7 @@ if(NOT TARGET veryveri-cpp-tests)
   add_custom_target(veryveri-cpp-tests)
 endif()
 
-foreach(case withdraw composition unsupported overflow contracts switch separate guards fallback)
+foreach(case withdraw composition unsupported overflow contracts switch separate guards reject fallback)
   add_test(NAME vv-cpp-${case}
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/checks.py" ${case}
       --cc $<TARGET_FILE:veryveri-cc>
@@ -81,7 +92,8 @@ foreach(case withdraw composition unsupported overflow contracts switch separate
       --fixtures "${VERYVERI_CPP_FIXTURES}"
       --work "${CMAKE_CURRENT_BINARY_DIR}/${case}"
       --db "${CMAKE_CURRENT_BINARY_DIR}/compile_commands.json"
-      --db-ndebug "${CMAKE_CURRENT_BINARY_DIR}/compile_commands_ndebug.json")
+      --db-ndebug "${CMAKE_CURRENT_BINARY_DIR}/compile_commands_ndebug.json"
+      --lean "${VERYVERI_LEAN_EXECUTABLE}")
   set_tests_properties(vv-cpp-${case} PROPERTIES LABELS frontend-cpp)
   add_dependencies(veryveri-cpp-tests veryveri-cc)
 endforeach()

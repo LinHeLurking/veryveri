@@ -59,6 +59,7 @@ class Frontend:
 
     def __init__(self, arguments: argparse.Namespace) -> None:
         self.db_ndebug = arguments.db_ndebug
+        self.lean = arguments.lean
         self.cc = arguments.cc
         self.opt = arguments.opt
         self.verify = arguments.verify
@@ -658,8 +659,83 @@ def check_fallback(frontend: Frontend) -> list[str]:
     return notes
 
 
+def lean_claims(frontend, module_path, tag):
+    # Runs the driver with the Lean backend and returns the claims by id.
+    require(frontend.lean and frontend.lean != '-', 'veryveri-lean was not found: pass --lean')
+    report_dir = os.path.join(frontend.work, 'report-' + tag)
+    os.makedirs(report_dir, exist_ok=True)
+    result = run([frontend.verify, module_path, '--out', report_dir,
+                  '--logic-backend', frontend.lean, '--target', 'proved'])
+    require(result.returncode in (0, 1, 2), 'veryveri-verify failed: ' + result.stderr)
+    path = os.path.join(report_dir, 'report.json')
+    require(os.path.exists(path), 'veryveri-verify wrote no report.json')
+    with open(path, encoding='utf-8') as handle:
+        claims = json.load(handle)['claims']
+    return {claim['claim_id']: claim for claim in claims}
+
+
+def check_reject(frontend) -> list[str]:
+    notes: list[str] = []
+
+    # (1) the rejecting function: both exits are proved by the Lean backend.
+    module, _ = frontend.compile('reject/clamp.cpp')
+    body = function_body(module, 'clamp_nonneg')
+    require_in('failure = "reject"', body, 'the reject guard')
+    require_in('vv.reason = "x >= 0", on_reject', body, 'the require marked on_reject')
+    ensures = ensure_ops(module)
+    require(len(ensures) == 2, 'expected two clauses, found ' + str(len(ensures)))
+    require(len([line for line in ensures if 'on = "reject"' in line]) == 1,
+            'expected exactly one ensure with on = reject')
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+    claims = lean_claims(frontend, frontend.last_module_path, 'reject-ok')
+    for claim_id in ('clamp_nonneg#ensure1', 'clamp_nonneg#ensure2'):
+        require(claim_id in claims, 'report has no claim ' + claim_id)
+        claim = claims[claim_id]
+        require(claim['policy_result'] == 'satisfied',
+                claim_id + ' is ' + claim['policy_result'] + ': ' + str(claim['obligations']))
+        require(claim['effective_level'] == 'proved',
+                claim_id + ' effective level is ' + str(claim['effective_level']))
+    notes.append('normal-return and reject claims: satisfied, proved')
+
+    # (2) a wrong reject clause: x == 0 is accepted, so the backend finds a witness.
+    module, _ = frontend.compile('reject/clamp-wrong-reject.cpp')
+    frontend.opt_module(frontend.last_module_path)
+    claims = lean_claims(frontend, frontend.last_module_path, 'reject-wrong')
+    require(claims['clamp_nonneg#ensure1']['policy_result'] == 'satisfied',
+            'the normal-return claim should still hold')
+    wrong = claims['clamp_nonneg#ensure2']
+    require(wrong['policy_result'] == 'violated',
+            'wrong reject clause is ' + wrong['policy_result'])
+    require(wrong['counterexample'], 'the violated reject claim has no witness')
+    notes.append('wrong reject clause: violated, witness ' + str(wrong['counterexample'])[:60])
+
+    # (3) no rejecting branch: nothing refuses a negative input, a located gap.
+    module, _ = frontend.compile('reject/clamp-no-reject.cpp')
+    require('failure = "reject"' not in module, 'no reject guard may be invented')
+    frontend.opt_module(frontend.last_module_path)
+    claims = lean_claims(frontend, frontend.last_module_path, 'reject-none')
+    missing = claims['clamp_nonneg#ensure2']
+    require(missing['policy_result'] == 'unknown',
+            'unguarded reject clause is ' + missing['policy_result'])
+    text = ' '.join(missing['obligations'] + missing['coverage_gaps'])
+    require('no rejection path' in text, 'the gap does not say it: ' + text)
+    require('clamp-no-reject.cpp:11' in text, 'the gap is not located: ' + text)
+    # The same function returns normally on a negative input, which its own
+    # `require ... else reject` forbids: the normal-return claim is a violation.
+    unguarded = claims['clamp_nonneg#ensure1']
+    require(unguarded['policy_result'] == 'violated',
+            'unguarded normal return is ' + unguarded['policy_result'])
+    require(unguarded['counterexample'], 'the on_reject violation has no witness')
+    require('on_reject' in ' '.join(unguarded['obligations']),
+            'the violation does not name the on_reject require')
+    notes.append('no rejecting branch: unknown, ' + text[:70])
+    return notes
+
+
 CHECKS = {
     "withdraw": check_withdraw,
+    "reject": check_reject,
     "switch": check_switch,
     "separate": check_separate,
     "guards": check_guards,
@@ -681,6 +757,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--work", required=True)
     parser.add_argument("--db", required=True)
     parser.add_argument("--db-ndebug", dest="db_ndebug", default=None)
+    parser.add_argument("--lean", default=None)
     arguments = parser.parse_args(argv)
 
     frontend = Frontend(arguments)
