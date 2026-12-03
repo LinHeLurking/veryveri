@@ -1798,11 +1798,25 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
           // replaces, so it must not enter the needed set.
         }
       }
-    std::string freshName =
-        "vv_res_" + std::to_string(st.freshValues.size());
+    // The ensure's `result` operand is the value the clause observes as the
+    // returned value.  If it is a parameter, the call's result is that
+    // argument; the fresh parameter is only for an internal returned value.
+    Value returnedValue;
+    for (Block &block : function.getBody())
+      for (Operation &op : block)
+        if (auto ensure = dyn_cast<EnsureOp>(op))
+          if (ensure.getOn() == "return" && !returnedValue)
+            returnedValue = ensure.getResult();
+    unsigned resultParameter = function.getNumArguments();
+    for (auto [index, argument] : llvm::enumerate(function.getArguments()))
+      if (argument == returnedValue)
+        resultParameter = index;
+    bool internalResult = returnedValue && resultParameter == function.getNumArguments();
+
+    std::string freshName = "vv_res_" + std::to_string(st.freshValues.size());
     LeanTypePtr resultType;
     Term fresh;
-    if (function.getNumResults() == 1) {
+    if (internalResult && function.getNumResults() == 1) {
       resultType = st.typeOf(function.getResultTypes()[0], loc);
       unsigned index = st.paramBase + st.freshValues.size();
       fresh = makeTerm(resultType, freshName, "", std::make_shared<VarNode>(index));
@@ -1810,21 +1824,12 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
     for (auto [index, argument] : llvm::enumerate(function.getArguments()))
       sc.env[argument] = arguments[index];
     if (fresh.type)
-      for (Block &block : function.getBody())
-        for (Operation &op : block)
-          if (auto ensure = dyn_cast<EnsureOp>(op))
-            if (ensure.getOn() == "return")
-              if (auto result = ensure.getResult())
-                sc.env[result] = fresh;
+      sc.env[returnedValue] = fresh;
     // The summary replaces the body: the operation that defines the returned
     // value must not be compiled, or it would overwrite the fresh binding.
-    for (Block &block : function.getBody())
-      for (Operation &op : block)
-        if (auto ensure = dyn_cast<EnsureOp>(op))
-          if (ensure.getOn() == "return")
-            if (auto result = ensure.getResult())
-              if (Operation *definition = result.getDefiningOp())
-                needed.erase(definition);
+    if (internalResult)
+      if (Operation *definition = returnedValue.getDefiningOp())
+        needed.erase(definition);
     sc.slice = &needed;
     bool compiled = true;
     for (Block &block : function.getBody()) {
@@ -1874,9 +1879,11 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
           }
         }
       if (established) {
-        if (fresh.type) {
+        if (internalResult && fresh.type) {
           st.freshValues.push_back({fresh.type, freshName});
           env[results[0]] = fresh;
+        } else if (resultParameter < arguments.size()) {
+          env[results[0]] = arguments[resultParameter];
         }
         for (Block &block : function.getBody())
           for (Operation &op : block) {
@@ -2083,7 +2090,13 @@ bool Compiler::compileOp(Operation *op) {
     if (!termFor(require.getCondition(), &condition))
       return false;
     SourceLoc where = sourceLocOf(loc);
-    addObligation("call-site precondition declared at " + where.str(), loc,
+    std::string clauseText;
+    if (auto text = op->getAttrOfType<StringAttr>("vv.reason"))
+      clauseText = text.getValue().str();
+    addObligation("call-site precondition declared at " + where.str() +
+                      (clauseText.empty() ? std::string()
+                                          : " (" + clauseText + ")"),
+                  loc,
                   makeTerm(st.boolType(), "", propOf(condition), condition.eval));
     return true;
   }
