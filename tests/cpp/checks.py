@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""Acceptance checks for the C++ frontend (veryveri-cc).
+
+Each check runs the real frontend on a fixture, runs the real `veryveri-opt` on
+the produced module, and asserts on the module text and on `veryveri-opt`'s
+output.  Nothing here re-implements the lowering: the checks read the module the
+way the core does.
+
+The four acceptance cases from the task:
+
+  withdraw      two `ensure` clauses over an `Account` struct, correct
+                locations, and veryveri-opt accepts the module;
+  composition   the A -> B, C, D example: `vv.call` to each callee, and one
+                claim per `ensure` in the driver's report;
+  unsupported   a `for` loop and a call through a function pointer become
+                `vv.unsupported` plus gaps, and the module still verifies;
+  overflow      `int f(int x) { return x + 1; }` with `result > x` shows the
+                signed-overflow domain obligation;
+  contracts     `@contract` comment lines become operations and attributes;
+  fallback      a source missing from the compilation database is still parsed,
+                with a warning.
+
+Standard library only; the checks are meant to run under ctest and by hand.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+class CheckError(Exception):
+    """An acceptance check failed."""
+
+
+def run(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(command, capture_output=True, text=True)
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise CheckError(message)
+
+
+def require_in(needle: str, haystack: str, what: str) -> None:
+    require(needle in haystack, f"expected {what}: {needle!r} not found")
+
+
+def lines_of(text: str) -> list[str]:
+    return text.splitlines()
+
+
+class Frontend:
+    """The tools under test, with the paths ctest gives us."""
+
+    def __init__(self, arguments: argparse.Namespace) -> None:
+        self.cc = arguments.cc
+        self.opt = arguments.opt
+        self.verify = arguments.verify
+        self.fixtures = arguments.fixtures
+        self.work = arguments.work
+        self.db = arguments.db
+        os.makedirs(self.work, exist_ok=True)
+
+    # -- running the frontend ------------------------------------------- #
+
+    def compile(self, *sources: str, extra: list[str] | None = None,
+                db: str | None = None, out: str | None = None,
+                expect_ok: bool = True) -> tuple[str, str]:
+        """Runs veryveri-cc and returns (module text, stderr)."""
+        output = out or os.path.join(self.work, "module.mlir")
+        command = [self.cc, "--compile-db", db or self.db, "--out", output]
+        for source in sources:
+            command += ["--source", os.path.join(self.fixtures, source)]
+        command += extra or []
+        result = run(command)
+        if expect_ok and result.returncode != 0:
+            raise CheckError(
+                "veryveri-cc failed:\n" + " ".join(command) + "\n" + result.stderr
+            )
+        text = open(output, encoding="utf-8").read() if os.path.exists(output) else ""
+        self.last_module_path = output
+        return text, result.stderr
+
+    # -- running the reference consumer --------------------------------- #
+
+    def opt_module(self, module_path: str, debug_locations: bool = True) -> str:
+        command = [self.opt, module_path]
+        if debug_locations:
+            command.insert(1, "-mlir-print-debuginfo")
+        result = run(command)
+        require(
+            result.returncode == 0,
+            f"veryveri-opt rejected {module_path}:\n{result.stderr}",
+        )
+        return result.stdout
+
+    def opt_text(self, module_text: str) -> str:
+        path = os.path.join(self.work, "check.mlir")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(module_text)
+        return self.opt_module(path)
+
+    def claims(self, module_path: str) -> list[dict]:
+        """Runs veryveri-verify without a backend and reads the claim report."""
+        report_dir = os.path.join(self.work, "report")
+        os.makedirs(report_dir, exist_ok=True)
+        result = run([self.verify, module_path, "--out", report_dir])
+        # No backend is configured, so every claim is a tool error and the
+        # driver exits non-zero.  The claim *structure* is what is checked here.
+        require(
+            result.returncode in (0, 1, 2),
+            f"veryveri-verify crashed:\n{result.stderr}",
+        )
+        path = os.path.join(report_dir, "report.json")
+        require(os.path.exists(path), "veryveri-verify wrote no report.json")
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)["claims"]
+
+
+def function_body(module: str, symbol: str) -> str:
+    """Text of one `func.func @symbol` block.
+
+    The header line carries the attribute dictionary (`attributes {...}`), so the
+    block's own opening brace is the last `{` on that line.
+    """
+    start = module.find(f"func.func @{symbol}(")
+    require(start != -1, f"module has no func.func @{symbol}")
+    newline = module.find("\n", start)
+    require(newline != -1, f"func.func @{symbol} has no body")
+    header = module[start:newline]
+    brace = start + header.rfind("{")
+    require(header.rfind("{") != -1, f"func.func @{symbol} has no body")
+    depth = 0
+    for index in range(brace, len(module)):
+        character = module[index]
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return module[start : index + 1]
+    raise CheckError(f"unbalanced braces after func.func @{symbol}")
+
+
+def require_locations(module: str) -> None:
+    """Every operation in the module must carry its own `loc(...)`.
+
+    Locations are what let the core attribute a result to a clause instead of a
+    whole function (DESIGN §4.4), so a module that verifies but has no
+    locations would be useless evidence.
+    """
+    for number, line in enumerate(lines_of(module), start=1):
+        text = line.strip()
+        if not text or text.startswith("//") or text.startswith("^"):
+            continue
+        if text in ("module {", "}") or text.endswith("{"):
+            continue
+        if text.startswith("}"):
+            # A region close carries the location of the operation it ends.
+            require("loc(" in text, f"line {number}: region close without loc: {text}")
+            continue
+        if text.startswith(("vv.", "cf.", "scf.", "arith.", "func.", "return")):
+            require("loc(" in text, f"line {number}: operation without loc: {text}")
+
+
+def ensure_ops(module: str) -> list[str]:
+    return [line.strip() for line in lines_of(module) if "vv.ensure " in line]
+
+
+def loc_of(line: str) -> str:
+    found = re.search(r'loc\("([^"]+)":(\d+):(\d+)\)', line)
+    require(found is not None, f"operation without a source location: {line}")
+    return found.group(0)
+
+
+#===-----------------------------------------------------------------------===#
+# Case: withdraw
+#===-----------------------------------------------------------------------===#
+
+
+def check_withdraw(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile("withdraw.cpp")
+    require_in("func.func @withdraw_debits_the_amount_and_keeps_the_status",
+               module, "the sanitised property symbol")
+    require_in("func.func @withdraw(", module, "the analysed production function")
+
+    ensures = ensure_ops(module)
+    require(len(ensures) == 2, f"expected exactly two vv.ensure, found {len(ensures)}")
+    require_in('vv.predicate = "result.balance == before - amount"', ensures[0],
+               "the first clause text")
+    require_in('vv.predicate = "result.status == account.status"', ensures[1],
+               "the second clause text")
+    for line in ensures:
+        require_in("result %", line, "the observed result value")
+        loc_of(line)
+
+    # The two clauses sit on the two V_ENSURE lines of the fixture, in order.
+    fixture = lines_of(open(os.path.join(frontend.fixtures, "withdraw.cpp"),
+                            encoding="utf-8").read())
+    expected = [number for number, text in enumerate(fixture, start=1)
+                if "V_ENSURE(" in text]
+    require(len(expected) == 2, "fixture must have exactly two V_ENSURE lines")
+    found = [int(re.search(r":(\d+):\d+\)", line).group(1)) for line in ensures]
+    require(found == expected,
+            f"vv.ensure locations {found} do not match the V_ENSURE lines {expected}")
+
+    # A status clause compares the field against a string literal.
+    require_in('vv.string.const "active"', module, "the string literal")
+
+    # The snapshot must be a capture at the declaration and `old` at the use.
+    require_in("vv.snapshot %", module, "the entry-time capture")
+    require_in("vv.old %", module, "the read of the captured value")
+
+    # The record is a value: the field write rebuilds it.
+    require_in("vv.construct(", function_body(module, "withdraw"),
+               "the record rebuilt after the field update")
+    require_in("vv.field %", module, "field reads")
+
+    # Domain obligations: `long` subtraction and the property's own `before - amount`.
+    require_in('vv.kind = "domain"', module, "a domain obligation")
+    domain = re.search(r'vv.domain = "([^"]*)"', function_body(module, "withdraw"))
+    require(domain is not None, "@withdraw has no vv.domain attribute")
+    require("signed 64-bit" in domain.group(1),
+            f"@withdraw's declared domain should name the parameter types: {domain.group(1)}")
+
+    require_locations(module)
+    output = frontend.opt_module(frontend.last_module_path)
+    require("vv.ensure" in output, "veryveri-opt printed no vv.ensure")
+    notes.append("every operation carries loc(...) incl. the two clauses")
+    notes.append("warnings: " + (stderr.strip() or "<none>"))
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
+# Case: composition
+#===-----------------------------------------------------------------------===#
+
+
+def check_composition(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, _ = frontend.compile("composition.cpp")
+    for symbol in ("A", "B", "C", "D"):
+        require_in(f"func.func @{symbol}(", module, f"the definition of {symbol}")
+    for symbol in ("B", "C", "D"):
+        require_in(f"vv.call @{symbol}(", module, f"a call to {symbol}")
+
+    body = function_body(module, "A")
+    require_in("vv.call @B(", body, "A's call to B")
+    require_in("vv.call @C(", body, "A's call to C")
+    require_in("vv.call @D(", body, "A's call to D")
+    # `if (b >= 0) return C(b);` keeps the branch and the early return.
+    require_in("cf.cond_br", body, "the branch in A")
+    require_in("return", body, "the early return in A")
+
+    ensures = ensure_ops(module)
+    require(len(ensures) == 1, f"expected one vv.ensure, found {len(ensures)}")
+    require_in('vv.predicate = "result >= 0"', ensures[0], "the property clause")
+
+    claims = frontend.claims(frontend.last_module_path)
+    require(len(claims) == 1, f"expected one claim for one ensure, got {len(claims)}")
+    claim = claims[0]
+    require(claim["judgment"] == "result >= 0",
+            f"claim judgment is {claim['judgment']!r}")
+    require(claim["line"] == int(re.search(r":(\d+):\d+\)", ensures[0]).group(1)),
+            "the claim's line is not the ensure's line")
+    require(claim["dependencies"] == ["A"], f"claim dependencies: {claim['dependencies']}")
+
+    require_locations(module)
+    output = frontend.opt_module(frontend.last_module_path)
+    for symbol in ("@A", "@B", "@C", "@D"):
+        require_in(symbol, output, f"{symbol} in veryveri-opt's output")
+    notes.append(f"claim id: {claim['claim_id']}")
+    notes.append(f"claim target/effective: {claim['target_level']}/{claim['effective_level']}")
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
+# Case: unsupported constructs
+#===-----------------------------------------------------------------------===#
+
+
+def check_unsupported(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile("unsupported.cpp")
+
+    body = function_body(module, "total")
+    require_in("vv.unsupported", body, "a gap for the for loop")
+    require_in("`for` loop", body, "the gap names the construct")
+    loop_line = next(number for number, text in enumerate(
+        lines_of(open(os.path.join(frontend.fixtures, "unsupported.cpp"),
+                     encoding="utf-8").read()), start=1)
+        if "for (" in text)
+    gap = next(line for line in lines_of(body) if "vv.unsupported" in line)
+    require(f'loc("{os.path.join(frontend.fixtures, "unsupported.cpp")}":{loop_line}:'
+            in gap or f":{loop_line}:" in gap,
+            f"the loop gap is not located at line {loop_line}: {gap}")
+    require("vv.unsupported" in stderr or "gap:" in stderr,
+            "the frontend did not report the gap on stderr")
+    require_in("unsupported.cpp", stderr, "the gap's file in stderr")
+
+    apply_body = function_body(module, "apply")
+    require_in("vv.unsupported", apply_body, "a gap for the function pointer call")
+
+    # A call whose implementation is not in the analysed slice is opaque, not
+    # dropped, and it is recorded as a gap.
+    lookup = function_body(module, "lookup_result_is_a_key")
+    require_in('vv.opaque_call "external_lookup"', lookup, "the opaque call")
+    require_in("external_lookup", stderr, "the opaque call's gap on stderr")
+
+    # Both gaps are explicit; the module must still verify.
+    require_locations(module)
+    output = frontend.opt_module(frontend.last_module_path)
+    require("vv.unsupported" in output, "veryveri-opt printed no vv.unsupported")
+    require("vv.opaque_call" in output, "veryveri-opt printed no vv.opaque_call")
+    notes.append("gaps recorded: " + ", ".join(
+        line.strip() for line in lines_of(stderr) if "gap:" in line))
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
+# Case: signed overflow
+#===-----------------------------------------------------------------------===#
+
+
+def check_overflow(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, _ = frontend.compile("overflow.cpp")
+
+    body = function_body(module, "f")
+    require_in("vv.add", body, "the addition")
+    require_in('vv.kind = "domain"', body, "the overflow domain obligation")
+    require_in("x + 1", body, "the obligation naming the source expression")
+    require_in("32-bit range [", body, "the obligation naming the C++ range")
+    require_in("2147483647", body, "INT_MAX")
+
+    domain = re.search(r'vv.domain = "([^"]*)"', body)
+    require(domain is not None, "@f has no vv.domain attribute")
+    require("32-bit" in domain.group(1),
+            f"@f's domain should describe the parameter type: {domain.group(1)}")
+    require("x + 1" in domain.group(1),
+            f"@f's domain should carry the overflow obligation: {domain.group(1)}")
+
+    # The property states the domain instead, so the obligation is inside the
+    # declared input domain there.
+    declared = function_body(module, "increment_is_greater_on_the_declared_domain")
+    require_in("vv.require", declared, "the declared domain requirement")
+    require_in('"x < 2147483647"', declared, "the require clause text")
+
+    require_locations(module)
+    output = frontend.opt_module(frontend.last_module_path)
+    require("vv.add" in output, "veryveri-opt printed no vv.add")
+    notes.append("domain clause: " + domain.group(1))
+    notes.append("obligation line: " + next(
+        line.strip() for line in lines_of(body) if 'vv.kind = "domain"' in line))
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
+# Case: comment contracts
+#===-----------------------------------------------------------------------===#
+
+
+def check_contracts(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, _ = frontend.compile("contracts.cpp")
+
+    body = function_body(module, "credit")
+    require_in('vv.target = "proved"', body, "the target level")
+    require_in("vv.max_downgrade = 0", body, "the downgrade budget")
+    require_in('vv.reason = "amount >= 0"', body, "the precondition clause")
+    require_in('vv.predicate = "result >= 0"', body, "the postcondition clause")
+    require_in("vv.ensure", body, "the postcondition operation")
+
+    # The clause locations point at the comment lines, not at the body.
+    fixture = lines_of(open(os.path.join(frontend.fixtures, "contracts.cpp"),
+                            encoding="utf-8").read())
+    clause_line = next(number for number, text in enumerate(fixture, start=1)
+                       if "ensure result >= 0" in text)
+    ensure = next(line for line in lines_of(body) if "vv.ensure" in line)
+    require(f":{clause_line}:" in ensure,
+            f"the ensure is not located at the clause line {clause_line}: {ensure}")
+
+    guarded = function_body(module, "credit_guarded")
+    require_in('vv.target = "runtime_checked"', guarded, "the target level")
+    require_in("on_reject", guarded, "the `else reject` obligation")
+
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+    notes.append("contract clauses lowered at their comment locations")
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
+# Case: compilation database fallback
+#===-----------------------------------------------------------------------===#
+
+
+def check_fallback(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile("fallback/extra.cpp")
+    require_in("no compile command for", stderr, "the fallback warning")
+    require_in("-std=c++17", stderr, "the defaults named in the warning")
+    require_in("func.func @twice_is_even", module, "the property symbol")
+    require_in("vv.ensure", module, "the clause")
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+    notes.append("fallback warning: " + next(
+        line for line in lines_of(stderr) if "no compile command" in line))
+    return notes
+
+
+CHECKS = {
+    "withdraw": check_withdraw,
+    "composition": check_composition,
+    "unsupported": check_unsupported,
+    "overflow": check_overflow,
+    "contracts": check_contracts,
+    "fallback": check_fallback,
+}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=sorted(CHECKS))
+    parser.add_argument("--cc", required=True)
+    parser.add_argument("--opt", required=True)
+    parser.add_argument("--verify", required=True)
+    parser.add_argument("--fixtures", required=True)
+    parser.add_argument("--work", required=True)
+    parser.add_argument("--db", required=True)
+    arguments = parser.parse_args(argv)
+
+    frontend = Frontend(arguments)
+    try:
+        notes = CHECKS[arguments.case](frontend)
+    except CheckError as error:
+        print(f"FAIL {arguments.case}: {error}", file=sys.stderr)
+        return 1
+
+    print(f"PASS {arguments.case}")
+    for note in notes:
+        print(f"  {note}")
+
+    # Show what the reference consumer actually printed: the module is only
+    # evidence when veryveri-opt accepted and reproduced it.
+    output = frontend.opt_module(frontend.last_module_path)
+    print("  --- veryveri-opt output (module) ---")
+    for line in lines_of(output):
+        print(f"  {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
