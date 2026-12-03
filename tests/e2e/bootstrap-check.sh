@@ -10,11 +10,11 @@
 #     claim whose prefix runs through one is `unknown` — never `proved`.
 #
 # The blocking construct found here is the signal the design asks for
-# ("首版优先级由自举报告中真实阻断的 C++ 构造决定"): `strengthRank` dispatches
-# with a `switch`, so the ordering property cannot be proved until the frontend
-# models enum switches.  When it does, this script's expected verdict flips
-# from `unknown` to `proved`; it is written so that flip is a visible change,
-# not a silent one.
+# ("首版优先级由自举报告中真实阻断的 C++ 构造决定").  The frontend learned the
+# enum `switch` in `strengthRank`; the remaining blocker is the Lean backend's
+# refusal to inline a callee with more than one block.  When that lands this
+# script's expected verdict flips from `unknown` to `proved`, as a visible
+# change rather than a silent one.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -70,11 +70,13 @@ for claim in claims:
     assert text.strip(), claim
     assert ".cpp:" in text, claim
 
-# The ordering property is blocked by the frontend's model of `strengthRank`,
-# not by the checker: the gap is reported at the production source.
+# The ordering property is now lowered by the frontend; what blocks it is the
+# backend's refusal to inline a callee whose body has more than one block
+# (`strengthRank` returns from every switch case).  The gap still names the
+# callee, so the reader knows which implementation is unmodelled.
 ordering = claims[0]
 gap = " ".join(ordering["coverage_gaps"])
-assert "Task.cpp" in gap, ordering
+assert "multiple blocks" in gap, ordering
 
 # The gate property is blocked earlier, when the frontend meets std::vector.
 gate = claims[2]

@@ -397,6 +397,50 @@ def check_contracts(frontend: Frontend) -> list[str]:
 
 
 #===-----------------------------------------------------------------------===#
+# Case: enum switch dispatch
+#===-----------------------------------------------------------------------===#
+
+
+def check_switch(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile("switch_dispatch.cpp")
+
+    rank = function_body(module, "rank")
+    # One branch per label group, chained from the switch's condition.
+    require(rank.count("cf.cond_br") == 4,
+            f"expected one dispatch comparison per label, found {rank.count('cf.cond_br')}")
+    # Four case groups return directly; the fifth return belongs to the join
+    # block that only the assumed-unreachable path reaches.
+    require(rank.count("return %") >= 4,
+            f"expected one return per case group, found {rank.count('return %')}")
+    require_in('vv.cmp %arg0', rank, "the dispatch compares the switch value")
+    # `__builtin_unreachable` is an explicit assumption, not a silent hole and
+    # not a plain gap.
+    require_in("vv.assume", rank, "the unreachable marker")
+    require_in("marks this path unreachable", rank, "the marker's reason")
+    require_in("assumption:", stderr, "the assumption on stderr")
+    require("control reaches the end" not in rank,
+            "the unreachable path should not be reported as a missing return")
+
+    classify = function_body(module, "classify")
+    require_in("cf.cond_br", classify, "the dispatch chain")
+    # `break` leaves the switch, and a group without `break` falls into the next
+    # group's block instead of the join.
+    require(classify.count("cf.br ^join") >= 2,
+            "expected `break` to branch to the join block")
+    require("cf.br ^case" in classify,
+            "expected the fall-through group to branch into the next group")
+
+    require_locations(module)
+    output = frontend.opt_module(frontend.last_module_path)
+    require("vv.assume" in output, "veryveri-opt printed no vv.assume")
+    notes.append("assumption: " + next(
+        line for line in lines_of(stderr) if "assumption:" in line))
+    notes.append("dispatch comparisons in @rank: " + str(rank.count("cf.cond_br")))
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
 # Case: compilation database fallback
 #===-----------------------------------------------------------------------===#
 
@@ -417,6 +461,7 @@ def check_fallback(frontend: Frontend) -> list[str]:
 
 CHECKS = {
     "withdraw": check_withdraw,
+    "switch": check_switch,
     "composition": check_composition,
     "unsupported": check_unsupported,
     "overflow": check_overflow,

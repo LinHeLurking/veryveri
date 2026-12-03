@@ -44,7 +44,8 @@ static void checkTaskRoundTrip() {
   task.header.dependencies = {"Account.balance"};
   task.header.limits = {9000, 5000, 50};
   task.kind = TaskKind::Logic;
-  task.logic = LogicPayload{"withdraw", "%5", {"%1", "%2"}, {"result"}};
+  task.logic =
+      LogicPayload{"withdraw", "ensure@1:2", "x >= 0", {"%1", "%2"}, {"result"}};
 
   llvm::json::Value encoded = llvm::json::Value(toJSON(task));
   std::string text;
@@ -73,7 +74,8 @@ static void checkTaskRoundTrip() {
 
   auto *logic = object->getObject("logic");
   CHECK(logic && logic->getString("function") == "withdraw");
-  CHECK(logic && logic->getString("predicate") == "%5");
+  CHECK(logic && logic->getString("predicate") == "ensure@1:2");
+  CHECK(logic && logic->getString("predicate_text") == "x >= 0");
   CHECK(logic && logic->getArray("entry_conditions") &&
         logic->getArray("entry_conditions")->size() == 2);
 

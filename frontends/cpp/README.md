@@ -62,6 +62,8 @@ long credit(long amount) { return amount + 1; }
 | `enum` | `!vv.int` (its enumerators are constants) |
 | `+ - * / %`, comparisons, `&&`, `||`, `!`, `?:`, `=`/`+=`/… | `vv.add/sub/mul/div/rem`, `vv.cmp` with keyword predicates, `scf.if` for value joins |
 | `if`/`return` | `cf.cond_br`/`cf.br` with joined variables as block arguments |
+| `switch` over an integral or enum value | one comparison per label, one block per label group, `break` → the join, no `break` → the next group (C++ fall-through) |
+| `llvm_unreachable`/`__builtin_unreachable` | `vv.assume` "this path is unreachable" + a stated place-holder, recorded as an assumption |
 | calls to analysed functions | `vv.call`, with the callee lowered in the same module |
 | field read / construction | `vv.field` / `vv.construct` |
 | anything else | `vv.unsupported` + a recorded gap |
@@ -98,7 +100,11 @@ $ ctest -R vv-cpp --output-on-failure
   corners.
 * Pointer, reference, floating-point, inheritance and template modelling.
 * Loops (a `for`/`while` becomes one gap; there is no loop-invariant
-  representation yet) and `switch`.
+  representation yet).
+* `std::vector`/`std::map` fields (they make the enclosing record opaque, so a
+  struct with a container field cannot be analysed), `push_back` and friends.
+* Default member initialisers: `GateInput input;` on a struct such as
+  `core/evidence/Evidence.h` needs them, plus an empty-sequence value.
 * A callee whose definition is in another translation unit is lowered when that
   translation unit is also passed as `--source`; otherwise the call is opaque.
 * Side-effect/purity classification (DESIGN §5.3) and `modifies` clauses.

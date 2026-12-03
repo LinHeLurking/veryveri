@@ -77,6 +77,10 @@ public:
 
   void addFunction(std::string text) { functions_.push_back(std::move(text)); }
   void addGap(const Gap &gap);
+  /// A trusted declaration the source makes (`llvm_unreachable`), recorded so
+  /// the report can show what the analysis took on faith.
+  void addAssumption(const std::string &assumption);
+  const std::vector<std::string> &assumptions() const { return assumptions_; }
   void addWarning(std::string warning) { warnings_.push_back(std::move(warning)); }
 
   const std::vector<Gap> &gaps() const { return gaps_; }
@@ -94,6 +98,7 @@ private:
   llvm::StringMap<unsigned> symbolCounts_;
   std::vector<std::string> functions_;
   std::vector<Gap> gaps_;
+  std::vector<std::string> assumptions_;
   std::vector<std::string> warnings_;
 };
 

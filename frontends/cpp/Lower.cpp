@@ -486,13 +486,22 @@ private:
   void lowerVarDecl(VarDecl *variable);
   void lowerReturn(ReturnStmt *returned);
   void lowerIf(IfStmt *branch);
+  void lowerSwitch(SwitchStmt *statement);
+  void lowerBreak(BreakStmt *statement);
   void lowerUnsupported(Stmt *statement, llvm::StringRef what);
   void emitGapAndRebind(Loc loc, llvm::StringRef what,
                         const std::vector<const VarDecl *> &variables);
   std::vector<const VarDecl *> assignedVars(Stmt *statement);
+  std::vector<const VarDecl *> assignedVarsIn(const std::vector<Stmt *> &statements);
   void emitBranchTo(llvm::StringRef label,
                     const std::vector<const VarDecl *> &variables,
                     Loc loc);
+  /// Block arguments for a join: a fresh name per merged variable, plus the
+  /// `(values : types)` text a branch into that block needs.
+  std::vector<std::pair<std::string, std::string>>
+  mergedArguments(const std::vector<const VarDecl *> &variables,
+                  const llvm::DenseMap<const VarDecl *, Value> &types);
+  std::string branchOperands(const std::vector<const VarDecl *> &variables);
 
   //===--------------------------------------------------------------------===//
   // Expressions
@@ -519,6 +528,10 @@ private:
   //===--------------------------------------------------------------------===//
 
   bool isDSL(const FunctionDecl *function, llvm::StringRef name) const;
+  /// `llvm_unreachable`/`__builtin_unreachable`: the source says this path
+  /// cannot happen.  It becomes an explicit assumption, never a silent drop.
+  Value markUnreachable(Loc loc, llvm::StringRef reason);
+  bool isUnreachableMarker(const FunctionDecl *function) const;
   Value dslRequire(CallExpr *call, Loc loc, bool onReject);
   Value dslEnsure(CallExpr *call, Loc loc, bool onReject);
   Value dslSnapshot(CallExpr *call, Loc loc);
@@ -560,6 +573,15 @@ private:
   llvm::StringMap<Value> oldValues_;
   std::vector<std::string> domainNotes_;
   std::vector<std::string> dependencies_;
+  std::vector<std::string> assumptions_;
+
+  /// Target of a `break` in the construct being lowered: the join block and the
+  /// values it joins.  Innermost target last.
+  struct BreakTarget {
+    std::string label;
+    std::vector<const VarDecl *> merged;
+  };
+  std::vector<BreakTarget> breakTargets_;
 };
 
 //===----------------------------------------------------------------------===//
@@ -583,6 +605,14 @@ void Lowerer::statement(Stmt *current) {
   }
   if (auto *branch = dyn_cast<IfStmt>(current)) {
     lowerIf(branch);
+    return;
+  }
+  if (auto *selection = dyn_cast<SwitchStmt>(current)) {
+    lowerSwitch(selection);
+    return;
+  }
+  if (auto *breakStatement = dyn_cast<BreakStmt>(current)) {
+    lowerBreak(breakStatement);
     return;
   }
   if (isa<NullStmt>(current))
@@ -745,6 +775,216 @@ void Lowerer::lowerIf(IfStmt *branch) {
     Value merged_value{argumentNames[index], env_[merged[index]].type};
     bind(merged[index], std::move(merged_value));
   }
+}
+
+std::vector<const VarDecl *>
+Lowerer::assignedVarsIn(const std::vector<Stmt *> &statements) {
+  std::vector<const VarDecl *> result;
+  for (Stmt *statement : statements) {
+    for (const VarDecl *variable : assignedVars(statement))
+      if (!llvm::is_contained(result, variable))
+        result.push_back(variable);
+  }
+  return result;
+}
+
+std::vector<std::pair<std::string, std::string>>
+Lowerer::mergedArguments(const std::vector<const VarDecl *> &variables,
+                         const llvm::DenseMap<const VarDecl *, Value> &types) {
+  std::vector<std::pair<std::string, std::string>> arguments;
+  for (const VarDecl *variable : variables) {
+    auto found = types.find(variable);
+    if (found == types.end())
+      continue;
+    arguments.emplace_back(emitter_->fresh(), found->second.type.text);
+  }
+  return arguments;
+}
+
+std::string Lowerer::branchOperands(const std::vector<const VarDecl *> &variables) {
+  if (variables.empty())
+    return {};
+  std::string values;
+  std::string types;
+  for (size_t index = 0; index < variables.size(); ++index) {
+    if (index != 0) {
+      values += ", ";
+      types += ", ";
+    }
+    values += lookup(variables[index]).ssa;
+    types += lookup(variables[index]).type.text;
+  }
+  return "(" + values + " : " + types + ")";
+}
+
+void Lowerer::lowerBreak(BreakStmt *statement) {
+  Loc loc = locOfStmt(statement);
+  if (breakTargets_.empty()) {
+    lowerUnsupported(statement, "`break` outside a modelled construct");
+    return;
+  }
+  const BreakTarget &target = breakTargets_.back();
+  emitter_->op("cf.br " + target.label + branchOperands(target.merged) + " " +
+               loc.mlir());
+  emitter_->terminate();
+}
+
+void Lowerer::lowerSwitch(SwitchStmt *statement) {
+  Loc loc = locOfStmt(statement);
+  if (statement->getInit() || statement->getConditionVariableDeclStmt()) {
+    lowerUnsupported(statement, "`switch` with an initialiser or condition variable");
+    return;
+  }
+  if (statement->getConditionVariable()) {
+    lowerUnsupported(statement, "`switch` with a condition variable");
+    return;
+  }
+
+  Value condition = expression(statement->getCond());
+  if (!condition.valid() || !condition.type.isInt()) {
+    lowerUnsupported(statement, "`switch` on a value the core does not model");
+    return;
+  }
+
+  // The body is a flat sequence of labels and statements: `case A: case B: s;`
+  // nests the labels in the AST, and every statement belongs to the label group
+  // that precedes it.
+  struct Group {
+    bool hasDefault = false;
+    std::vector<long long> values;
+    std::vector<Stmt *> statements;
+  };
+  std::vector<Group> groups;
+  Group *current = nullptr;
+  std::vector<Stmt *> items;
+  if (auto *body = dyn_cast_or_null<CompoundStmt>(statement->getBody())) {
+    for (Stmt *child : body->body())
+      items.push_back(child);
+  } else if (statement->getBody()) {
+    items.push_back(statement->getBody());
+  }
+
+  for (Stmt *item : items) {
+    if (auto *label = dyn_cast<SwitchCase>(item)) {
+      groups.emplace_back();
+      current = &groups.back();
+      Stmt *cursor = label;
+      while (auto *nested = dyn_cast<SwitchCase>(cursor)) {
+        if (auto *caseLabel = dyn_cast<CaseStmt>(nested)) {
+          if (caseLabel->getRHS()) {
+            lowerUnsupported(statement, "`case` with a range");
+            return;
+          }
+          Expr::EvalResult value;
+          if (!caseLabel->getLHS()->EvaluateAsInt(value, context_)) {
+            lowerUnsupported(statement, "`case` label that is not an integer constant");
+            return;
+          }
+          current->values.push_back(value.Val.getInt().getSExtValue());
+        } else {
+          if (current->hasDefault) {
+            lowerUnsupported(statement, "`switch` with two `default` labels");
+            return;
+          }
+          current->hasDefault = true;
+        }
+        cursor = nested->getSubStmt();
+      }
+      if (cursor)
+        current->statements.push_back(cursor);
+      continue;
+    }
+    if (!current) {
+      // Statements before the first label are only reachable by fall-through;
+      // keeping them in their own group is the honest reading.
+      groups.emplace_back();
+      current = &groups.back();
+    }
+    current->statements.push_back(item);
+  }
+
+  // Every variable any group may assign is a join parameter, because a group is
+  // entered either from the dispatch chain or by falling through from the
+  // previous group.
+  std::vector<const VarDecl *> merged;
+  size_t defaultGroup = groups.size();
+  for (size_t index = 0; index < groups.size(); ++index) {
+    if (groups[index].hasDefault)
+      defaultGroup = index;
+    for (const VarDecl *variable : assignedVarsIn(groups[index].statements))
+      if (!llvm::is_contained(merged, variable))
+        merged.push_back(variable);
+  }
+
+  const llvm::DenseMap<const VarDecl *, Value> entry = env_;
+  std::string joinLabel = emitter_->label("join");
+  std::vector<std::string> groupLabels;
+  for (size_t index = 0; index < groups.size(); ++index)
+    groupLabels.push_back(emitter_->label("case"));
+  std::string fallback = defaultGroup < groups.size() ? groupLabels[defaultGroup]
+                                                      : joinLabel;
+
+  // Dispatch: one comparison per label, chained; the last one falls back to the
+  // `default` group (or past the switch, which is what C++ does without one).
+  std::vector<std::pair<long long, size_t>> dispatch;
+  for (size_t index = 0; index < groups.size(); ++index)
+    for (long long value : groups[index].values)
+      dispatch.emplace_back(value, index);
+
+  auto bindMerged = [&](const std::vector<std::pair<std::string, std::string>> &args) {
+    env_ = entry;
+    for (size_t index = 0; index < merged.size(); ++index) {
+      auto found = entry.find(merged[index]);
+      bind(merged[index], Value{args[index].first, found->second.type});
+    }
+  };
+
+  if (dispatch.empty()) {
+    emitter_->op("cf.br " + fallback + branchOperands(merged) + " " + loc.mlir());
+    emitter_->terminate();
+  } else {
+    for (size_t index = 0; index < dispatch.size(); ++index) {
+      Value labelValue = intConstant(dispatch[index].first, loc);
+      Value match = compareValues(condition, labelValue, "eq", loc);
+      bool last = index + 1 == dispatch.size();
+      std::string next = last ? fallback : emitter_->label("next");
+      auto nextArguments = mergedArguments(merged, entry);
+      std::string nextOperands = branchOperands(merged);
+      emitter_->op("cf.cond_br " + match.ssa + ", " +
+                   groupLabels[dispatch[index].second] + nextOperands + ", " +
+                   next + nextOperands + " " + loc.mlir());
+      emitter_->terminate();
+      if (last)
+        break;
+      emitter_->beginBlock(next, nextArguments);
+      bindMerged(nextArguments);
+    }
+  }
+
+  // One block per label group.  Falling out of a group without `break` enters
+  // the next group, which is C++ fall-through.
+  for (size_t index = 0; index < groups.size(); ++index) {
+    auto arguments = mergedArguments(merged, entry);
+    emitter_->beginBlock(groupLabels[index], arguments);
+    bindMerged(arguments);
+    breakTargets_.push_back(BreakTarget{joinLabel, merged});
+    for (Stmt *groupStatement : groups[index].statements) {
+      if (emitter_->terminated())
+        break;
+      this->statement(groupStatement);
+    }
+    breakTargets_.pop_back();
+    if (!emitter_->terminated()) {
+      std::string target = index + 1 < groups.size() ? groupLabels[index + 1]
+                                                     : joinLabel;
+      emitter_->op("cf.br " + target + branchOperands(merged) + " " + loc.mlir());
+      emitter_->terminate();
+    }
+  }
+
+  auto joinArguments = mergedArguments(merged, entry);
+  emitter_->beginBlock(joinLabel, joinArguments);
+  bindMerged(joinArguments);
 }
 
 void Lowerer::emitGapAndRebind(Loc loc, llvm::StringRef what,
@@ -1509,8 +1749,48 @@ Value Lowerer::dslSnapshot(CallExpr *call, Loc loc) {
   return Value{old, value.type, snapshot};
 }
 
+bool Lowerer::isUnreachableMarker(const FunctionDecl *function) const {
+  if (!function)
+    return false;
+  llvm::StringRef name = function->getName();
+  return name == "__builtin_unreachable" || name == "llvm_unreachable" ||
+         name == "llvm_unreachable_internal";
+}
+
+Value Lowerer::markUnreachable(Loc loc, llvm::StringRef reason) {
+  Value falsity = boolConstant(false, loc);
+  std::string text = reason.empty()
+                         ? "the source marks this path unreachable"
+                         : reason.str() + ": the source marks this path unreachable";
+  emitter_->op("vv.assume " + falsity.ssa + " {reason = " + mlirString(text) + "} " +
+               loc.mlir());
+  assumptions_.push_back(text + " (" + loc.shortText() + ")");
+  module_.addAssumption(text + " (" + loc.shortText() + ", @" + symbol_ + ")");
+  // The block still needs a terminator, and the value a non-void path would
+  // produce is not defined.  It is written as a place-holder that says so, so a
+  // reader never mistakes it for a normal return.
+  if (returnsVoid_) {
+    emitter_->op("return " + loc.mlir());
+  } else {
+    const std::string gap =
+        "no value: the path is marked unreachable by the source";
+    std::string value = emitter_->ssa("vv.unsupported {what = " + mlirString(gap) +
+                                      "} : " + returnType_.text + " " + loc.mlir());
+    emitter_->op("return " + value + " : " + returnType_.text + " " + loc.mlir());
+  }
+  emitter_->terminate();
+  return Value();
+}
+
 Value Lowerer::call(CallExpr *callExpression, Loc loc) {
   const FunctionDecl *callee = callExpression->getDirectCallee();
+
+  if (isUnreachableMarker(callee)) {
+    std::string reason;
+    if (callExpression->getNumArgs() > 0)
+      reason = argumentText(callExpression->getArg(0), "");
+    return markUnreachable(loc, reason);
+  }
   if (const auto *method = dyn_cast_or_null<CXXMethodDecl>(callee)) {
     if (!method->isStatic())
       return opaqueCall(method, callExpression, loc);
@@ -1994,6 +2274,11 @@ std::string ModuleBuilder::lowerProperty(const PropertyInfo &property) {
                   symbol, /*isProperty=*/true);
   addFunction(lowerer.lower());
   return symbol;
+}
+
+void ModuleBuilder::addAssumption(const std::string &assumption) {
+  if (!llvm::is_contained(assumptions_, assumption))
+    assumptions_.push_back(assumption);
 }
 
 void ModuleBuilder::addGap(const Gap &gap) {

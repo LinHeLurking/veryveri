@@ -23,5 +23,10 @@
     "directory": "@VERYVERI_CPP_FIXTURES@",
     "file": "@VERYVERI_CPP_FIXTURES@/contracts.cpp",
     "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/contracts.cpp"
+  },
+  {
+    "directory": "@VERYVERI_CPP_FIXTURES@",
+    "file": "@VERYVERI_CPP_FIXTURES@/switch_dispatch.cpp",
+    "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/switch_dispatch.cpp"
   }
 ]

@@ -232,6 +232,9 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  for (const std::string &assumption : builder.assumptions())
+    errs() << "veryveri-cc: assumption: " << assumption << "\n";
+
   for (const Gap &gap : builder.gaps())
     errs() << "veryveri-cc: gap: " << gap.file << ":" << gap.line << ":"
            << gap.column << ": " << gap.what << " (in @" << gap.owner << ")\n";
