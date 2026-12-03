@@ -115,6 +115,50 @@ private:
   }
 };
 
+/// Decides whether a range-based `for` body is a fold: no early exit, no nested
+/// loop, and no effect other than assigning the one carried variable.
+class FoldShape : public RecursiveASTVisitor<FoldShape> {
+public:
+  bool ok = true;
+  std::string why;
+
+  bool reject(const char *reason) {
+    ok = false;
+    why = reason;
+    return false;
+  }
+  bool VisitBreakStmt(BreakStmt *) { return reject("the body has a `break`"); }
+  bool VisitContinueStmt(ContinueStmt *) { return reject("the body has a `continue`"); }
+  bool VisitReturnStmt(ReturnStmt *) { return reject("the body can return early"); }
+  bool VisitGotoStmt(GotoStmt *) { return reject("the body has a `goto`"); }
+  bool VisitCXXThrowExpr(CXXThrowExpr *) { return reject("the body can throw"); }
+  bool VisitSwitchStmt(SwitchStmt *) { return reject("the body has a `switch`"); }
+  bool VisitForStmt(ForStmt *) { return reject("the body has a nested loop"); }
+  bool VisitWhileStmt(WhileStmt *) { return reject("the body has a nested loop"); }
+  bool VisitDoStmt(DoStmt *) { return reject("the body has a nested loop"); }
+  bool VisitCXXForRangeStmt(CXXForRangeStmt *) { return reject("the body has a nested loop"); }
+  bool VisitCXXTryStmt(CXXTryStmt *) { return reject("the body has a `try`"); }
+  bool VisitLambdaExpr(LambdaExpr *) { return reject("the body has a lambda"); }
+  bool VisitCXXNewExpr(CXXNewExpr *) { return reject("the body allocates"); }
+  bool VisitCXXDeleteExpr(CXXDeleteExpr *) { return reject("the body deallocates"); }
+  bool VisitIfStmt(IfStmt *branch) {
+    if (branch->getInit() || branch->getConditionVariable())
+      return reject("an `if` in the body has an initialiser or condition variable");
+    return true;
+  }
+  bool VisitCXXMemberCallExpr(CXXMemberCallExpr *call) {
+    const CXXMethodDecl *method = call->getMethodDecl();
+    if (!method || !method->isConst())
+      return reject("the body calls a member function that may change an object");
+    return true;
+  }
+  bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *call) {
+    if (call->isAssignmentOp())
+      return reject("the body assigns through an overloaded operator");
+    return true;
+  }
+};
+
 /// Peels the casts a macro or an implicit conversion wraps around the
 /// expression a developer wrote.
 Expr *peel(Expr *expression) {
@@ -590,10 +634,22 @@ private:
   void lowerCompound(CompoundStmt *compound);
   void lowerDeclStmt(DeclStmt *declaration);
   void lowerVarDecl(VarDecl *variable);
+  /// A default-constructed record takes each field from its default member
+  /// initialiser; a vector is the empty sequence and a string the empty string.
+  /// Any other field stays unassigned, so reading it first is an explicit gap.
+  void defaultFields(QualType type, const VVType &record, Loc loc,
+                     PendingRecord &pending);
+  Value emptySequence(const VVType &type, Loc loc);
   void lowerReturn(ReturnStmt *returned);
   void lowerIf(IfStmt *branch);
   void lowerSwitch(SwitchStmt *statement);
   void lowerBreak(BreakStmt *statement);
+  /// A range-based `for` that carries one value and never leaves early is a
+  /// `vv.fold`; any other shape is a located gap.
+  void lowerRangeFor(CXXForRangeStmt *loop);
+  /// `if` inside a fold body: a region cannot hold branches between blocks, so
+  /// the branch is an `scf.if` yielding the carried value.
+  void lowerStructuredIf(IfStmt *branch);
   void lowerUnsupported(Stmt *statement, llvm::StringRef what);
   void emitGapAndRebind(Loc loc, llvm::StringRef what,
                         const std::vector<const VarDecl *> &variables);
@@ -661,6 +717,9 @@ private:
   std::vector<EnsureSite> ensureSites_;
   std::optional<GuardCheck> pendingExitGuard_;
 
+  /// Member calls on a vector or string value: length queries and appends.
+  Value memberCall(CXXMemberCallExpr *callExpression, Loc loc);
+
   bool isDSL(const FunctionDecl *function, llvm::StringRef name) const;
   /// `llvm_unreachable`/`__builtin_unreachable`: the source says this path
   /// cannot happen.  It becomes an explicit assumption, never a silent drop.
@@ -717,6 +776,8 @@ private:
     llvm::StringMap<Value> values;
   };
   std::vector<std::unique_ptr<CseScope>> cseScopes_;
+  /// Greater than zero while lowering the body of a fold.
+  int structuredDepth_ = 0;
   llvm::DenseMap<const VarDecl *, PendingRecord> pending_;
   std::vector<std::string> domainNotes_;
   std::vector<std::string> dependencies_;
@@ -764,6 +825,10 @@ void Lowerer::statement(Stmt *current) {
   }
   if (isa<NullStmt>(current))
     return;
+  if (auto *rangeLoop = dyn_cast<CXXForRangeStmt>(current)) {
+    lowerRangeFor(rangeLoop);
+    return;
+  }
   if (auto *expressionStatement = dyn_cast<Expr>(current)) {
     (void)expression(expressionStatement);
     return;
@@ -781,10 +846,13 @@ void Lowerer::lowerCompound(CompoundStmt *compound) {
 
     // A source check that refuses: `assert(P)`, `if (!P) throw`, `if (!P)
     // return reject`, `if (!P) log()`.
-    GuardCheck guard = classifyAssert(child);
-    if (!guard.recognised)
-      if (auto *branch = dyn_cast<IfStmt>(child))
-        guard = classifyRefusalIf(branch);
+    GuardCheck guard;
+    if (structuredDepth_ == 0) {
+      guard = classifyAssert(child);
+      if (!guard.recognised)
+        if (auto *branch = dyn_cast<IfStmt>(child))
+          guard = classifyRefusalIf(branch);
+    }
     if (guard.recognised) {
       Stmt *next = index + 1 < statements.size() ? statements[index + 1] : nullptr;
       if (guard.failure == "raise" && isa_and_nonnull<ReturnStmt>(next)) {
@@ -819,6 +887,38 @@ void Lowerer::lowerDeclStmt(DeclStmt *declaration) {
   }
 }
 
+Value Lowerer::emptySequence(const VVType &type, Loc loc) {
+  return Value{emitter_->ssa("vv.seq.empty : " + type.text + " " + loc.mlir()),
+               type};
+}
+
+void Lowerer::defaultFields(QualType type, const VVType &record, Loc loc,
+                            PendingRecord &pending) {
+  const auto *recordType = type.getCanonicalType()->getAs<RecordType>();
+  if (!recordType)
+    return;
+  const RecordDecl *declaration = recordType->getDecl()->getDefinition();
+  if (!declaration)
+    return;
+  for (const FieldDecl *field : declaration->fields()) {
+    const VVType *fieldType = record.fieldType(field->getName());
+    if (!fieldType)
+      continue;
+    Value value;
+    if (const Expr *initialiser = field->getInClassInitializer()) {
+      value = coerce(expression(const_cast<Expr *>(initialiser)), *fieldType, loc,
+                     "default member initialiser of `" +
+                         field->getNameAsString() + "`");
+    } else if (fieldType->isSeq()) {
+      value = emptySequence(*fieldType, loc);
+    } else if (fieldType->isString()) {
+      value = stringConstant("", loc);
+    }
+    if (value.valid())
+      pending.fields[field->getNameAsString()] = value;
+  }
+}
+
 void Lowerer::lowerVarDecl(VarDecl *variable) {
   Loc loc = locOf(variable->getLocation());
   MappedType mapped = types_.map(variable->getType());
@@ -834,7 +934,9 @@ void Lowerer::lowerVarDecl(VarDecl *variable) {
                          construct_->getConstructor() &&
                          !construct_->getConstructor()->isCopyOrMoveConstructor();
   if (mapped.type.isRecord() && (!initialiser || defaultConstructed)) {
-    pending_[variable] = PendingRecord{};
+    PendingRecord defaults;
+    defaultFields(variable->getType(), mapped.type, loc, defaults);
+    pending_[variable] = std::move(defaults);
     Value placeholder{std::string(), mapped.type};
     env_[variable] = placeholder;
     if (!variable->getName().empty())
@@ -919,6 +1021,10 @@ void Lowerer::emitBranchTo(llvm::StringRef label,
 }
 
 void Lowerer::lowerIf(IfStmt *branch) {
+  if (structuredDepth_ > 0) {
+    lowerStructuredIf(branch);
+    return;
+  }
   Loc loc = locOfStmt(branch);
   if (branch->getInit() || branch->getConditionVariableDeclStmt()) {
     lowerUnsupported(branch, "`if` with an initialiser or condition variable");
@@ -1259,6 +1365,129 @@ void Lowerer::noteEnsureSite(const EnsureSite &site) {
   ensureSites_.push_back(site);
 }
 
+void Lowerer::lowerStructuredIf(IfStmt *branch) {
+  Loc loc = locOfStmt(branch);
+  if (!branch->getCond()) {
+    lowerUnsupported(branch, "`if` without a condition");
+    return;
+  }
+  materialiseAll(loc);
+  Value condition = asBool(expression(branch->getCond()), locOfExpr(branch->getCond()),
+                           "`if` condition");
+  std::vector<const VarDecl *> merged = assignedVars(branch->getThen());
+  for (const VarDecl *variable : assignedVars(branch->getElse()))
+    if (!llvm::is_contained(merged, variable))
+      merged.push_back(variable);
+  if (merged.size() > 1) {
+    lowerUnsupported(branch, "`if` in a fold body that assigns several variables");
+    return;
+  }
+
+  const llvm::DenseMap<const VarDecl *, Value> entry = env_;
+  std::string result;
+  std::string type;
+  if (merged.empty()) {
+    emitter_->openRegion("scf.if " + condition.ssa);
+  } else {
+    type = lookup(merged[0]).type.text;
+    result = emitter_->openValueRegion("scf.if " + condition.ssa + " -> (" + type + ")");
+  }
+  auto yieldCurrent = [&]() {
+    if (merged.empty())
+      return;
+    Value current = lookup(merged[0]);
+    emitter_->op("scf.yield " + current.ssa + " : " + type + " " + loc.mlir());
+  };
+  pushScope();
+  statement(branch->getThen());
+  yieldCurrent();
+  popScope();
+  if (!merged.empty() || branch->getElse()) {
+    emitter_->openElse();
+    env_ = entry;
+    pushScope();
+    if (branch->getElse())
+      statement(branch->getElse());
+    yieldCurrent();
+    popScope();
+  }
+  emitter_->closeRegion(loc);
+  env_ = entry;
+  if (!merged.empty())
+    bind(merged[0], Value{result, lookup(merged[0]).type});
+}
+
+void Lowerer::lowerRangeFor(CXXForRangeStmt *loop) {
+  Loc loc = locOfStmt(loop);
+  auto notAFold = [&](const std::string &why) {
+    lowerUnsupported(loop, "range-based `for` loop that is not a fold: " + why);
+  };
+  const VarDecl *element = loop->getLoopVariable();
+  if (!element || !loop->getBody() || !loop->getRangeInit()) {
+    notAFold("it has no loop variable or range");
+    return;
+  }
+  QualType declared = element->getType();
+  if (const auto *reference = declared->getAs<ReferenceType>())
+    if (reference->isLValueReferenceType() &&
+        !reference->getPointeeType().isConstQualified()) {
+      notAFold("the loop variable is a mutable reference");
+      return;
+    }
+  FoldShape shape;
+  shape.TraverseStmt(loop->getBody());
+  if (!shape.ok) {
+    notAFold(shape.why);
+    return;
+  }
+  materialiseAll(loc);
+  std::vector<const VarDecl *> carried = assignedVars(loop->getBody());
+  if (carried.size() != 1) {
+    notAFold(carried.empty() ? std::string("it carries no value")
+                             : "it carries " + std::to_string(carried.size()) + " values");
+    return;
+  }
+  const VarDecl *accumulator = carried[0];
+  Value initial = lookup(accumulator);
+  if (!initial.valid() || !initial.type.isAnalysable()) {
+    notAFold("the carried value is not a tracked value");
+    return;
+  }
+  Value sequence = expression(loop->getRangeInit());
+  if (!sequence.valid() || !sequence.type.isSeq() || !sequence.type.element) {
+    notAFold("the range is not a tracked sequence");
+    return;
+  }
+  VVType elementType =
+      types_.map(declared.getNonReferenceType().getUnqualifiedType()).type;
+  if (elementType.text != sequence.type.element->text) {
+    notAFold("the loop variable type does not match the sequence element");
+    return;
+  }
+
+  const llvm::DenseMap<const VarDecl *, Value> entry = env_;
+  std::string result = emitter_->openValueRegion(
+      "vv.fold " + sequence.ssa + ", " + initial.ssa + " {binder = " +
+      mlirString(element->getName()) + "} : " + sequence.type.text + ", " +
+      initial.type.text + " -> " + initial.type.text);
+  std::string elementName = emitter_->fresh();
+  std::string accumulatorName = emitter_->fresh();
+  emitter_->op("^bb0(" + elementName + ": " + elementType.text + ", " +
+               accumulatorName + ": " + initial.type.text + "):");
+  pushScope();
+  ++structuredDepth_;
+  bind(element, Value{elementName, elementType});
+  bind(accumulator, Value{accumulatorName, initial.type});
+  statement(loop->getBody());
+  Value next = lookup(accumulator);
+  emitter_->op("vv.yield " + next.ssa + " : " + initial.type.text + " " + loc.mlir());
+  --structuredDepth_;
+  popScope();
+  emitter_->closeRegion(loc);
+  env_ = entry;
+  bind(accumulator, Value{result, initial.type});
+}
+
 void Lowerer::lowerBreak(BreakStmt *statement) {
   Loc loc = locOfStmt(statement);
   if (breakTargets_.empty()) {
@@ -1490,7 +1719,7 @@ Value Lowerer::expression(Expr *current) {
   if (auto *operatorExpression = dyn_cast<CXXOperatorCallExpr>(current))
     return operatorCall(operatorExpression, loc);
   if (auto *methodCall = dyn_cast<CXXMemberCallExpr>(current))
-    return opaqueCall(methodCall->getMethodDecl(), methodCall, loc);
+    return memberCall(methodCall, loc);
   if (auto *functionCall = dyn_cast<CallExpr>(current))
     return call(functionCall, loc);
   if (auto *binaryExpression = dyn_cast<BinaryOperator>(current))
@@ -2006,10 +2235,24 @@ Value Lowerer::construct(Expr *source, const VVType &record, Loc loc) {
     // `std::string s = "active";` is a construction in C++ but a literal in the
     // shared IR: the value is immutable either way.
     const auto *construct_ = dyn_cast<CXXConstructExpr>(source);
-    if (const auto *literal = dyn_cast_or_null<StringLiteral>(
-            peel(construct_ && construct_->getNumArgs() == 1
-                     ? const_cast<Expr *>(construct_->getArg(0))
-                     : source)))
+    // `std::string()` is the empty string.
+    if (construct_ && construct_->getNumArgs() == 0)
+      return stringConstant("", loc);
+    // A copy or move of a string value is that value.
+    if (construct_ && construct_->getConstructor() &&
+        construct_->getConstructor()->isCopyOrMoveConstructor() &&
+        construct_->getNumArgs() == 1)
+      return coerce(expression(const_cast<Expr *>(construct_->getArg(0))), record,
+                    loc, "string copy");
+    // The library constructor has defaulted trailing arguments (the allocator),
+    // so only the first argument carries the value.
+    Expr *first = construct_ && construct_->getNumArgs() >= 1
+                      ? const_cast<Expr *>(construct_->getArg(0))
+                      : source;
+    Expr *stripped = peel(first);
+    while (auto *implicit = dyn_cast_or_null<ImplicitCastExpr>(stripped))
+      stripped = peel(implicit->getSubExpr());
+    if (const auto *literal = dyn_cast_or_null<StringLiteral>(stripped))
       return stringConstant(literal->getString(), loc);
     return gapValue(record, loc, "string construction from a non-literal");
   }
@@ -2272,6 +2515,79 @@ Value Lowerer::markUnreachable(Loc loc, llvm::StringRef reason) {
   }
   emitter_->terminate();
   return Value();
+}
+
+Value Lowerer::memberCall(CXXMemberCallExpr *callExpression, Loc loc) {
+  const CXXMethodDecl *method = callExpression->getMethodDecl();
+  Expr *object = callExpression->getImplicitObjectArgument();
+  if (!method || !object)
+    return opaqueCall(method, callExpression, loc);
+  const llvm::StringRef name = method->getName();
+  const VVType objectType =
+      types_.map(object->getType().getNonReferenceType().getUnqualifiedType()).type;
+
+  // `v.empty()`, `v.size()`, `s.empty()`, `s.length()`: the length of a value.
+  if ((objectType.isSeq() || objectType.isString()) &&
+      callExpression->getNumArgs() == 0 &&
+      (name == "empty" || name == "size" || name == "length")) {
+    Value sequence = expression(object);
+    if (!sequence.valid() || sequence.type.text != objectType.text)
+      return gapValue(types_.map(callExpression->getType()).type, loc,
+                      "`" + name.str() + "()` on a value that is not tracked");
+    std::string length = emitter_->ssa("vv.len " + sequence.ssa + " : " +
+                                       sequence.type.text + " " + loc.mlir());
+    Value count{length, VVType::intType(64, true)};
+    if (name == "empty")
+      return compareValues(count, intConstant(0, loc), "eq", loc);
+    return count;
+  }
+
+  // `v.push_back(x)` / `v.emplace_back(x)`: a sequence is a value, so the append
+  // produces a new sequence and the variable or field is rebound.  A vector that
+  // is reachable through a reference or pointer may be changed by someone else,
+  // so that case is a gap rather than a guess.
+  if (objectType.isSeq() && objectType.element &&
+      (name == "push_back" || name == "emplace_back") &&
+      callExpression->getNumArgs() == 1) {
+    Expr *target = peel(object);
+    VarDecl *variable = nullptr;
+    MemberExpr *field = nullptr;
+    if (auto *reference = dyn_cast<DeclRefExpr>(target)) {
+      variable = dyn_cast<VarDecl>(reference->getDecl());
+    } else if (auto *member = dyn_cast<MemberExpr>(target)) {
+      field = member;
+      if (!member->isArrow())
+        if (auto *base = dyn_cast<DeclRefExpr>(peel(member->getBase())))
+          variable = dyn_cast<VarDecl>(base->getDecl());
+    }
+    const bool owned = variable && !variable->getType()->isReferenceType() &&
+                       !variable->getType()->isPointerType();
+    if (!owned) {
+      (void)gapValue(VVType::unknownType(), loc,
+                     "`" + name.str() + "` on a vector reachable through a "
+                     "reference, pointer or temporary");
+      return Value();
+    }
+    Value sequence = expression(object);
+    Expr *argument = callExpression->getArg(0);
+    Value element = coerce(expression(argument), *objectType.element,
+                           locOfExpr(argument), "element appended to a vector");
+    if (!sequence.valid() || !element.valid()) {
+      (void)gapValue(VVType::unknownType(), loc,
+                     "`" + name.str() + "` with an untracked vector or element");
+      return Value();
+    }
+    Value appended{emitter_->ssa("vv.seq.append " + sequence.ssa + ", " +
+                                 element.ssa + " : " + sequence.type.text + ", " +
+                                 element.type.text + " " + loc.mlir()),
+                   sequence.type};
+    if (field)
+      (void)assignToField(field, appended, loc);
+    else
+      (void)assignToVariable(variable, appended, loc);
+    return Value();
+  }
+  return opaqueCall(method, callExpression, loc);
 }
 
 Value Lowerer::call(CallExpr *callExpression, Loc loc) {

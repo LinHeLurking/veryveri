@@ -26,6 +26,7 @@
 #include "llvm/ADT/StringMap.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@ public:
     String,  // !vv.string
     Record,  // !vv.record<...>
     Opaque,  // !vv.opaque<tag>
+    Seq,     // !vv.seq<T>
     Unknown  // !vv.unknown
   };
 
@@ -56,12 +58,15 @@ public:
   /// Source width of an `Int` in bits; 0 when not a C++ integer.
   unsigned bits = 0;
   bool isSigned = true;
+  /// Element type of a `Seq`; null for every other kind.
+  std::shared_ptr<VVType> element;
 
   bool isVoid() const { return kind == Kind::Void; }
   bool isString() const { return kind == Kind::String; }
   bool isInt() const { return kind == Kind::Int; }
   bool isBool() const { return kind == Kind::Bool; }
   bool isRecord() const { return kind == Kind::Record; }
+  bool isSeq() const { return kind == Kind::Seq; }
   bool isUnknown() const { return kind == Kind::Unknown; }
 
   /// True when the value takes part in the analysed slice.  `Opaque` and
@@ -69,7 +74,7 @@ public:
   /// the lowering turns any such use into a recorded gap.
   bool isAnalysable() const {
     return kind == Kind::Bool || kind == Kind::Int || kind == Kind::String ||
-           kind == Kind::Record;
+           kind == Kind::Record || kind == Kind::Seq;
   }
 
   /// Field type by name, or null when the record has no such field.
@@ -85,6 +90,7 @@ public:
   static VVType intType(unsigned bits, bool isSigned);
   static VVType stringType();
   static VVType recordType(std::vector<std::pair<std::string, VVType>> fields);
+  static VVType seqType(const VVType &element);
   static VVType opaqueType(llvm::StringRef tag);
   static VVType unknownType();
   static VVType snapshotType(const VVType &element);

@@ -58,7 +58,7 @@ struct Obligation {
   bool onReject = false;
 };
 
-enum class TypeKind { Int, Bool, String, Record, MachineInt };
+enum class TypeKind { Int, Bool, String, Record, MachineInt, Seq };
 
 struct LeanType;
 using LeanTypePtr = std::shared_ptr<const LeanType>;
@@ -83,11 +83,13 @@ struct Param {
 /// whose source semantics has a domain obligation (divide by zero, signed
 /// overflow) and therefore is not a program behaviour to compare against.
 struct ConcreteValue {
-  enum class Kind { Int, Bool, String, Record } kind = Kind::Int;
+  enum class Kind { Int, Bool, String, Record, Seq } kind = Kind::Int;
   __int128 i = 0;
   bool b = false;
   std::string s;
   std::vector<std::pair<std::string, ConcreteValue>> fields;
+  /// Elements of a sequence value, in order.
+  std::vector<ConcreteValue> elements;
   bool defined = true;
   std::string undefReason;
   SourceLoc undefLoc;

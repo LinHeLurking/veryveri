@@ -116,7 +116,10 @@ covers the contract, not the analysis.
 | `char`/`short`/`int`/`long`/`long long` (signed) | `!vv.int` + a signed-overflow domain obligation |
 | `std::string`, `std::string_view` | `!vv.string` |
 | a struct/class of supported fields, no bases | `!vv.record<...>` (a value: writing a field rebuilds the record) |
-| `T x;` on a record type | built from the fields actually assigned; a field read before it is written is a gap |
+| `std::vector<T>` (T modelled) | `!vv.seq<T>` — `.empty()`/`.size()` → `vv.len`, `.push_back`/`.emplace_back` → `vv.seq.append` + rebind |
+| `for (T x : seq)` with one carried value and no early exit | `vv.fold` (the body is the fold region; branches inside become `scf.if` yielding the accumulator) |
+| `T x;` on a record type | built from its default member initialisers (vector → `vv.seq.empty`, string → `""`), then from the fields assigned; a field read before either is a gap |
+| `const T &` / `T &&` parameter of a modelled type | passed as the value (the callee cannot write through it); a non-const `T &` stays a gap |
 | `bool` in an arithmetic/comparison context | `arith.select` onto `!vv.int` (C++ promotes `bool` to `int`) |
 | `enum` | `!vv.int` (its enumerators are constants) |
 | `+ - * / %`, comparisons, `&&`, `||`, `!`, `?:`, `=`/`+=`/… | `vv.add/sub/mul/div/rem`, `vv.cmp` with keyword predicates, `scf.if` for value joins |
@@ -160,8 +163,14 @@ $ ctest -R vv-cpp --output-on-failure
 * Pointer, reference, floating-point, inheritance and template modelling.
 * Loops (a `for`/`while` becomes one gap; there is no loop-invariant
   representation yet).
-* `std::vector`/`std::map` fields (they make the enclosing record opaque, so a
-  struct with a container field cannot be analysed), `push_back` and friends.
+* `std::map` and the other standard containers stay opaque; `std::vector` is
+  modelled but only as a value, so a vector reachable through a reference or
+  pointer is a gap for `push_back`.
+* A range-based `for` becomes a fold only when it carries one value and never
+  leaves early; a loop with `break`/`continue`/`return`/a mutable member call is
+  a located gap (`gate()`'s `trustedScopes` loop with its early `return`).
+* String concatenation (`std::operator+`, `StringRef::str`, `std::to_string`) is
+  still a gap, which is what keeps `gate()`'s diagnostic messages unmodelled.
 * Default member initialisers: `GateInput input;` on a struct such as
   `core/evidence/Evidence.h` needs them, plus an empty-sequence value.
 * A callee whose definition is in another translation unit is lowered when that

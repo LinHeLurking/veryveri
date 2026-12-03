@@ -586,6 +586,77 @@ struct RecordNode : EvalNode {
   }
 };
 
+struct SeqEmptyNode : EvalNode {
+  ConcreteValue run() const override {
+    ConcreteValue result;
+    result.kind = ConcreteValue::Kind::Seq;
+    return result;
+  }
+};
+
+struct SeqAppendNode : EvalNode {
+  std::shared_ptr<EvalNode> sequence;
+  std::shared_ptr<EvalNode> element;
+  SeqAppendNode(std::shared_ptr<EvalNode> sequence, std::shared_ptr<EvalNode> element)
+      : sequence(std::move(sequence)), element(std::move(element)) {}
+  ConcreteValue run() const override {
+    ConcreteValue value = sequence->run();
+    if (!value.defined)
+      return value;
+    ConcreteValue extra = element->run();
+    if (!extra.defined)
+      return extra;
+    value.elements.push_back(std::move(extra));
+    return value;
+  }
+};
+
+struct SeqLenNode : EvalNode {
+  std::shared_ptr<EvalNode> sequence;
+  explicit SeqLenNode(std::shared_ptr<EvalNode> sequence) : sequence(std::move(sequence)) {}
+  ConcreteValue run() const override {
+    ConcreteValue value = sequence->run();
+    if (!value.defined)
+      return value;
+    ConcreteValue result;
+    result.kind = ConcreteValue::Kind::Int;
+    result.i = static_cast<__int128>(value.elements.size());
+    return result;
+  }
+};
+
+struct CellNode : EvalNode {
+  std::shared_ptr<ConcreteValue> cell;
+  explicit CellNode(std::shared_ptr<ConcreteValue> cell) : cell(std::move(cell)) {}
+  ConcreteValue run() const override { return *cell; }
+};
+
+/// Left fold over a finite sequence; the body reads the element and the
+/// accumulator through shared cells that this node refills for every step.
+struct FoldNode : EvalNode {
+  std::shared_ptr<EvalNode> sequence;
+  std::shared_ptr<EvalNode> init;
+  std::shared_ptr<EvalNode> body;
+  std::shared_ptr<ConcreteValue> elementCell;
+  std::shared_ptr<ConcreteValue> accCell;
+  ConcreteValue run() const override {
+    ConcreteValue items = sequence->run();
+    if (!items.defined)
+      return items;
+    ConcreteValue acc = init->run();
+    if (!acc.defined)
+      return acc;
+    for (const ConcreteValue &element : items.elements) {
+      *elementCell = element;
+      *accCell = acc;
+      acc = body->run();
+      if (!acc.defined)
+        return acc;
+    }
+    return acc;
+  }
+};
+
 struct IteNode : EvalNode {
   std::shared_ptr<EvalNode> cond;
   std::shared_ptr<EvalNode> thenValue;
@@ -695,6 +766,7 @@ struct OpState {
   const std::vector<unsigned> *script = nullptr;
   PathTrace *trace = nullptr;
   size_t scriptPosition = 0;
+  unsigned foldCounter = 0;
   /// Callees whose bodies were compiled, in order; sliced per path.
   std::vector<std::string> calleeLog;
   /// An inlined callee path was dropped because the source marks it unreachable.
@@ -735,6 +807,14 @@ LeanTypePtr OpState::typeOf(Type type, Location loc) {
     result = intType();
   } else if (isa<StringType>(type)) {
     result = stringType();
+  } else if (auto sequence = dyn_cast<SeqType>(type)) {
+    // !vv.seq<T> is a Lean list of the element type.
+    LeanTypePtr element = typeOf(sequence.getElementType(), loc);
+    auto list = std::make_shared<LeanType>(LeanType{});
+    list->kind = TypeKind::Seq;
+    list->lean = "(List " + element->lean + ")";
+    list->fieldTypes.push_back(element);
+    result = list;
   } else if (auto snapshot = dyn_cast<SnapshotType>(type)) {
     result = typeOf(snapshot.getElementType(), loc);
   } else if (auto integer = dyn_cast<IntegerType>(type)) {
@@ -1118,8 +1198,17 @@ bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
                                     std::move(branchVisited), paths, budget);
         }
 
+        // Refutability: an edge whose condition constant-folds to false is not
+        // a path, so a gap behind it does not block the claim.
+        auto refuted = [](const Term &edge) {
+          std::optional<bool> c =
+              edge.eval ? edge.eval->constantBool() : std::nullopt;
+          return c && !*c;
+        };
+        bool trueRefuted = refuted(condition);
+        bool falseRefuted = refuted(local.negate(condition));
         // True edge: the branch condition joins the path condition.
-        {
+        if (!trueRefuted) {
           llvm::DenseMap<Value, Term> branchEnv = local.env;
           if (!local.bindBlockArguments(conditional.getTrueDest(),
                                         conditional.getTrueDestOperands(),
@@ -1140,7 +1229,7 @@ bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
             return false;
         }
         // False edge: the negated branch condition joins the path condition.
-        {
+        if (!falseRefuted) {
           llvm::DenseMap<Value, Term> branchEnv = local.env;
           if (!local.bindBlockArguments(conditional.getFalseDest(),
                                         conditional.getFalseDestOperands(),
@@ -1717,6 +1806,86 @@ bool Compiler::compileOp(Operation *op) {
   if (auto unsupported = dyn_cast<UnsupportedOp>(op))
     return fail(loc, "source construct outside the analysed slice: \"" +
                          unsupported.getWhat().str() + "\"");
+  if (auto fold = dyn_cast<FoldOp>(op)) {
+    Term sequence, init;
+    if (!termFor(fold.getSequence(), &sequence) || !termFor(fold.getInit(), &init))
+      return false;
+    if (!fold.getBody().hasOneBlock())
+      return fail(loc, "`vv.fold` body with several blocks is not modelled");
+    Block &body = fold.getBody().front();
+    if (body.getNumArguments() != 2)
+      return fail(loc, "`vv.fold` body must take an element and an accumulator");
+    unsigned id = st.foldCounter++;
+    std::string elementName = "vv_el_" + std::to_string(id);
+    std::string accName = "vv_acc_" + std::to_string(id);
+    auto elementCell = std::make_shared<ConcreteValue>();
+    auto accCell = std::make_shared<ConcreteValue>();
+    LeanTypePtr elementType = st.typeOf(body.getArgument(0).getType(), loc);
+    LeanTypePtr accType = st.typeOf(body.getArgument(1).getType(), loc);
+    env[body.getArgument(0)] = makeTerm(elementType, elementName, "", std::make_shared<CellNode>(elementCell));
+    env[body.getArgument(1)] = makeTerm(accType, accName, "", std::make_shared<CellNode>(accCell));
+    size_t obligationsBefore = st.obligations.size();
+    Term next;
+    bool yielded = false;
+    for (Operation &nested : body) {
+      if (auto yield = dyn_cast<YieldOp>(nested)) {
+        if (yield.getNumOperands() != 1)
+          return fail(nested.getLoc(), "`vv.yield` of several values is not modelled (expected one accumulator)");
+        if (!termFor(yield.getOperand(0), &next))
+          return false;
+        yielded = true;
+        break;
+      }
+      if (nested.hasTrait<OpTrait::IsTerminator>())
+        return fail(nested.getLoc(), "nested terminator '" + opName(&nested) + "' in a fold body is not modelled");
+      if (skipped(&nested))
+        continue;
+      if (!compileOp(&nested))
+        return false;
+    }
+    if (!yielded)
+      return fail(loc, "`vv.fold` body without `vv.yield`");
+    if (st.obligations.size() != obligationsBefore)
+      return fail(loc, "a definedness obligation inside a `vv.fold` body is not modelled (it would depend on the element and accumulator)");
+    if (!next.type || next.type->lean != accType->lean)
+      return fail(loc, "`vv.fold` body yields a value of a different type than its accumulator");
+    auto node = std::make_shared<FoldNode>();
+    node->sequence = sequence.eval;
+    node->init = init.eval;
+    node->body = next.eval;
+    node->elementCell = elementCell;
+    node->accCell = accCell;
+    std::string expr = "(List.foldl (fun (" + accName + " : " + accType->lean + ") (" + elementName + " : " + elementType->lean + ") => " + next.expr + ") (" + init.expr + ") (" + sequence.expr + "))";
+    env[op->getResult(0)] = makeTerm(st.typeOf(fold.getResult().getType(), loc), expr, "", node);
+    return true;
+  }
+  if (auto empty = dyn_cast<SeqEmptyOp>(op)) {
+    LeanTypePtr type = st.typeOf(empty.getResult().getType(), loc);
+    env[op->getResult(0)] = makeTerm(type, "([] : " + type->lean + ")", "",
+                                     std::make_shared<SeqEmptyNode>());
+    return true;
+  }
+  if (auto append = dyn_cast<SeqAppendOp>(op)) {
+    Term sequence, element;
+    if (!termFor(append.getSequence(), &sequence) ||
+        !termFor(append.getElement(), &element))
+      return false;
+    env[op->getResult(0)] = makeTerm(
+        sequence.type, "((" + sequence.expr + ") ++ [" + element.expr + "])", "",
+        std::make_shared<SeqAppendNode>(sequence.eval, element.eval));
+    return true;
+  }
+  if (auto length = dyn_cast<LenOp>(op)) {
+    if (isa<SeqType>(length.getValue().getType())) {
+      Term sequence;
+      if (!termFor(length.getValue(), &sequence))
+        return false;
+      env[op->getResult(0)] =
+          makeTerm(st.intType(), "(((" + sequence.expr + ").length : Nat) : Int)",
+                   "", std::make_shared<SeqLenNode>(sequence.eval));
+      return true;
+    }
+  }
   if (isa<LenOp>(op) || isa<IndexOp>(op) || isa<RangeOp>(op) ||
       isa<QuantifyOp>(op))
     return fail(loc, "container operation '" + opName(op) +
@@ -2944,6 +3113,10 @@ std::vector<std::string> ClaimModel::simpLemmas() const {
   for (const Obligation &obligation : obligations)
     lemmas.push_back(obligation.name);
   lemmas.push_back("vvInRange");
+  // Folds over concrete lists compute by these lemmas; a symbolic list is left
+  // alone (no induction is attempted), so such a claim stays unproved.
+  for (const char *name : {"List.foldl", "List.nil_append", "List.cons_append", "List.singleton_append", "List.length_cons", "List.length_nil", "List.length_append"})
+    lemmas.push_back(name);
   return lemmas;
 }
 
@@ -3076,6 +3249,18 @@ std::string renderConcrete(const LeanType &type, const ConcreteValue &value) {
     return value.b ? "true" : "false";
   case TypeKind::String:
     return detail::escapeLeanString(value.s);
+  case TypeKind::Seq: {
+    // A Lean list literal; every element is rendered with its own type so a
+    // negative integer stays parenthesised.
+    std::string text = "([";
+    for (size_t index = 0; index < value.elements.size(); ++index) {
+      if (index)
+        text += ", ";
+      text += renderConcrete(*type.fieldTypes[0], value.elements[index]);
+    }
+    text += "] : " + type.lean + ")";
+    return text;
+  }
   case TypeKind::Record: {
     std::string text = "({ ";
     for (size_t index = 0; index < type.fieldLean.size(); ++index) {
@@ -3316,6 +3501,31 @@ void candidatesFor(const detail::ModelState &state, const LeanType &type,
       candidate.s = value;
       out.push_back(std::move(candidate));
     }
+    return;
+  }
+  case TypeKind::Seq: {
+    // The empty sequence, singletons and short pairs built from the element
+    // candidates; enough to separate the empty, one-element and longer cases.
+    ConcreteValue empty;
+    empty.kind = ConcreteValue::Kind::Seq;
+    out.push_back(empty);
+    std::vector<ConcreteValue> elements;
+    candidatesFor(state, *type.fieldTypes[0], elements, depth + 1);
+    if (elements.size() > 6)
+      elements.resize(6);
+    for (const ConcreteValue &element : elements) {
+      ConcreteValue one = empty;
+      one.elements.push_back(element);
+      out.push_back(std::move(one));
+    }
+    size_t pairs = std::min<size_t>(elements.size(), 3);
+    for (size_t first = 0; first < pairs; ++first)
+      for (size_t second = 0; second < pairs; ++second) {
+        ConcreteValue two = empty;
+        two.elements.push_back(elements[first]);
+        two.elements.push_back(elements[second]);
+        out.push_back(std::move(two));
+      }
     return;
   }
   case TypeKind::Record: {

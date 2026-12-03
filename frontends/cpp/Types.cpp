@@ -1,5 +1,7 @@
 #include "Types.h"
 
+#include "clang/AST/DeclTemplate.h"
+
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/CharInfo.h"
@@ -139,6 +141,14 @@ std::string veryveri_cc::mlirString(llvm::StringRef text) {
 //===----------------------------------------------------------------------===//
 // TypeMapper
 //===----------------------------------------------------------------------===//
+
+VVType VVType::seqType(const VVType &element) {
+  VVType type;
+  type.kind = Kind::Seq;
+  type.element = std::make_shared<VVType>(element);
+  type.text = "!vv.seq<" + element.text + ">";
+  return type;
+}
 
 std::string TypeMapper::describe(QualType type) const {
   return type.getAsString();
@@ -282,6 +292,32 @@ MappedType TypeMapper::mapRecord(RecordDecl *record, unsigned depth) {
     mapped.type = VVType::stringType();
     return mapped;
   }
+  // `std::vector<T>` is a sequence value (DESIGN: sequences are values, a
+  // mutation through an alias is a gap the lowering reports).  It has to be
+  // recognised before the inheritance check: libstdc++'s vector derives from
+  // its storage base.
+  if (qualified == "std::vector") {
+    if (const auto *specialisation =
+            dyn_cast<ClassTemplateSpecializationDecl>(record)) {
+      const auto &arguments = specialisation->getTemplateArgs();
+      if (arguments.size() > 0 &&
+          arguments[0].getKind() == TemplateArgument::Type) {
+        MappedType element = map(arguments[0].getAsType());
+        if (element.gap.empty() && element.type.isAnalysable()) {
+          mapped.type = VVType::seqType(element.type);
+          return mapped;
+        }
+        mapped.type = VVType::opaqueType(qualified);
+        mapped.gap = "`std::vector` element type: " +
+                     (element.gap.empty() ? std::string("not modelled")
+                                          : element.gap);
+        return mapped;
+      }
+    }
+    mapped.type = VVType::opaqueType(qualified);
+    mapped.gap = "`std::vector` with an unresolved element type";
+    return mapped;
+  }
   if (qualified == "std::nullptr_t") {
     mapped.type = VVType::opaqueType(qualified);
     mapped.gap = "nullptr has no modelled representation";
@@ -354,6 +390,22 @@ MappedType TypeMapper::mapRecord(RecordDecl *record, unsigned depth) {
 }
 
 MappedType TypeMapper::mapParameter(const ParmVarDecl *parameter) {
+  // A `const T &` or `T &&` parameter of a modelled value type is passed as the
+  // value: the callee cannot change the caller's object through it.  A
+  // non-const lvalue reference stays a gap, because the write would have to
+  // reach the caller.
+  QualType declared = parameter->getType();
+  if (const auto *reference = declared->getAs<ReferenceType>()) {
+    QualType pointee = reference->getPointeeType();
+    bool readOnly = (reference->isLValueReferenceType() &&
+                     pointee.isConstQualified() && !pointee.isVolatileQualified()) ||
+                    reference->isRValueReferenceType();
+    if (readOnly) {
+      MappedType value = map(pointee.getUnqualifiedType());
+      if (value.gap.empty() && value.type.isAnalysable())
+        return value;
+    }
+  }
   MappedType mapped = map(parameter->getType());
   if (!mapped.gap.empty())
     mapped.gap = "parameter `" + parameter->getNameAsString() + "`: " + mapped.gap;
@@ -371,7 +423,7 @@ std::string TypeMapper::domainOf(
     QualType type = parameter->getType();
     domain += parameter->getNameAsString();
     domain += ": ";
-    MappedType mapped = map(type);
+    MappedType mapped = mapParameter(parameter);
     domain += type.getAsString();
     if (mapped.type.isInt()) {
       domain += mapped.type.isSigned ? " (signed " : " (unsigned ";

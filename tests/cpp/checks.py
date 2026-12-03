@@ -733,9 +733,50 @@ def check_reject(frontend) -> list[str]:
     return notes
 
 
+def check_sequences(frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile('sequences/sequences.cpp')
+
+    # A record holding a std::vector is an ordinary record with a sequence field.
+    ledger = '!vv.seq<!vv.int>'
+    require_in('dependencies' if False else ledger, module, 'the sequence field type')
+    require('vv.opaque' not in module,
+            'a std::vector field must not make the record opaque')
+
+    # Default construction: the vector is the empty sequence, every field comes
+    # from its default member initialiser.
+    fresh = function_body(module, 'fresh')
+    require_in('vv.seq.empty : ' + ledger, fresh, 'the empty sequence')
+
+    # push_back appends and rebinds the field; empty()/size() are lengths.
+    record = function_body(module, 'record')
+    require_in('vv.seq.append', record, 'the append')
+    require_in('vv.len ', record, 'the length query')
+    loops = function_body(module, 'weakest')
+    require_in('vv.fold', loops, 'the fold')
+    require_in('{binder = "level"}', loops, 'the binder naming the element')
+    require_in('vv.yield', loops, 'the accumulator yield')
+    require_in('scf.if', loops, 'the branch inside the body, as a region')
+
+    # A loop that returns early is not a fold: a located gap, in the block where
+    # the source has it.
+    early = function_body(module, 'first_negative')
+    require_in('vv.unsupported', early, 'the gap for the early-return loop')
+    require_in('not a fold', early, 'the reason')
+    require_in('can return early', early, 'the specific reason')
+    require_in('sequences.cpp":46:3', early, 'the gap location')
+    require_in('not a fold', stderr, 'the gap on stderr')
+
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+    notes.append('fold with binder "level"; early-return loop is a gap at 46:3')
+    return notes
+
+
 CHECKS = {
     "withdraw": check_withdraw,
     "reject": check_reject,
+    "sequences": check_sequences,
     "switch": check_switch,
     "separate": check_separate,
     "guards": check_guards,

@@ -483,6 +483,48 @@ CASES_LIST = [
         },
     },
     {
+        "name": 'seq-fold-empty-proved',
+        "module": 'seq-fold-empty.mlir',
+        "task": task('weakest_empty#ensure1', 'seq.c', 12, 3, function='weakest_empty'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'seq-fold-two-proved',
+        "module": 'seq-fold-two.mlir',
+        "task": task('two_ok#ensure1', 'seq.c', 14, 3, function='two_ok'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'seq-fold-two-wrong-violated',
+        "module": 'seq-fold-two.mlir',
+        "task": task('two_wrong#ensure1', 'seq.c', 30, 3, function='two_wrong'),
+        "expect": {'kind': 'violated', 'level': 'none', 'trace_contains': ['x0 = 0', 'x1 = -1', 'predicate false at seq.c:30:3']},
+    },
+    {
+        "name": 'seq-len-proved',
+        "module": 'seq-len.mlir',
+        "task": task('len_one#ensure1', 'seq.c', 7, 3, function='len_one'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'seq-fold-symbolic-unknown',
+        "module": 'seq-fold-symbolic.mlir',
+        "task": task('weakest_symbolic#ensure1', 'seq.c', 13, 3, function='weakest_symbolic'),
+        "expect": {'kind': 'unknown', 'level': 'none', 'proof_present': False, 'obligations': [{'line': 13, 'column': 3}]},
+    },
+    {
+        "name": 'gap-refuted-branch-proved',
+        "module": 'gap-refuted.mlir',
+        "task": task('refuted#ensure1', 'gap.c', 12, 3, function='refuted'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'gap-unrefuted-branch-unknown',
+        "module": 'gap-unrefuted.mlir',
+        "task": task('unrefuted#ensure1', 'gap.c', 12, 3, function='unrefuted'),
+        "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['native.risky'], 'obligations': [{'line': 5, 'column': 10}]},
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),

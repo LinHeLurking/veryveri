@@ -94,6 +94,19 @@ std::string describeConcrete(const LeanType &type, const ConcreteValue &value,
     return value.b ? "true" : "false";
   case TypeKind::String:
     return "\"" + value.s + "\"";
+  case TypeKind::Seq: {
+    if (depth > 3)
+      return "[...]";
+    std::string text = "[";
+    for (size_t index = 0; index < value.elements.size(); ++index) {
+      if (index)
+        text += ", ";
+      text += describeConcrete(*type.fieldTypes[0], value.elements[index],
+                               depth + 1);
+    }
+    text += "]";
+    return text;
+  }
   case TypeKind::Record: {
     if (depth > 3)
       return "{...}";

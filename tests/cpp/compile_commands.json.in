@@ -75,6 +75,11 @@
     "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/reject/clamp-no-reject.cpp"
   },
   {
+    "directory": "@VERYVERI_CPP_FIXTURES@/sequences",
+    "file": "@VERYVERI_CPP_FIXTURES@/sequences/sequences.cpp",
+    "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/sequences/sequences.cpp"
+  },
+  {
     "directory": "@VERYVERI_CPP_FIXTURES@/separate",
     "file": "@VERYVERI_CPP_FIXTURES@/separate/ledger.verify.cpp",
     "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -I@VERYVERI_CPP_INCLUDE_DIR@ -I@VERYVERI_CPP_FIXTURES@/separate -c @VERYVERI_CPP_FIXTURES@/separate/ledger.verify.cpp"
