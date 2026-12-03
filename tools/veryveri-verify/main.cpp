@@ -410,8 +410,12 @@ Evidence toEvidence(const Claim &claim, const BackendResult &result,
   evidence.dependencies = claim.task.header.dependencies;
   evidence.coverageGaps = result.coverageGaps;
   evidence.trustedScopes = result.trustedScopes;
-  evidence.assumptions = result.proof ? result.proof->premises
-                                      : std::vector<std::string>{};
+  // Premises travel with the conclusion: a bounded model result states the
+  // atomicity it depends on, a proof states the hypotheses the kernel kept.
+  evidence.assumptions = result.assumptions;
+  if (result.proof)
+    for (const std::string &premise : result.proof->premises)
+      evidence.assumptions.push_back(premise);
   for (const Obligation &obligation : result.obligations) {
     evidence.obligations.push_back(obligation.what + ": " + obligation.reason);
     if (!obligation.locations.empty()) {

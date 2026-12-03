@@ -100,7 +100,7 @@ def tlc_summary(work, result):
 
 
 def premise_mentions(result, *names):
-    text = " ".join(result.get("proof", {}).get("premises", []))
+    text = " ".join(result.get("assumptions", []))
     return all(name in text for name in names)
 
 
@@ -130,6 +130,8 @@ def main():
               "scope does not state the atomicity premise")
         check(case, premise_mentions(result, "transfer", "read_balance", "atomic"),
               "assumptions do not carry the atomicity premise for both operations")
+        check(case, "proof" not in result,
+              "a bounded result must state assumptions, not kernel proof facts")
         exploration = result["exploration"]
         check(case, exploration["explored_states"] > 0 and exploration["explored_depth"] >= 1,
               "exploration facts are empty")
@@ -254,6 +256,34 @@ def main():
         check(case, "(1 * 2)" in module,
               "the helper call was not inlined into the atomic step")
         reports.append(("g", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+
+        # -- (h) an environment-kind operation is a step, not a fair one -----
+        result, work = run_case(backend, "env_operation", "env_operation", work_root)
+        case = "h-environment-step"
+        print("[h] a declared step with kind = environment")
+        check(case, result["kind"] == "bounded_proved",
+              "expected bounded_proved, got %s" % result["kind"])
+        module = read(artifact_path(work, result, "tla-model"))
+        check(case, "WF_vars(transfer)" in module,
+              "the implementation step is not in the fairness set")
+        check(case, "WF_vars(drop_message)" not in module,
+              "an environment step must not be weakly fair")
+        check(case, "environment step drop_message" in module,
+              "the module does not mark the environment step")
+        atomicity = [
+            line
+            for line in result.get("assumptions", [])
+            if line.startswith("atomicity premise:")
+        ]
+        check(case, len(atomicity) == 1 and "transfer" in atomicity[0],
+              "the atomicity premise does not name the implementation step")
+        check(case, all("drop_message" not in line for line in atomicity),
+              "the atomicity premise must not cover an environment step")
+        check(case, any("drop_message" in line and "not weakly fair" in line
+                        for line in result.get("assumptions", [])),
+              "the assumptions do not state that the environment step is not fair")
+        reports.append(("h", result, work))
         print("    %s  %s" % (result["kind"], result["completion"]))
 
         print("\nTLC output summary")

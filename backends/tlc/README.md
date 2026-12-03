@@ -27,10 +27,11 @@ model name, operations, environment actions, property, bounds. The header's
 | `vv.model` state type `!vv.record<...>` | one `VARIABLES` entry per field |
 | `vv.init` | `Init`, evaluated by constant folding over `vv.int.const`/`vv.construct`/`arith.constant` |
 | `vv.operation @op = @f` | one action `op`, translated from the body of `@f`; one call is one atomic step |
+| `vv.operation @op = @f {kind = "environment"}` | a step in `Next` that is **not** in the fairness set and is not covered by the atomicity premise |
 | `vv.require` / `vv.assume` in `@f` | the action's enabled condition (the declared `task ... when ...`) |
 | a step function returning the state record | `field' = <expression>` per field |
 | a step function returning something else | a stuttering step (`UNCHANGED vars`): it observes the state |
-| `vv.env_action` | a step in `Next` that stutters (see the assumption below) |
+| `vv.env_action` | a step in `Next` that stutters and is not fair (see the assumption below) |
 | `vv.invariant "N"` | `Inv_N`, checked with `INVARIANT` in the `.cfg` |
 | `vv.temporal "N"` (`always`, `eventually`, `leads_to`) | `Prop_N` as `[](P)`, `<>(P)`, `(P) ~> (Q)`, checked with `PROPERTY` |
 
@@ -53,14 +54,18 @@ a model is never approximated into a bounded claim.
 
 * **Fairness.** Weak fairness is fixed by the runtime and identical for every
   project and model: the generated module carries `WF_vars(step)` for every
-  declared operation step, environment steps are not fair, and there is no flag
-  to change it. The module and the result's assumptions say so.
+  declared operation with `kind = "operation"` (the default). Steps the
+  implementation does not perform — `kind = "environment"` operations and
+  description-only `vv.env_action`s — take part in `Next` but are not fair,
+  because progress may not rely on an environment step being scheduled. There is
+  no flag to change any of this; the module and the result's assumptions say so.
 * **Atomicity.** Every model-derived result (`bounded_proved`, `violated`,
   `incomplete`) carries the premise: the declared operations are atomic relative
   to each other in production, the developer guarantees it, and this backend
   does not check the implementation's synchronisation. It is in `scope`, in the
   assumptions (`proof.premises`), and in the generated module's header, and it
-  names the participating operations exactly as declared.
+  names the participating implementation operations exactly as declared.
+  Environment steps are listed separately and are not covered by it.
 * **Finite domain.** Integer fields are restricted to the task's
   `lowerBound..upperBound` (default `-8..8`). A step whose successor leaves the
   range is not taken, so the exploration covers the declared finite domain only;
@@ -99,27 +104,32 @@ item 4 of `mlir-migration.md`): a–g in `run_acceptance.py`, models in
 `tests/tlc/models/`, tasks in `tests/tlc/tasks/`. It is registered with ctest as
 `vv-tlc-acceptance`.
 
-## Needed from the core
+## From the core, and what is still needed
 
-1. **`assumptions` on `BackendResult`.** The protocol has no top-level
-   assumptions field; the atomicity premise currently travels in `scope` and in
-   `proof.premises`, which the driver copies into evidence assumptions. A
-   first-class `assumptions` field would stop a bounded result from having to
-   carry proof facts.
-2. **Environment actions need a transition body.** `vv.env_action` carries only a
-   description, so its effect on the model state cannot be derived and it is
-   modelled as stuttering, with an explicit assumption. An effect that names the
-   fields it may change, or an optional region, would let the backend model it
-   exactly.
-3. **A declared enabled predicate.** Today the enabled condition is read from
-   `vv.require` in the step body. `v.operation(f, enabled=...)` in the frontends
-   needs an IR home (an `enabled` region or attribute on `vv.operation`).
-4. **Task `initial` format.** `TemporalPayload.initial` is an unstructured
-   string; the model's `vv.init` is authoritative and the task's reference is
-   informational. A structured initial state (or an SSA reference) would let the
-   backend check that the two agree.
-5. **Routing.** `tools/veryveri-verify` derives logic tasks from `vv.ensure`
-   only; temporal models are not yet turned into tasks there.
+Resolved by the core:
+
+* `BackendResult.assumptions` is a first-class field; every model-derived result
+  now fills it and leaves `proof` to kernel results.
+* Environment behaviour stays description-only by decision: a `vv.env_action` is
+  modelled as a stuttering step with an explicit assumption, and a declared
+  operation can carry `kind = "environment"` when its body should be modelled
+  without fairness. No driver change is needed for that: the task's `operations`
+  list stays the flat list of declared operations, and the module is the source
+  of truth for the kind.
+* Enabledness is read from `vv.require` in the step body.
+* `TemporalPayload.initial` is informational; `vv.init` is authoritative.
+
+Still needed:
+
+1. **`tools/veryveri-verify` does not read `result.assumptions` yet.** In
+   `toEvidence` it still uses `result.proof ? result.proof->premises : …`, so a
+   TLC claim reaches the report with empty assumptions. The result JSON carries
+   them; the report shows them only after that one line reads
+   `result.assumptions`. The TLC backend deliberately does not put model
+   assumptions into `proof`.
+2. A task `initial` reference that can be compared with `vv.init`.
+3. An operation-boundary selector (`on transfer[entry, exit]`) has no model
+   semantics here yet; it is reported as unmodelled.
 
 ## Deferred
 

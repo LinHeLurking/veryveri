@@ -95,8 +95,13 @@ private:
   const ModelSpec &model;
   TlaOptions options;
   llvm::StringSet<> reserved;
-  std::vector<std::string> stepNames; ///< declared operations, TLA+ names
-  std::vector<std::string> envNames;  ///< environment actions, TLA+ names
+  /// TLA+ name of every declared step, aligned with model.transitions.
+  std::vector<std::string> stepNames;
+  /// TLA+ names of the steps the runtime schedules and therefore has to be
+  /// weakly fair to: the declared operations, not the environment steps.
+  std::vector<std::string> fairNames;
+  /// TLA+ names of the description-only `vv.env_action` stubs.
+  std::vector<std::string> envNames;
 };
 
 std::string Emitter::reserve(std::string name) {
@@ -115,8 +120,13 @@ void Emitter::collectNames() {
   for (const StateField &field : model.state)
     reserved.insert(sanitize(field.name));
   stepNames.clear();
-  for (const OperationDecl &decl : model.operations)
-    stepNames.push_back(reserve(sanitize(decl.name)));
+  fairNames.clear();
+  for (const OperationDecl &decl : model.operations) {
+    std::string name = reserve(sanitize(decl.name));
+    stepNames.push_back(name);
+    if (decl.kind != "environment")
+      fairNames.push_back(name);
+  }
   envNames.clear();
   for (const EnvActionDecl &decl : model.envActions)
     envNames.push_back(reserve("env_" + sanitize(decl.name)));
@@ -137,8 +147,24 @@ void Emitter::header(std::string &out) {
   stream << "\\*\n";
   stream << "\\* Declared operations (one atomic step each):\n";
   for (auto [index, decl] : llvm::enumerate(model.operations)) {
+    if (decl.kind == "environment")
+      continue;
     stream << "\\*   " << decl.name << "  <-  " << decl.callee
            << "  as " << stepNames[index];
+    if (!decl.file.empty())
+      stream << "  (" << decl.file << ":" << decl.line << ")";
+    stream << "\n";
+  }
+  bool environmentHeader = false;
+  for (auto [index, decl] : llvm::enumerate(model.operations)) {
+    if (decl.kind != "environment")
+      continue;
+    if (!environmentHeader) {
+      stream << "\\* Environment steps (one step each, not weakly fair):\n";
+      environmentHeader = true;
+    }
+    stream << "\\*   " << decl.name << "  <-  " << decl.callee
+           << "  as " << stepNames[index] << "  (kind = \"environment\")";
     if (!decl.file.empty())
       stream << "  (" << decl.file << ":" << decl.line << ")";
     stream << "\n";
@@ -147,15 +173,17 @@ void Emitter::header(std::string &out) {
     stream << "\\*   environment action " << decl.name << " (\"" << decl.effect
            << "\") as " << envNames[index] << "\n";
   stream << "\\*\n";
-  stream << "\\* ATOMICITY PREMISE.  The declared operations are atomic relative\n";
-  stream << "\\* to each other in production.  The developer guarantees this\n";
-  stream << "\\* premise; this module does not model or check the implementation's\n";
-  stream << "\\* synchronisation.\n";
+  stream << "\\* ATOMICITY PREMISE.  The declared operations (kind = \"operation\") are\n";
+  stream << "\\* atomic relative to each other in production.  The developer\n";
+  stream << "\\* guarantees this premise; this module does not model or check the\n";
+  stream << "\\* implementation's synchronisation.  Environment steps are not part of\n";
+  stream << "\\* that premise.\n";
   stream << "\\*\n";
   stream << "\\* FAIRNESS.  The runtime's weak fairness is fixed and identical for\n";
   stream << "\\* every project and model, so it is not a parameter here: every\n";
-  stream << "\\* declared operation step is weakly fair, environment actions are\n";
-  stream << "\\* not.\n";
+  stream << "\\* declared operation step (kind = \"operation\") is weakly fair.  A step\n";
+  stream << "\\* the implementation does not perform (kind = \"environment\", or a\n";
+  stream << "\\* description-only vv.env_action) takes part in Next but is not fair.\n";
   stream << "\\*\n";
   stream << "\\* FINITE DOMAIN.  Integer state values are restricted to "
          << options.lowerBound << ".." << options.upperBound
@@ -237,7 +265,9 @@ std::optional<std::string> Emitter::fieldValue(const Transition &transition,
 void Emitter::actions(std::string &out) {
   llvm::raw_string_ostream stream(out);
   for (auto [index, transition] : llvm::enumerate(model.transitions)) {
-    stream << "\\* declared operation " << transition.operation
+    stream << (transition.environment ? "\\* environment step "
+                                      : "\\* declared operation ")
+           << transition.operation
            << (transition.stuttering ? " (observes the state: no state change)"
                                      : "")
            << "\n";
@@ -293,7 +323,7 @@ void Emitter::next(std::string &out) {
 void Emitter::specification(std::string &out) {
   llvm::raw_string_ostream stream(out);
   stream << "Spec == Init /\\ [][Next]_vars\n";
-  for (const std::string &name : stepNames)
+  for (const std::string &name : fairNames)
     stream << "             /\\ WF_vars(" << name << ")\n";
   stream << "\n";
 }

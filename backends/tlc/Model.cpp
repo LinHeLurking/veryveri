@@ -163,6 +163,7 @@ std::optional<Sym> Interpreter::value(const Frame &frame, Value operand) {
 bool Interpreter::interpretOperation(const OperationDecl &decl,
                                      Transition &transition) {
   transition.operation = decl.name;
+  transition.environment = decl.kind == "environment";
   const std::string where = "operation @" + decl.name;
 
   func::FuncOp callee;
@@ -182,6 +183,11 @@ bool Interpreter::interpretOperation(const OperationDecl &decl,
     model.gaps.push_back(std::move(gap));
     return false;
   }
+  if (callee.isExternal() || callee.getBody().empty())
+    return gap(callee, where,
+               "the module declares @" + decl.callee +
+                   " but carries no body for it, so the effect of this step on "
+                   "the model state is not modelled");
   if (!llvm::hasSingleElement(callee.getBody()))
     return gap(callee, where,
                "the source function has more than one block; the straight-line "
@@ -557,6 +563,11 @@ bool Interpreter::callFunction(StringRef callee, ArrayRef<Sym> arguments,
                "the call to @" + callee.str() +
                    " is outside the analysed slice, so its effect on the model "
                    "state is not modelled");
+  if (function.isExternal() || function.getBody().empty())
+    return gap(function, where,
+               "the called function @" + callee.str() +
+                   " has no body in this module, so its effect on the model "
+                   "state is not modelled");
   if (!llvm::hasSingleElement(function.getBody()))
     return gap(function, where,
                "the called function @" + callee.str() +
@@ -821,6 +832,7 @@ std::optional<ModelSpec> extractModel(ModuleOp module, StringRef modelName,
       OperationDecl decl;
       decl.name = operation.getSymName().str();
       decl.callee = operation.getCallee().str();
+      decl.kind = operation.getKind().str();
       locationOf(operation.getLoc(), decl.file, decl.line, decl.column);
       spec.operations.push_back(decl);
       continue;

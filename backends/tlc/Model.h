@@ -79,6 +79,9 @@ struct Gap {
 struct OperationDecl {
   std::string name;
   std::string callee;
+  /// `operation` (the default: an implementation operation the runtime
+  /// schedules) or `environment` (a step the implementation does not perform).
+  std::string kind = "operation";
   std::string file;
   unsigned line = 0;
   unsigned column = 0;
@@ -119,6 +122,8 @@ struct Transition {
   /// something other than the state type means in a functional state model.
   ExprPtr successor;
   bool stuttering = false;
+  /// Environment steps take part in `Next` but not in the fairness set.
+  bool environment = false;
 };
 
 struct ModelSpec {

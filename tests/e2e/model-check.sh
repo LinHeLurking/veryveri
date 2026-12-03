@@ -57,6 +57,7 @@ cat > "$result" <<JSON
  "checker": {"name": "scripted-tlc", "version": "1"},
  "scope": "reachable states through transfer and read_balance", "completion": "complete",
  "exploration": {"explored_states": 4, "explored_depth": 2, "stop_reason": "", "trace": []},
+ "assumptions": ["atomicity premise: transfer and read_balance are atomic relative to each other", "scheduling: weak fairness WF_vars(step) for every declared operation step"],
  "obligations": [], "coverage_gaps": [], "trusted_scopes": [], "errors": []}
 JSON
 BACKEND
@@ -81,6 +82,9 @@ assert ids == ["ledger#invariant1-BalancesConserved",
 for claim in claims:
     assert claim["policy_result"] == "satisfied", claim
     assert claim["effective_level"] == "bounded_proved", claim
+    premises = " ".join(claim["assumptions"])
+    assert "atomicity premise" in premises, claim
+    assert "weak fairness" in premises, claim
 
 tasks = sorted(pathlib.Path(sys.argv[2]).glob("report/seen-task-*.json"))
 assert len(tasks) == 2, tasks

@@ -56,10 +56,25 @@ std::string parameterize(ArrayRef<std::string> values) {
   return text;
 }
 
-std::string scopeOf(const ModelSpec &model, const TlaOptions &options) {
+std::vector<std::string> implementationOperations(const ModelSpec &model) {
   std::vector<std::string> operations;
   for (const OperationDecl &decl : model.operations)
-    operations.push_back(decl.name);
+    if (decl.kind != "environment")
+      operations.push_back(decl.name);
+  return operations;
+}
+
+std::vector<std::string> environmentSteps(const ModelSpec &model) {
+  std::vector<std::string> steps;
+  for (const OperationDecl &decl : model.operations)
+    if (decl.kind == "environment")
+      steps.push_back(decl.name);
+  return steps;
+}
+
+std::string scopeOf(const ModelSpec &model, const TlaOptions &options) {
+  std::vector<std::string> operations = implementationOperations(model);
+  std::vector<std::string> environment = environmentSteps(model);
 
   std::string scope = "model @" + model.symbol + " with state (";
   for (auto [index, field] : llvm::enumerate(model.state)) {
@@ -68,12 +83,14 @@ std::string scopeOf(const ModelSpec &model, const TlaOptions &options) {
     scope += field.name;
   }
   scope += "); declared operations (one atomic step each): " +
-           parameterize(operations) + "; ";
-  if (!model.envActions.empty()) {
-    std::vector<std::string> actions;
+           (operations.empty() ? std::string("none")
+                               : parameterize(operations)) +
+           "; ";
+  if (!environment.empty() || !model.envActions.empty()) {
     for (const EnvActionDecl &decl : model.envActions)
-      actions.push_back(decl.name);
-    scope += "environment actions: " + parameterize(actions) + "; ";
+      environment.push_back(decl.name);
+    scope += "environment steps (not weakly fair, not covered by the atomicity "
+             "premise): " + parameterize(environment) + "; ";
   }
   std::vector<std::string> invariants;
   for (const InvariantDecl &invariant : model.invariants)
@@ -92,19 +109,30 @@ std::string scopeOf(const ModelSpec &model, const TlaOptions &options) {
   scope += "fairness: weak fairness WF_vars(step) for every declared operation "
            "step, the runtime's fixed scheduling semantics for all projects and "
            "models (not configurable); ";
-  scope += "ATOMICITY PREMISE: " + atomicityPremise(operations) + ".";
+  scope += "ATOMICITY PREMISE: " +
+           (operations.empty()
+                ? std::string("the model declares no implementation operation, "
+                              "so there is nothing for the atomicity premise to "
+                              "cover")
+                : atomicityPremise(operations)) +
+           ".";
   return scope;
 }
 
 std::vector<std::string> assumptionsOf(const ModelSpec &model,
                                        const TlaOptions &options,
                                        const TemporalTask &task) {
-  std::vector<std::string> operations;
-  for (const OperationDecl &decl : model.operations)
-    operations.push_back(decl.name);
+  std::vector<std::string> operations = implementationOperations(model);
+  std::vector<std::string> environment = environmentSteps(model);
 
   std::vector<std::string> assumptions;
-  assumptions.push_back("atomicity premise: " + atomicityPremise(operations));
+  if (!operations.empty())
+    assumptions.push_back("atomicity premise: " + atomicityPremise(operations));
+  if (!environment.empty())
+    assumptions.push_back(
+        "environment steps (" + parameterize(environment) +
+        ") are part of Next but are not weakly fair: the implementation does "
+        "not perform them, so progress cannot rely on them being scheduled");
   assumptions.push_back(
       "scheduling: weak fairness WF_vars(step) for every declared operation "
       "step is the runtime's fixed semantics, identical for all projects and "
@@ -292,11 +320,18 @@ BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
   // set the model declares, otherwise the checked model is not the declared
   // one.
   if (!task.operations.empty()) {
-    std::vector<std::string> taskOperations = task.operations;
-    std::vector<std::string> modelOperations = declaredOperators;
-    std::sort(taskOperations.begin(), taskOperations.end());
-    std::sort(modelOperations.begin(), modelOperations.end());
-    if (taskOperations != modelOperations) {
+    // The core names a declared operation either by its model symbol or by the
+    // source function it binds; both identify the same declaration.
+    auto known = [&](const std::string &name) {
+      for (const OperationDecl &decl : model.operations)
+        if (decl.name == name || decl.callee == name)
+          return true;
+      return false;
+    };
+    bool matched = task.operations.size() == model.operations.size();
+    for (const std::string &name : task.operations)
+      matched = matched && known(name);
+    if (!matched) {
       Gap gap;
       gap.where = "model @" + model.symbol;
       gap.what = "the task schedules operations (" +
@@ -327,9 +362,7 @@ BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
         obligation.locations.push_back(rangeOf(gap));
       result.obligations.push_back(std::move(obligation));
     }
-    result.proof = ProofFacts{};
-    result.proof->premises = assumptionsOf(model, tlaOptions, task);
-    result.proof->uncovered = result.coverageGaps;
+    result.assumptions = assumptionsOf(model, tlaOptions, task);
     return result;
   }
 
@@ -346,9 +379,7 @@ BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
   }
 
   result.scope = scopeOf(model, tlaOptions);
-  result.proof = ProofFacts{};
-  result.proof->premises = assumptionsOf(model, tlaOptions, task);
-  result.proof->uncovered = result.coverageGaps;
+  result.assumptions = assumptionsOf(model, tlaOptions, task);
 
   // Artifacts first: the result refers to the exact module the checker read.
   std::string safeClaim = task.claimId.empty() ? "task" : task.claimId;
