@@ -66,13 +66,13 @@ class ModelInfo:
     symbol: str
     loc: ir.Loc
     operations: list[str] = field(default_factory=list)
-    goals: list[tuple[str, str]] = field(default_factory=list)
+    goals: list[models.ModelGoal] = field(default_factory=list)
 
     def as_json(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "symbol": self.symbol,
             "operations": list(self.operations),
-            "goals": [{"kind": kind, "name": name} for kind, name in self.goals],
+            "goals": [goal.as_json() for goal in self.goals],
         }
         payload.update(self.loc.as_json())
         return payload

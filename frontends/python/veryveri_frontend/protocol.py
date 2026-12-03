@@ -18,7 +18,7 @@ Wire format
 
 The primary format is the native driver's::
 
-    <command...> <module.mlir> -out <report-dir>
+    <command...> <module.mlir> --out <report-dir>
 
 It writes ``<report-dir>/report.json`` with one claim per observation point
 (``vv.ensure``)::
@@ -155,6 +155,10 @@ class FileReport:
     """All verdicts for one module, or the reason the checker did not answer."""
 
     properties: dict[str, Verdict] = field(default_factory=dict)
+    #: Per-claim verdicts keyed by the core's claim id.  A property aggregates
+    #: its ``ensure`` claims; a model goal *is* one claim, so pytest items for
+    #: models look themselves up here instead of by function prefix.
+    claims: dict[str, Verdict] = field(default_factory=dict)
     tool_error: str | None = None
     command: list[str] = field(default_factory=list)
     stdout: str = ""
@@ -200,7 +204,7 @@ def _run_verify_in(
     module_path = Path(directory) / "module.mlir"
     module_path.write_text(module_text, encoding="utf-8")
     report_dir = Path(directory) / "report"
-    invocation = [*argv, str(module_path), "-out", str(report_dir)]
+    invocation = [*argv, str(module_path), "--out", str(report_dir)]
     try:
         completed = subprocess.run(
             invocation, capture_output=True, text=True, timeout=timeout
@@ -211,7 +215,7 @@ def _run_verify_in(
                 f"VeryVeri core driver not found: {argv[0]}\n"
                 "install/build the native core or point VERYVERI_VERIFY at the "
                 "verification driver (usage: `veryveri-verify <module.mlir> "
-                "-out <report-dir>`)"
+                "--out <report-dir>`)"
             ),
             command=invocation,
         )
@@ -246,9 +250,12 @@ def _run_verify_in(
         return report
     try:
         if isinstance(payload, dict) and "claims" in payload:
-            report.properties = parse_report(payload, property_names)
+            report.properties = parse_report(
+                payload, property_names, claim_map=report.claims
+            )
         else:
             report.properties = parse_payload(payload)
+            report.claims = dict(report.properties)
     except ValueError as error:
         report.tool_error = f"unreadable verification result: {error}"
         return report
@@ -280,25 +287,33 @@ _SEVERITY = {
 }
 
 
-def parse_report(payload: object, property_names: list[str]) -> dict[str, Verdict]:
-    """Parse the native ``report.json`` into one verdict per property."""
+def parse_report(
+    payload: object,
+    property_names: list[str],
+    claim_map: dict[str, Verdict] | None = None,
+) -> dict[str, Verdict]:
+    """Parse the native ``report.json`` into verdicts.
+
+    Returns the per-function aggregate (one verdict per property, worst claim
+    wins).  When ``claims`` is given, every claim is also stored there under its
+    full id, which is what model-goal items select on.
+    """
     if not isinstance(payload, dict) or "claims" not in payload:
         raise ValueError("expected a veryveri.report object with a claims array")
-    claims = payload["claims"]
-    if not isinstance(claims, list):
+    claim_entries = payload["claims"]
+    if not isinstance(claim_entries, list):
         raise ValueError("claims must be an array")
 
     aggregated: dict[str, Verdict] = {}
-    for claim in claims:
+    for claim in claim_entries:
         if not isinstance(claim, dict):
             raise ValueError(f"claim is not an object: {claim!r}")
         claim_id = claim.get("claim_id")
         if not isinstance(claim_id, str) or not claim_id:
             raise ValueError(f"claim without an id: {claim!r}")
-        # `func.func @property` + `#ensureN` is the whole attribution rule.
+        # `func.func @property` + `#ensureN` (or `@model#goal`) is the whole
+        # attribution rule: the name before `#` is the function or model.
         name = claim_id.split("#", 1)[0]
-        if property_names and name not in property_names:
-            continue
         result = _normalise_result(str(claim.get("policy_result", "unknown")))
         location = ""
         if claim.get("file"):
@@ -317,6 +332,10 @@ def parse_report(payload: object, property_names: list[str]) -> dict[str, Verdic
             obligations=tuple(_strings(claim.get("obligations"))),
             gaps=tuple(_strings(claim.get("coverage_gaps"))),
         )
+        if claim_map is not None:
+            claim_map[claim_id] = verdict
+        if property_names and name not in property_names:
+            continue
         previous = aggregated.get(name)
         if previous is None:
             aggregated[name] = verdict

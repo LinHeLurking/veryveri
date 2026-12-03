@@ -129,7 +129,7 @@ import re
 import sys
 
 module = pathlib.Path(sys.argv[1])
-report_dir = pathlib.Path(sys.argv[sys.argv.index("-out") + 1])
+report_dir = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
 report_dir.mkdir(parents=True, exist_ok=True)
 text = module.read_text()
 # One claim per property with an observation point, like the native driver:
@@ -235,7 +235,14 @@ def _pytest(directory: Path, arguments: list[str], verify_command: str | None):
     else:
         environment["VERYVERI_VERIFY"] = verify_command
     return subprocess.run(
-        [sys.executable, "-m", "pytest", *arguments, "-p", "veryveri_frontend.pytest_plugin", "-v"],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            *arguments,
+            *support.plugin_arguments(),
+            "-v",
+        ],
         capture_output=True,
         text=True,
         cwd=directory,

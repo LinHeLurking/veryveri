@@ -13,7 +13,9 @@ license = {text = "Apache-2.0"}
 # imports and the pytest plugin that collects such files, so a project installs
 # one package and gets both entry points.
 [project.entry-points.pytest11]
-veryveri = "veryveri_frontend.pytest_plugin"
+# Named after the module it loads, so passing -p veryveri_frontend.pytest_plugin
+# from a source checkout is the same registration rather than a second one.
+"veryveri_frontend.pytest_plugin" = "veryveri_frontend.pytest_plugin"
 
 [tool.setuptools]
 packages = ["veryveri", "veryveri_frontend"]

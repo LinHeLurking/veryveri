@@ -235,7 +235,11 @@ def test_model_report_lists_operations_and_goals():
     model = payload["models"][0]
     assert model["symbol"] == "request"
     assert model["operations"] == ["accept", "finish"]
-    assert model["goals"] == [{"kind": "temporal:leads_to", "name": "leads_to"}]
+    assert [goal["claim_id"] for goal in model["goals"]] == [
+        "request#temporal-leads_to-leads_to"
+    ]
+    assert model["goals"][0]["kind"] == "temporal"
+    assert model["goals"][0]["temporal_kind"] == "leads_to"
     assert model["file"].endswith("request.verify.py")
 
 

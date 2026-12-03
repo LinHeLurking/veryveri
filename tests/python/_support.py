@@ -95,7 +95,7 @@ def run_verification(module_text: str, extra_arguments: list[str] | None = None)
         module.write_text(module_text, encoding="utf-8")
         report_dir = Path(directory) / "report"
         completed = subprocess.run(
-            [str(VERIFY), str(module), "-out", str(report_dir), *(extra_arguments or [])],
+            [str(VERIFY), str(module), "--out", str(report_dir), *(extra_arguments or [])],
             capture_output=True,
             text=True,
             timeout=300,
@@ -117,6 +117,25 @@ def claims_by_id(report: dict | None) -> dict[str, dict]:
     if not report:
         return {}
     return {claim["claim_id"]: claim for claim in report.get("claims", [])}
+
+
+def plugin_arguments() -> list[str]:
+    """How to load the pytest plugin in this environment.
+
+    Installed distributions expose it through the ``pytest11`` entry point, and
+    passing ``-p`` as well makes pytest refuse the duplicate registration; a
+    source checkout needs the explicit ``-p``.
+    """
+    import importlib.metadata as metadata
+
+    try:
+        entry_points = metadata.entry_points(group="pytest11")
+    except TypeError:  # pragma: no cover - Python < 3.10 metadata API
+        entry_points = metadata.entry_points().get("pytest11", [])
+    for entry_point in entry_points:
+        if "veryveri_frontend.pytest_plugin" in getattr(entry_point, "value", ""):
+            return []
+    return ["-p", "veryveri_frontend.pytest_plugin"]
 
 
 def require_tools(tlc: bool = False) -> None:

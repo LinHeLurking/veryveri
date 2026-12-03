@@ -40,6 +40,34 @@ from .emitter import BodyEmitter, FunctionEmitter
 
 
 @dataclass
+class ModelGoal:
+    """One checkable goal of a model, with the claim id the core will use.
+
+    The id mirrors `tools/veryveri-verify`: one claim per invariant (numbered in
+    body order) and one per temporal goal.  The pytest plugin maps claims to
+    items by this id, so it has to be produced where the declaration order is
+    known instead of being guessed from the report.
+    """
+
+    kind: str  # "invariant" | "temporal"
+    name: str
+    claim_id: str
+    loc: ir.Loc
+    temporal_kind: str = ""
+
+    def as_json(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "kind": self.kind,
+            "name": self.name,
+            "claim_id": self.claim_id,
+        }
+        if self.temporal_kind:
+            payload["temporal_kind"] = self.temporal_kind
+        payload.update(self.loc.as_json())
+        return payload
+
+
+@dataclass
 class ModelLowering:
     """One `vv.model` block plus the operation functions it needs."""
 
@@ -49,7 +77,7 @@ class ModelLowering:
     name: str = ""
     loc: ir.Loc | None = None
     operations: list[str] = field(default_factory=list)
-    goals: list[tuple[str, str]] = field(default_factory=list)
+    goals: list[ModelGoal] = field(default_factory=list)
 
 
 @dataclass
@@ -247,8 +275,26 @@ def lower_model(
             _lower_temporal(project, verify_module, declaration, state, registry, gaps, dsl, owner)
         )
     text = f"vv.model @{owner} : {state.text} {{\n{model.text()}\n}} {loc.mlir()}"
-    goals = [("invariant", declaration.name) for declaration in invariants]
-    goals += [(f"temporal:{declaration.kind}", declaration.name) for declaration in temporals]
+    goals: list[ModelGoal] = []
+    for position, declaration in enumerate(invariants, start=1):
+        goals.append(
+            ModelGoal(
+                kind="invariant",
+                name=declaration.name,
+                claim_id=f"{owner}#invariant{position}-{declaration.name}",
+                loc=declaration.loc,
+            )
+        )
+    for declaration in temporals:
+        goals.append(
+            ModelGoal(
+                kind="temporal",
+                name=declaration.name,
+                claim_id=f"{owner}#temporal-{declaration.name}-{declaration.kind}",
+                loc=declaration.loc,
+                temporal_kind=declaration.kind,
+            )
+        )
     return ModelLowering(
         text=text,
         functions=function_texts,
