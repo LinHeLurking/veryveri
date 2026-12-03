@@ -95,7 +95,9 @@ static void checkResultRoundTrip() {
   result.artifacts.push_back({"theorem", "artifacts/withdraw.lean", "sha256:1"});
   result.proof = ProofFacts{"withdraw_ensure_1", {"propext"}, {"h_domain"}, {}};
   result.coverageGaps = {"exceptional exits"};
-  result.trustedScopes = {"native_bridge.py:84"};
+  result.trustedScopes.push_back(
+      {"native_bridge.py:84", "ensure normalized(result)", "approved",
+       "sha256:scope", "native code"});
   result.obligations.push_back(
       Obligation{"result >= 0", {{"ledger.py", 20, 3, 20, 9}}, "no case"});
 

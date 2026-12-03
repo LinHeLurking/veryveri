@@ -20,6 +20,7 @@
 #ifndef VERYVERI_BACKENDS_LEAN_TRANSLATE_H
 #define VERYVERI_BACKENDS_LEAN_TRANSLATE_H
 
+#include "core/verification/Result.h"
 #include "core/verification/Task.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -128,7 +129,7 @@ struct ClaimModel {
   std::vector<std::string> functionDefNames;
   std::vector<Obligation> obligations;
   std::vector<Gap> gaps;
-  std::vector<std::string> trustedScopes;
+  std::vector<::veryveri::verification::TrustedScope> trustedScopes;
   std::vector<std::string> assumptions;
   std::string scope;
   std::vector<Param> params;

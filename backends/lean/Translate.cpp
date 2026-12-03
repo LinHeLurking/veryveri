@@ -661,7 +661,7 @@ struct OpState {
   std::vector<std::string> recordDecls;
   std::vector<Gap> gaps;
   std::vector<PendingObligation> obligations;
-  std::vector<std::string> trustedScopes;
+  std::vector<::veryveri::verification::TrustedScope> trustedScopes;
   std::vector<std::string> assumptions;
   std::vector<std::string> callStack;
   std::string paramDecls; // "(x0 : Int) (x1 : Bool)"
@@ -1600,13 +1600,14 @@ bool Compiler::compileOp(Operation *op) {
   if (isa<ObserveOp>(op) || isa<EnsureOp>(op))
     return true;
   if (auto trust = dyn_cast<TrustScopeOp>(op)) {
-    std::string entry = "trusted scope at " + sourceLocOf(loc).str() +
-                        ": reason=\"" + trust.getReason().str() +
-                        "\" audit_status=\"" + trust.getAuditStatus().str() +
-                        "\"";
+    ::veryveri::verification::TrustedScope entry;
+    entry.location = sourceLocOf(loc).str();
+    entry.reason = trust.getReason().str();
+    entry.auditStatus = trust.getAuditStatus().str();
     if (auto digest = trust.getAuditDigest())
-      entry += " audit_digest=\"" + digest->str() + "\"";
-    st.trustedScopes.push_back(entry);
+      entry.digest = digest->str();
+    entry.contract = trust.getReason().str();
+    st.trustedScopes.push_back(std::move(entry));
     return true;
   }
 
