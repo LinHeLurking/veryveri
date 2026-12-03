@@ -64,6 +64,11 @@ struct GuardResult {
   /// unsupported construct was met.
   bool confirmed = false;
   std::vector<GuardFinding> findings;
+  /// Definedness conditions of the function's own arithmetic (division by
+  /// zero, signed overflow).  They are not interface contracts, so a guard
+  /// does not discharge them and they do not lower the level by themselves;
+  /// they are stated as premises of the result, with their locations.
+  std::vector<std::string> domainObligations;
   std::vector<std::string> gaps;
 };
 

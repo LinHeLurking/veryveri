@@ -336,6 +336,8 @@ static BackendResult analyzeRuntimeGuards(ModuleOp module, const Claim &claim) {
 
   for (const std::string &gap : guards.gaps)
     result.coverageGaps.push_back("path not analysed: " + gap);
+  for (const std::string &obligation : guards.domainObligations)
+    result.assumptions.push_back(obligation);
 
   bool ownConfirmed = false;
   bool entryConfirmed = true;

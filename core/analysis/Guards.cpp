@@ -220,8 +220,28 @@ GuardResult veryveri::analysis::analyzeGuards(FuncOp function) {
   SmallVector<Operation *> entryClauses;
   SmallVector<Operation *> exitClauses;
   function.walk([&](Operation *operation) {
-    if (auto require = dyn_cast<RequireOp>(operation))
+    if (auto require = dyn_cast<RequireOp>(operation)) {
+      // A definedness condition belongs to the operation that needs it (a
+      // division's divisor, an addition's overflow bound), not to the
+      // interface: it is reported as a premise, not turned into a caller
+      // obligation a guard would have to establish.
+      if (require->getAttrOfType<StringAttr>("vv.kind") ==
+          StringAttr::get(operation->getContext(), "domain")) {
+        SourceRange range = rangeOf(require);
+        std::string text = "definedness: ";
+        if (auto reason = require->getAttrOfType<StringAttr>("vv.reason"))
+          text += reason.getValue().str();
+        else
+          text += "an operation on this path requires a condition";
+        if (!range.file.empty())
+          text += " (" + range.file + ":" + std::to_string(range.startLine) +
+                  ")";
+        text += " — not discharged by an interface guard";
+        result.domainObligations.push_back(text);
+        return;
+      }
       entryClauses.push_back(require);
+    }
     else if (auto ensure = dyn_cast<EnsureOp>(operation)) {
       StringRef on = ensure.getOn();
       if (on == "return" || on == "exit")

@@ -226,6 +226,32 @@ static void checkLoggingEntryWithGoodExit() {
   CHECK(result.findings[1].verdict == GuardVerdict::Confirmed);
 }
 
+static void checkDomainObligationIsAPremiseNotAClause() {
+  // A definedness condition (division by zero here) is not an interface
+  // contract: a guard does not discharge it, and it must not block the level by
+  // pretending to be a clause the caller has to guarantee.
+  GuardResult result = analyze(R"mlir(
+    func.func @f(%a: !vv.int, %b: !vv.int) -> !vv.int {
+      %z = vv.int.const 0
+      %ge = vv.cmp %a, %z {predicate = "sge"} : !vv.int, !vv.int
+      vv.require %ge
+      vv.guard %ge {kind = "entry", failure = "raise"}
+      %nonzero = vv.cmp %b, %z {predicate = "ne"} : !vv.int, !vv.int
+      vv.require %nonzero {vv.kind = "domain", vv.reason = "divisor is nonzero"}
+      %q = vv.div %a, %b : !vv.int
+      %ok = vv.cmp %q, %z {predicate = "sge"} : !vv.int, !vv.int
+      vv.ensure %ok result %q : !vv.int
+      vv.guard %ok {kind = "exit", failure = "raise"}
+      return %q : !vv.int
+    }
+  )mlir");
+  CHECK(confirmed(result));
+  CHECK(result.domainObligations.size() == 1);
+  CHECK(result.domainObligations[0].find("divisor is nonzero") !=
+        std::string::npos);
+  CHECK(result.findings.size() == 2);
+}
+
 int main() {
   checkFullyGuarded();
   checkMissingEntryGuard();
@@ -236,6 +262,7 @@ int main() {
   checkConjunctionIsStronger();
   checkEffectBeforeGuardIsNotEvidence();
   checkLoggingEntryWithGoodExit();
+  checkDomainObligationIsAPremiseNotAClause();
   if (failures) {
     llvm::errs() << failures << " guard check(s) failed\n";
     return 1;
