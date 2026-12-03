@@ -525,6 +525,29 @@ CASES_LIST = [
         "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['native.risky'], 'obligations': [{'line': 5, 'column': 10}]},
     },
     {
+        "name": "switch-symbolic-keeps-all-paths",
+        "module": "switch-symbolic.mlir",
+        "task": task("sym_caller#ensure1", "sw.c", 14, 3, function="sym_caller"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "paths": {
+                "count": 3,
+                "verdicts": ["proved", "proved", "proved"],
+            },
+        },
+    },
+    {
+        "name": "switch-constant-selects-one-path",
+        "module": "switch-constant.mlir",
+        "task": task("const_caller#ensure1", "sw.c", 14, 3, function="const_caller"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "paths": {"count": 0},
+        },
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),

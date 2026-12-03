@@ -773,10 +773,92 @@ def check_sequences(frontend) -> list[str]:
     return notes
 
 
+def check_strings(frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile('strings/strings.cpp')
+
+    # A message built from a literal, an integer and a literal.
+    describe = function_body(module, 'describe_amount')
+    require_in('vv.string.const "amount "', describe, 'the prefix literal')
+    require_in('vv.string.of_int', describe, 'the integer rendered as text')
+    require_in('vv.string.concat', describe, 'the concatenation')
+    require(describe.count("vv.string.concat") == 2,
+            "expected two concatenations: " +
+            str(describe.count("vv.string.concat")))
+    require_in('vv.string.const " was reached"', describe, 'the suffix literal')
+    require(': !vv.string, !vv.string -> !vv.string' in describe,
+            'the concatenation does not relate two strings to a string')
+
+    # The built message compared with a literal through the string value.
+    matches = function_body(module, 'matches')
+    require_in('vv.call @describe_amount(', matches, 'the call building the message')
+    require_in('{predicate = "eq"} : !vv.string, !vv.string', matches,
+               'string comparison of the message and the literal')
+
+    # empty()/size() are the length of the value.
+    require_in('vv.len ', function_body(module, 'blank'), 'the emptiness test')
+    require_in('vv.len ', function_body(module, 'length'), 'the length')
+
+    # Nothing in this fixture is opaque or approximated.
+    require('vv.opaque' not in module, 'a string type became opaque')
+    require('vv.unsupported' not in module,
+            'a construct in the string fixture became a gap: ' + stderr)
+
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+    notes.append('concat/of_int/len/cmp on !vv.string, no gap, no opaque type')
+    return notes
+
+
+def check_shortcircuit(frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile('shortcircuit/shortcircuit.cpp')
+
+    # `a || b` must be `a ? true : b`: the constant belongs in the then-region.
+    body = function_body(module, 'f')
+    then_region = body[body.index('scf.if'):]
+    then_region = then_region[:then_region.index('} else {')]
+    require('arith.constant true' in then_region,
+            'the `||` then-region must yield true: ' + then_region)
+    else_region = body[body.index('} else {'):]
+    require('predicate = "sgt"' in else_region,
+            'the `||` else-region must evaluate the right operand: ' + else_region)
+    require('arith.constant false' not in then_region,
+            'the `||` then-region must not yield false')
+
+    # `a && b` keeps the mirror shape: right operand in then, false in else.
+    conjunction = function_body(module, 'g')
+    and_then = conjunction[conjunction.index('scf.if'):]
+    and_then = and_then[:and_then.index('} else {')]
+    require('predicate = "sgt"' in and_then,
+            'the `&&` then-region must evaluate the right operand: ' + and_then)
+    and_else = conjunction[conjunction.index('} else {'):]
+    require('arith.constant false' in and_else,
+            'the `&&` else-region must yield false: ' + and_else)
+
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+
+    # The truth tables, proved by the Lean backend: a swapped side is a wrong
+    # value, not merely a missing proof.
+    claims = lean_claims(frontend, frontend.last_module_path, 'shortcircuit')
+    require(len(claims) == 19, 'expected 19 claims, found ' + str(len(claims)))
+    for claim_id, claim in sorted(claims.items()):
+        require(claim['policy_result'] == 'satisfied',
+                claim_id + ' is ' + claim['policy_result'] + ': '
+                + str(claim['obligations']))
+        require(claim['effective_level'] == 'proved',
+                claim_id + ' effective level is ' + str(claim['effective_level']))
+    notes.append('19 truth-table claims proved (||, &&, !, both chains)')
+    return notes
+
+
 CHECKS = {
     "withdraw": check_withdraw,
     "reject": check_reject,
     "sequences": check_sequences,
+    "strings": check_strings,
+    "shortcircuit": check_shortcircuit,
     "switch": check_switch,
     "separate": check_separate,
     "guards": check_guards,

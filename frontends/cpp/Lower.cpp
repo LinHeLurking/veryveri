@@ -2059,20 +2059,35 @@ Value Lowerer::logical(BinaryOperator *expression_, Loc loc) {
   Value left = asBool(this->expression(expression_->getLHS()),
                       locOfExpr(expression_->getLHS()), "left operand");
   // Short-circuiting is part of the semantics: the right-hand side only runs on
-  // the path that evaluates it in C++, so it lives in a region.
+  // the path that evaluates it in C++.  The constant sits on the side where the
+  // source stops evaluating:
+  //   `a && b`  is  `a ? b : false`
+  //   `a || b`  is  `a ? true : b`
+  // Getting the sides the wrong way round turns `||` into `!a || b`, a wrong
+  // verdict produced by the frontend rather than by a checker.
   std::string result = emitter_->openValueRegion(
       "scf.if " + left.ssa + " -> (i1)");
   {
-    pushScope();
-    Value right = asBool(this->expression(expression_->getRHS()),
-                         locOfExpr(expression_->getRHS()), "right operand");
-    popScope();
-    emitter_->op("scf.yield " + right.ssa + " : i1 " + loc.mlir());
-    emitter_->openElse();
-    pushScope();
-    Value constant = boolConstant(!isAnd, loc);
-    emitter_->op("scf.yield " + constant.ssa + " : i1 " + loc.mlir());
-    popScope();
+    auto yieldRight = [&]() {
+      pushScope();
+      Value right = asBool(this->expression(expression_->getRHS()),
+                           locOfExpr(expression_->getRHS()), "right operand");
+      popScope();
+      emitter_->op("scf.yield " + right.ssa + " : i1 " + loc.mlir());
+    };
+    auto yieldConstant = [&](bool value) {
+      Value constant = boolConstant(value, loc);
+      emitter_->op("scf.yield " + constant.ssa + " : i1 " + loc.mlir());
+    };
+    if (isAnd) {
+      yieldRight();
+      emitter_->openElse();
+      yieldConstant(false);
+    } else {
+      yieldConstant(true);
+      emitter_->openElse();
+      yieldRight();
+    }
     emitter_->closeRegion(loc);
   }
   return Value{result, VVType::boolType()};
@@ -2198,8 +2213,40 @@ Value Lowerer::operatorCall(CXXOperatorCallExpr *call, Loc loc) {
     return gapValue(VVType::boolType(), operatorLoc,
                     "comparison operator outside the analysed slice");
   }
-  if (symbol == "+" || symbol == "-" || symbol == "*" || symbol == "/" ||
-      symbol == "%") {
+  if (symbol == "+") {
+    // `std::string a = x + y;`: a string plus a string, or a string plus the
+    // literal C++ decays into `const char *`.  Anything else is a gap.
+    auto stringOperand = [this, operatorLoc](Value &value, Expr *operand) {
+      if (value.valid() && value.type.isString())
+        return;
+      Expr *stripped = peel(operand);
+      while (auto *implicit = dyn_cast_or_null<ImplicitCastExpr>(stripped))
+        stripped = peel(implicit->getSubExpr());
+      if (const auto *literal = dyn_cast_or_null<StringLiteral>(stripped))
+        value = stringConstant(literal->getString(), operatorLoc);
+    };
+    stringOperand(left, const_cast<Expr *>(call->getArg(0)));
+    stringOperand(right, const_cast<Expr *>(call->getArg(1)));
+    if (left.valid() && right.valid() && left.type.isString() &&
+        right.type.isString()) {
+      const std::string key = "concat " + left.ssa + " " + right.ssa;
+      Value hit;
+      if (cached(key, &hit))
+        return hit;
+      Value value{emitter_->ssa("vv.string.concat " + left.ssa + ", " +
+                                right.ssa + " : !vv.string, !vv.string -> " +
+                                "!vv.string " + operatorLoc.mlir()),
+                  VVType::stringType()};
+      remember(key, value);
+      return value;
+    }
+    if (left.valid() && right.valid() &&
+        (left.type.isString() || right.type.isString()))
+      return gapValue(VVType::stringType(), operatorLoc,
+                      "concatenation of " + left.type.text + " and " +
+                          right.type.text + " is not modelled");
+  }
+  if (symbol == "-" || symbol == "*" || symbol == "/" || symbol == "%") {
     if (left.valid() && right.valid() && left.type.isInt() && right.type.isInt()) {
       BinaryOperator::Opcode opcode = symbol == "+"   ? BO_Add
                                       : symbol == "-" ? BO_Sub
@@ -2231,6 +2278,9 @@ Value Lowerer::operatorCall(CXXOperatorCallExpr *call, Loc loc) {
 }
 
 Value Lowerer::construct(Expr *source, const VVType &record, Loc loc) {
+  // A functional cast (`std::string("x")`) and the temporary it binds arrive as
+  // wrappers around the constructor, so look through them before deciding.
+  source = peel(source);
   if (record.isString()) {
     // `std::string s = "active";` is a construction in C++ but a literal in the
     // shared IR: the value is immutable either way.
@@ -2526,6 +2576,29 @@ Value Lowerer::memberCall(CXXMemberCallExpr *callExpression, Loc loc) {
   const VVType objectType =
       types_.map(object->getType().getNonReferenceType().getUnqualifiedType()).type;
 
+  // A conversion to a modelled string type (`std::string` where a `string_view`
+  // is expected) materialises nothing: the value is already that string.
+  if (isa<CXXConversionDecl>(method) && callExpression->getNumArgs() == 0) {
+    const VVType target =
+        types_.map(callExpression->getType().getCanonicalType()).type;
+    if (target.isString() && objectType.isString()) {
+      Value view = expression(object);
+      if (view.valid() && view.type.isString())
+        return view;
+    }
+  }
+
+  // `llvm::StringRef::str()` materialises a `std::string` from a view: when the
+  // view is a modelled string the value is already there.
+  if (objectType.isString() && callExpression->getNumArgs() == 0 &&
+      name == "str") {
+    Value view = expression(object);
+    if (view.valid() && view.type.isString())
+      return view;
+    return gapValue(VVType::stringType(), loc,
+                    "`str()` on a value that is not a modelled string");
+  }
+
   // `v.empty()`, `v.size()`, `s.empty()`, `s.length()`: the length of a value.
   if ((objectType.isSeq() || objectType.isString()) &&
       callExpression->getNumArgs() == 0 &&
@@ -2602,6 +2675,20 @@ Value Lowerer::call(CallExpr *callExpression, Loc loc) {
   if (const auto *method = dyn_cast_or_null<CXXMethodDecl>(callee)) {
     if (!method->isStatic())
       return opaqueCall(method, callExpression, loc);
+  }
+  // `std::to_string(n)` is the decimal spelling of an integer.
+  if (callee && callee->getName() == "to_string" &&
+      callExpression->getNumArgs() == 1 && callee->isInStdNamespace()) {
+    Value argument = expression(callExpression->getArg(0));
+    if (argument.valid() && argument.type.isInt())
+      return Value{emitter_->ssa("vv.string.of_int " + argument.ssa +
+                                 " : !vv.int -> !vv.string " + loc.mlir()),
+                   VVType::stringType()};
+    return gapValue(VVType::stringType(), loc,
+                    "`std::to_string` of " +
+                        (argument.valid() ? argument.type.text
+                                          : std::string("an untracked value")) +
+                        " is not modelled");
   }
   if (isDSL(callee, "require"))
     return dslRequire(callExpression, loc, /*onReject=*/false);

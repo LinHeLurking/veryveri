@@ -114,7 +114,10 @@ covers the contract, not the analysis.
 | --- | --- |
 | `bool` | `i1` |
 | `char`/`short`/`int`/`long`/`long long` (signed) | `!vv.int` + a signed-overflow domain obligation |
-| `std::string`, `std::string_view` | `!vv.string` |
+| `std::string`, `std::string_view`, `llvm::StringRef` | `!vv.string` |
+| `a + b` on strings, `std::to_string(n)` | `vv.string.concat`, `vv.string.of_int` |
+| `s.empty()` / `s.size()` / `s.length()` | `vv.len %s` compared with 0 / `vv.len %s` |
+| `StringRef::str()`, `std::string` → `string_view` | the same value (identity) |
 | a struct/class of supported fields, no bases | `!vv.record<...>` (a value: writing a field rebuilds the record) |
 | `std::vector<T>` (T modelled) | `!vv.seq<T>` — `.empty()`/`.size()` → `vv.len`, `.push_back`/`.emplace_back` → `vv.seq.append` + rebind |
 | `for (T x : seq)` with one carried value and no early exit | `vv.fold` (the body is the fold region; branches inside become `scf.if` yielding the accumulator) |
@@ -124,6 +127,9 @@ covers the contract, not the analysis.
 | `enum` | `!vv.int` (its enumerators are constants) |
 | `+ - * / %`, comparisons, `&&`, `||`, `!`, `?:`, `=`/`+=`/… | `vv.add/sub/mul/div/rem`, `vv.cmp` with keyword predicates, `scf.if` for value joins |
 | `if`/`return` | `cf.cond_br`/`cf.br` with joined variables as block arguments |
+| `a && b` / `a \|\| b` | `scf.if`: `a ? b : false` / `a ? true : b` — the constant sits on the side where the source stops evaluating |
+| `a ? b : c` | `scf.if` with `b` in the then-region and `c` in the else-region |
+| `!x` | `arith.xori %x, true` (over any boolean, including a chain result) |
 | `switch` over an integral or enum value | one comparison per label, one block per label group, `break` → the join, no `break` → the next group (C++ fall-through) |
 | `llvm_unreachable`/`__builtin_unreachable` | `vv.assume` "this path is unreachable" + a stated place-holder, recorded as an assumption |
 | calls to analysed functions | `vv.call`, with the callee lowered in the same module |
@@ -169,8 +175,8 @@ $ ctest -R vv-cpp --output-on-failure
 * A range-based `for` becomes a fold only when it carries one value and never
   leaves early; a loop with `break`/`continue`/`return`/a mutable member call is
   a located gap (`gate()`'s `trustedScopes` loop with its early `return`).
-* String concatenation (`std::operator+`, `StringRef::str`, `std::to_string`) is
-  still a gap, which is what keeps `gate()`'s diagnostic messages unmodelled.
+* String *formatting* (`printf`-style, `ostream <<`, `std::format`) is a located
+  gap; concatenation, `std::to_string` and views are modelled as values.
 * Default member initialisers: `GateInput input;` on a struct such as
   `core/evidence/Evidence.h` needs them, plus an empty-sequence value.
 * A callee whose definition is in another translation unit is lowered when that

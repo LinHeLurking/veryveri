@@ -287,6 +287,12 @@ MappedType TypeMapper::mapRecord(RecordDecl *record, unsigned depth) {
   // the design uses string statuses and identifiers in both frontends and
   // `!vv.string` has the same immutable meaning.
   const std::string qualified = record->getQualifiedNameAsString();
+  // `llvm::StringRef` is a view over characters, exactly like `string_view`;
+  // the core models strings as immutable values, so the view is the value.
+  if (llvm::StringRef(qualified) == "llvm::StringRef") {
+    mapped.type = VVType::stringType();
+    return mapped;
+  }
   if (llvm::StringRef(qualified).contains("basic_string") ||
       llvm::StringRef(qualified).contains("string_view")) {
     mapped.type = VVType::stringType();

@@ -238,14 +238,34 @@ struct EvalNode {
   /// The value of a closed boolean expression, when the term is a literal.
   /// Used to recognize `vv.assume %false`, the source's `llvm_unreachable`
   /// marker, and drop that path instead of treating it as a free assumption.
-  virtual std::optional<bool> constantBool() const { return std::nullopt; }
+  virtual std::optional<bool> constantBool() const {
+    if (!isClosed())
+      return std::nullopt;
+    ConcreteValue value = run();
+    if (!value.defined || value.kind != ConcreteValue::Kind::Bool)
+      return std::nullopt;
+    return value.b;
+  }
   /// The value of a closed integer expression, when the term is a literal.
-  virtual std::optional<__int128> constantInt() const { return std::nullopt; }
+  virtual std::optional<__int128> constantInt() const {
+    if (!isClosed())
+      return std::nullopt;
+    ConcreteValue value = run();
+    if (!value.defined || value.kind != ConcreteValue::Kind::Int)
+      return std::nullopt;
+    return value.i;
+  }
+  /// True when the expression reads no parameter and no fold binder, so its
+  /// value is fixed regardless of the input.  Constant folding and path
+  /// refutation are exactly "closed and evaluated"; anything that reads an
+  /// input stays symbolic and its gap is reported.
+  virtual bool isClosed() const { return true; }
 };
 
 struct VarNode : EvalNode {
   unsigned index;
   explicit VarNode(unsigned index) : index(index) {}
+  bool isClosed() const override { return false; }
   ConcreteValue run() const override {
     if (!gCurrentArgs || index >= gCurrentArgs->size())
       return ConcreteValue{};
@@ -301,6 +321,7 @@ struct BinNode : EvalNode {
           std::shared_ptr<EvalNode> rhs, SourceLoc loc, bool truncate)
       : kind(kind), lhs(std::move(lhs)), rhs(std::move(rhs)),
         loc(std::move(loc)), truncate(truncate) {}
+  bool isClosed() const override { return lhs->isClosed() && rhs->isClosed(); }
 
   ConcreteValue run() const override {
     ConcreteValue a = lhs->run();
@@ -363,22 +384,7 @@ struct CmpNode : EvalNode {
           std::shared_ptr<EvalNode> rhs, bool strings)
       : kind(kind), lhs(std::move(lhs)), rhs(std::move(rhs)),
         strings(strings) {}
-
-  std::optional<bool> constantBool() const override {
-    std::optional<__int128> l = lhs->constantInt();
-    std::optional<__int128> r = rhs->constantInt();
-    if (strings || !l || !r)
-      return std::nullopt;
-    switch (kind) {
-    case CmpKind::Eq: return *l == *r;
-    case CmpKind::Ne: return *l != *r;
-    case CmpKind::Lt: return *l < *r;
-    case CmpKind::Le: return *l <= *r;
-    case CmpKind::Gt: return *l > *r;
-    case CmpKind::Ge: return *l >= *r;
-    }
-    return std::nullopt;
-  }
+  bool isClosed() const override { return lhs->isClosed() && rhs->isClosed(); }
 
   static bool equalFields(const ConcreteValue &a, const ConcreteValue &b) {
     if (a.fields.size() != b.fields.size())
@@ -512,6 +518,7 @@ struct LogicNode : EvalNode {
   LogicNode(bool isAnd, std::shared_ptr<EvalNode> lhs,
             std::shared_ptr<EvalNode> rhs)
       : isAnd(isAnd), lhs(std::move(lhs)), rhs(std::move(rhs)) {}
+  bool isClosed() const override { return lhs->isClosed() && rhs->isClosed(); }
   ConcreteValue run() const override {
     ConcreteValue a = lhs->run();
     if (!a.defined)
@@ -536,6 +543,7 @@ struct LogicNode : EvalNode {
 struct NotNode : EvalNode {
   std::shared_ptr<EvalNode> value;
   explicit NotNode(std::shared_ptr<EvalNode> value) : value(std::move(value)) {}
+  bool isClosed() const override { return value->isClosed(); }
   ConcreteValue run() const override {
     ConcreteValue a = value->run();
     if (!a.defined)
@@ -557,6 +565,7 @@ struct FieldNode : EvalNode {
   std::string field;
   FieldNode(std::shared_ptr<EvalNode> record, std::string field)
       : record(std::move(record)), field(std::move(field)) {}
+  bool isClosed() const override { return record->isClosed(); }
   ConcreteValue run() const override {
     ConcreteValue value = record->run();
     if (!value.defined)
@@ -573,6 +582,12 @@ struct FieldNode : EvalNode {
 
 struct RecordNode : EvalNode {
   std::vector<std::pair<std::string, std::shared_ptr<EvalNode>>> fields;
+  bool isClosed() const override {
+    for (const auto &field : fields)
+      if (!field.second->isClosed())
+        return false;
+    return true;
+  }
   ConcreteValue run() const override {
     ConcreteValue result;
     result.kind = ConcreteValue::Kind::Record;
@@ -597,6 +612,9 @@ struct SeqEmptyNode : EvalNode {
 struct SeqAppendNode : EvalNode {
   std::shared_ptr<EvalNode> sequence;
   std::shared_ptr<EvalNode> element;
+  bool isClosed() const override {
+    return sequence->isClosed() && element->isClosed();
+  }
   SeqAppendNode(std::shared_ptr<EvalNode> sequence, std::shared_ptr<EvalNode> element)
       : sequence(std::move(sequence)), element(std::move(element)) {}
   ConcreteValue run() const override {
@@ -613,6 +631,7 @@ struct SeqAppendNode : EvalNode {
 
 struct SeqLenNode : EvalNode {
   std::shared_ptr<EvalNode> sequence;
+  bool isClosed() const override { return sequence->isClosed(); }
   explicit SeqLenNode(std::shared_ptr<EvalNode> sequence) : sequence(std::move(sequence)) {}
   ConcreteValue run() const override {
     ConcreteValue value = sequence->run();
@@ -629,6 +648,8 @@ struct CellNode : EvalNode {
   std::shared_ptr<ConcreteValue> cell;
   explicit CellNode(std::shared_ptr<ConcreteValue> cell) : cell(std::move(cell)) {}
   ConcreteValue run() const override { return *cell; }
+  // A fold binder: its value depends on the sequence, not on the input.
+  bool isClosed() const override { return false; }
 };
 
 /// Left fold over a finite sequence; the body reads the element and the
@@ -639,6 +660,9 @@ struct FoldNode : EvalNode {
   std::shared_ptr<EvalNode> body;
   std::shared_ptr<ConcreteValue> elementCell;
   std::shared_ptr<ConcreteValue> accCell;
+  bool isClosed() const override {
+    return sequence->isClosed() && init->isClosed();
+  }
   ConcreteValue run() const override {
     ConcreteValue items = sequence->run();
     if (!items.defined)
@@ -661,6 +685,9 @@ struct IteNode : EvalNode {
   std::shared_ptr<EvalNode> cond;
   std::shared_ptr<EvalNode> thenValue;
   std::shared_ptr<EvalNode> elseValue;
+  bool isClosed() const override {
+    return cond->isClosed() && thenValue->isClosed() && elseValue->isClosed();
+  }
   IteNode(std::shared_ptr<EvalNode> cond, std::shared_ptr<EvalNode> thenValue,
           std::shared_ptr<EvalNode> elseValue)
       : cond(std::move(cond)), thenValue(std::move(thenValue)),
@@ -718,6 +745,7 @@ struct XorNode : EvalNode {
   std::shared_ptr<EvalNode> rhs;
   XorNode(std::shared_ptr<EvalNode> lhs, std::shared_ptr<EvalNode> rhs)
       : lhs(std::move(lhs)), rhs(std::move(rhs)) {}
+  bool isClosed() const override { return lhs->isClosed() && rhs->isClosed(); }
   ConcreteValue run() const override {
     ConcreteValue a = lhs->run();
     if (!a.defined)
@@ -882,24 +910,23 @@ LeanTypePtr OpState::typeOf(Type type, Location loc) {
 /// slice.  A region-bearing operation contributes its whole body: its value is
 /// defined by the region's yields.
 void collectSlice(Value root, llvm::DenseSet<Operation *> &slice) {
-  llvm::SmallVector<Value> worklist;
-  worklist.push_back(root);
+  llvm::SmallVector<Operation *> worklist;
+  auto add = [&](Operation *op) {
+    if (op && slice.insert(op).second)
+      worklist.push_back(op);
+  };
+  add(root.getDefiningOp());
   while (!worklist.empty()) {
-    Value value = worklist.pop_back_val();
-    Operation *definition = value.getDefiningOp();
-    if (!definition)
-      continue; // function argument
-    if (!slice.insert(definition).second)
-      continue;
-    for (Value operand : definition->getOperands())
-      worklist.push_back(operand);
-    for (Region &region : definition->getRegions())
+    Operation *current = worklist.pop_back_val();
+    for (Value operand : current->getOperands())
+      add(operand.getDefiningOp());
+    // Nested regions are scanned recursively: an operation reachable only as a
+    // nested op must still have its own regions collected, otherwise a `vv.cmp`
+    // inside a nested `scf.if` looks unmodelled.
+    for (Region &region : current->getRegions())
       for (Block &block : region)
-        for (Operation &nested : block) {
-          slice.insert(&nested);
-          for (Value operand : nested.getOperands())
-            worklist.push_back(operand);
-        }
+        for (Operation &nested : block)
+          add(&nested);
   }
 }
 
@@ -1810,6 +1837,18 @@ bool Compiler::compileOp(Operation *op) {
     Term sequence, init;
     if (!termFor(fold.getSequence(), &sequence) || !termFor(fold.getInit(), &init))
       return false;
+    // A fold over a literally empty sequence is its initial value: the body
+    // never runs, so it is not compiled and cannot contribute a gap or a path.
+    if (sequence.eval && sequence.eval->isClosed()) {
+      ConcreteValue items = sequence.eval->run();
+      if (items.defined && items.kind == ConcreteValue::Kind::Seq &&
+          items.elements.empty()) {
+        env[op->getResult(0)] =
+            makeTerm(st.typeOf(fold.getResult().getType(), loc), init.expr, "",
+                     init.eval);
+        return true;
+      }
+    }
     if (!fold.getBody().hasOneBlock())
       return fail(loc, "`vv.fold` body with several blocks is not modelled");
     Block &body = fold.getBody().front();

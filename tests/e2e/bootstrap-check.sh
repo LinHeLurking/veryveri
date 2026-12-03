@@ -49,7 +49,7 @@ EOF
 "$driver" "$work/module.mlir" --out "$work/report" \
   --logic-backend "$backend" --target proved || true
 
-python3 - "$work/report/report.json" <<'CHECK'
+python3 - "$work/report/report.json" "$work/frontend.log" <<'CHECK'
 import json, pathlib, sys
 
 report = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -72,21 +72,17 @@ for ordering in claims[:2]:
     assert ordering["coverage_gaps"] == [], ordering
     assert not ordering["obligations"], ordering
 
-# A claim that did not reach a conclusion must name what is missing and where;
-# silence is the failure mode this whole design refuses.  The gate is blocked
-# today by the diagnostic-message branch of `gate()` (string concatenation and
-# an early-return loop), which the frontend records as located gaps.
+# The gate property is proved too: its inputs are constants, so the branches
+# that build a diagnostic, consult the trust policy or downgrade are not paths
+# to this claim.  What is not modelled must still be visible in the frontend's
+# own record: the early-return loop over trusted scopes is a gap at its source
+# line, even though it is unreachable from this claim.
 gate = claims[2]
-assert gate["policy_result"] != "satisfied", gate
-gate_text = " ".join(gate["obligations"] + gate["coverage_gaps"])
-assert gate_text.strip(), gate
-assert "Evidence.cpp:" in gate_text, gate
-# The paths that do not reach those constructs are already decided: the helper
-# returns early on a counterexample or a tool error, and both are proved.
-paths = gate["paths"]
-assert paths, gate
-assert sum(1 for path in paths if path["verdict"] == "proved") >= 2, paths
-assert any(path["verdict"] != "proved" for path in paths), paths
+assert gate["policy_result"] == "satisfied", gate
+assert gate["effective_level"] == "proved", gate
+assert gate["target_level"] == "proved", gate
+log = pathlib.Path(sys.argv[2]).read_text() if len(sys.argv) > 2 else ""
+assert "Evidence.cpp:78" in log, log[-400:]
 
-print("bootstrap checks passed: ordering proved, gate gap located")
+print("bootstrap checks passed: ordering and gate proved; unmodelled loop still recorded")
 CHECK
