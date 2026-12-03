@@ -1,3 +1,6 @@
+# TLC backend acceptance tests; they guard on the veryveri-tlc target.
+add_subdirectory(tlc)
+
 # Round-trip and verifier tests for the shared IR.
 add_test(NAME vv-ir-roundtrip
   COMMAND bash -c "$<TARGET_FILE:veryveri-opt> ${CMAKE_CURRENT_SOURCE_DIR}/ir/contracts.mlir | $<TARGET_FILE:veryveri-opt> -o /dev/null")

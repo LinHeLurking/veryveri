@@ -1,0 +1,47 @@
+{
+  "schema": "veryveri.task",
+  "version": 1,
+  "kind": "temporal",
+  "claim_id": "large#SumNonNegative-timeout",
+  "source_digest": "fnv1a64:0",
+  "module_digest": "fnv1a64:0",
+  "origin": {
+    "file": "models/large.mlir",
+    "start": {
+      "line": 1,
+      "column": 1
+    },
+    "end": {
+      "line": 1,
+      "column": 1
+    }
+  },
+  "domain": "",
+  "exit": "return",
+  "dependencies": [],
+  "limits": {
+    "timeout_ms": 500,
+    "max_states": 100000000,
+    "max_depth": 100000
+  },
+  "temporal": {
+    "model": "@large",
+    "initial": "",
+    "operations": [
+      "inc_a",
+      "dec_a",
+      "inc_b",
+      "dec_b",
+      "inc_c",
+      "dec_c",
+      "inc_d",
+      "dec_d"
+    ],
+    "environment_actions": [],
+    "property": "SumNonNegative",
+    "bounds": {
+      "lower": -8,
+      "upper": 8
+    }
+  }
+}

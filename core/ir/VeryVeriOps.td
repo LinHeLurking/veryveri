@@ -304,8 +304,10 @@ def VeryVeri_OperationOp : VeryVeri_Op<"operation", [Symbol, RecursiveMemoryEffe
     declaration, and the atomicity premise travels with every result derived
     from the model rather than being assumed silently.
   }];
-  let arguments = (ins SymbolNameAttr:$sym_name, FlatSymbolRefAttr:$callee);
+  let arguments = (ins SymbolNameAttr:$sym_name, FlatSymbolRefAttr:$callee,
+                   DefaultValuedAttr<StrAttr, "\"operation\"">:$kind);
   let assemblyFormat = "$sym_name `=` $callee attr-dict";
+  let hasVerifier = 1;
 }
 
 def VeryVeri_EnvActionOp : VeryVeri_Op<"env_action", [Symbol]> {

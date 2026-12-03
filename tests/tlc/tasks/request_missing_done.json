@@ -1,0 +1,41 @@
+{
+  "schema": "veryveri.task",
+  "version": 1,
+  "kind": "temporal",
+  "claim_id": "request-missing-done#AcceptedCompletes",
+  "source_digest": "fnv1a64:0",
+  "module_digest": "fnv1a64:0",
+  "origin": {
+    "file": "models/request_missing_done.mlir",
+    "start": {
+      "line": 1,
+      "column": 1
+    },
+    "end": {
+      "line": 1,
+      "column": 1
+    }
+  },
+  "domain": "",
+  "exit": "return",
+  "dependencies": [],
+  "limits": {
+    "timeout_ms": 30000,
+    "max_states": 100000,
+    "max_depth": 100
+  },
+  "temporal": {
+    "model": "@request",
+    "initial": "",
+    "operations": [
+      "accept",
+      "finish"
+    ],
+    "environment_actions": [],
+    "property": "AcceptedCompletes",
+    "bounds": {
+      "lower": -8,
+      "upper": 8
+    }
+  }
+}

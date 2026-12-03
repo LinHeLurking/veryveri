@@ -88,6 +88,10 @@ struct BackendResult {
   std::optional<ProofFacts> proof;
   std::optional<ExplorationFacts> exploration;
   std::vector<Obligation> obligations;
+  /// Premises the result depends on, stated in the report next to the
+  /// conclusion: the atomicity of the modelled operations, the fairness being
+  /// the shared weak fairness, or the environment behaviour that was assumed.
+  std::vector<std::string> assumptions;
   std::vector<std::string> coverageGaps;
   /// Set when an unsafe declaration was accepted as a premise.
   std::vector<std::string> trustedScopes;

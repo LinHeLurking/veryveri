@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Acceptance tests for the TLC backend (DESIGN §12, mlir-migration.md item 4).
+
+Every case runs the real backend process on a real vv module and a real task
+JSON, exactly as the core's driver would, and asserts on the result JSON the
+protocol defines.  The cases are the design's acceptance scenario:
+
+  a. ledger, initial (1, 0), transfer + read_balance, invariant debit+credit == 1
+     -> bounded_proved, result names both operations and the atomicity premise
+  b. the same model with the credit step deleted -> violated, end state (0, 0)
+  c. a state budget, a depth budget and a timeout -> incomplete, not proved
+  d. request, accept enqueues, finish dequeues and sets done,
+     accepted leads_to done -> bounded_proved under fixed weak fairness
+  e. the same model with the done assignment removed -> violated with a loop
+     trace in which finish ran and the request never completed
+  f. an operation whose body is outside the modelled subset -> unknown with a
+     coverage gap carrying the source location, never a bounded claim
+
+Run directly for a report, or through ctest:
+    python3 tests/tlc/run_acceptance.py --backend build-tlc/backends/tlc/veryveri-tlc
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODELS = os.path.join(HERE, "models")
+TASKS = os.path.join(HERE, "tasks")
+
+failures = []
+reports = []
+
+
+def check(case, condition, message):
+    if not condition:
+        failures.append("%s: %s" % (case, message))
+        print("    FAIL %s" % message)
+
+
+def run_case(backend, task_name, model_name, work_root):
+    task_path = os.path.join(TASKS, task_name + ".json")
+    model_path = os.path.join(MODELS, model_name + ".mlir")
+    work = os.path.join(work_root, task_name)
+    os.makedirs(work, exist_ok=True)
+    result_path = os.path.join(work, "result.json")
+    command = [
+        backend,
+        "--artifact-dir",
+        work,
+        task_path,
+        model_path,
+        result_path,
+    ]
+    completed = subprocess.run(command, capture_output=True, text=True)
+    if completed.returncode != 0:
+        raise SystemExit(
+            "backend failed for %s (exit %d)\n%s\n%s"
+            % (task_name, completed.returncode, completed.stdout, completed.stderr)
+        )
+    with open(result_path) as handle:
+        result = json.load(handle)
+    return result, work
+
+
+def artifact_path(work, result, role):
+    for artifact in result.get("artifacts", []):
+        if artifact["role"] == role:
+            return os.path.join(work, artifact["path"])
+    return None
+
+
+def read(path):
+    if not path or not os.path.exists(path):
+        return ""
+    with open(path) as handle:
+        return handle.read()
+
+
+def tlc_summary(work, result):
+    """The last few lines of the checker's own transcript."""
+    log = read(artifact_path(work, result, "tlc-log"))
+    lines = [line for line in log.splitlines() if line.strip()]
+    interesting = [
+        line
+        for line in lines
+        if "states generated" in line
+        or "depth of the complete state graph search" in line
+        or "Model checking completed" in line
+        or line.startswith("Error:")
+    ]
+    if interesting:
+        return interesting[-4:]
+    # A killed run prints no summary; show where the checker stopped.
+    return lines[-3:]
+
+
+def premise_mentions(result, *names):
+    text = " ".join(result.get("proof", {}).get("premises", []))
+    return all(name in text for name in names)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--backend", required=True, help="path to veryveri-tlc")
+    parser.add_argument("--work", default="", help="scratch directory")
+    parser.add_argument("--keep", action="store_true", help="keep the scratch tree")
+    args = parser.parse_args()
+
+    backend = os.path.abspath(args.backend)
+    work_root = args.work or tempfile.mkdtemp(prefix="veryveri-tlc-tests-")
+
+    try:
+        # -- (a) the ledger invariant holds -------------------------------
+        result, work = run_case(backend, "ledger", "ledger", work_root)
+        case = "a-ledger-proved"
+        print("[a] ledger, transfer + read_balance, invariant debit + credit == 1")
+        check(case, result["kind"] == "bounded_proved",
+              "expected bounded_proved, got %s" % result["kind"])
+        check(case, result["level"] == "bounded_proved",
+              "expected level bounded_proved, got %s" % result["level"])
+        scope = result["scope"]
+        check(case, "transfer" in scope and "read_balance" in scope,
+              "scope does not name both declared operations")
+        check(case, "atomic relative to each other in production" in scope,
+              "scope does not state the atomicity premise")
+        check(case, premise_mentions(result, "transfer", "read_balance", "atomic"),
+              "assumptions do not carry the atomicity premise for both operations")
+        exploration = result["exploration"]
+        check(case, exploration["explored_states"] > 0 and exploration["explored_depth"] >= 1,
+              "exploration facts are empty")
+        module = read(artifact_path(work, result, "tla-model"))
+        config = read(artifact_path(work, result, "tlc-config"))
+        check(case, "ATOMICITY PREMISE" in module,
+              "the generated module does not state the atomicity premise")
+        check(case, "WF_vars(transfer)" in module and "WF_vars(read_balance)" in module,
+              "the generated module does not fix weak fairness for every step")
+        check(case, "CHECK_DEADLOCK FALSE" in config, "config does not disable deadlock")
+        check(case, "INVARIANT Inv_BalancesConserved" in config,
+              "config does not check the declared invariant")
+        reports.append(("a", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+
+        # -- (b) the credit step deleted ----------------------------------
+        result, work = run_case(backend, "ledger_missing_credit",
+                                "ledger_missing_credit", work_root)
+        case = "b-missing-credit"
+        print("[b] ledger with the credit step deleted")
+        check(case, result["kind"] == "violated",
+              "expected violated, got %s" % result["kind"])
+        trace = result.get("exploration", {}).get("trace", [])
+        check(case, any("transfer" in step for step in trace),
+              "the trace does not map a step back to transfer")
+        check(case, any("debit = 0" in step and "credit = 0" in step for step in trace),
+              "the trace does not show the end state (0, 0): %s" % trace)
+        check(case, "Inv_BalancesConserved" in result["completion"],
+              "the completion does not name the violated invariant")
+        check(case, "atomic relative to each other in production" in result["scope"],
+              "a violated result still has to carry the atomicity premise")
+        reports.append(("b", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+        for step in trace:
+            print("      %s" % step)
+
+        # -- (c) budgets stop the exploration ------------------------------
+        print("[c] a state budget, a depth budget and a timeout")
+        for task, model, needle in (
+            ("ledger_budget_states", "ledger", "state budget"),
+            ("ledger_budget_depth", "ledger", "depth budget"),
+            ("large_timeout", "large", "timeout"),
+        ):
+            result, work = run_case(backend, task, model, work_root)
+            case = "c-budget-" + task
+            reason = result.get("exploration", {}).get("stop_reason", "")
+            check(case, result["kind"] == "incomplete",
+                  "expected incomplete, got %s" % result["kind"])
+            check(case, result["kind"] != "bounded_proved",
+                  "a stopped exploration must never be bounded_proved")
+            check(case, needle in reason,
+                  "the stop reason does not mention %r: %r" % (needle, reason))
+            check(case, "atomic relative to each other in production" in result["scope"],
+                  "an incomplete result still has to carry the atomicity premise")
+            reports.append(("c", result, work))
+            print("    %s  %s" % (result["kind"], reason))
+
+        # -- (d) request liveness under fixed weak fairness ----------------
+        result, work = run_case(backend, "request", "request", work_root)
+        case = "d-request-liveness"
+        print("[d] request: accepted leads_to done")
+        check(case, result["kind"] == "bounded_proved",
+              "expected bounded_proved, got %s" % result["kind"])
+        check(case, premise_mentions(result, "accept", "finish", "atomic"),
+              "the assumptions do not carry the atomicity premise for both steps")
+        module = read(artifact_path(work, result, "tla-model"))
+        config = read(artifact_path(work, result, "tlc-config"))
+        check(case, "WF_vars(accept)" in module and "WF_vars(finish)" in module,
+              "weak fairness is not fixed for every declared step")
+        check(case, "PROPERTY Prop_AcceptedCompletes" in config,
+              "config does not check the leads_to goal")
+        reports.append(("d", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+
+        # -- (e) the done assignment removed ------------------------------
+        result, work = run_case(backend, "request_missing_done",
+                                "request_missing_done", work_root)
+        case = "e-request-missing-done"
+        print("[e] request with the done assignment removed")
+        check(case, result["kind"] == "violated",
+              "expected violated, got %s" % result["kind"])
+        trace = result.get("exploration", {}).get("trace", [])
+        finish_steps = [index for index, step in enumerate(trace) if step.startswith("state ") and ": finish" in step]
+        check(case, bool(finish_steps), "the trace does not show finish executing")
+        if finish_steps:
+            after = trace[finish_steps[0]]
+            check(case, "accepted = TRUE" in after and "done = FALSE" in after,
+                  "the state after finish does not show the unfinished request: %s" % after)
+        check(case, any("loop" in step for step in trace),
+              "the trace does not identify the loop: %s" % trace)
+        reports.append(("e", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+        for step in trace:
+            print("      %s" % step)
+
+        # -- (f) an unmodelled construct is a gap, not an approximation ----
+        result, work = run_case(backend, "unmodelled", "unmodelled", work_root)
+        case = "f-unmodelled"
+        print("[f] transfer calls outside the analysed slice")
+        check(case, result["kind"] == "unknown",
+              "expected unknown, got %s" % result["kind"])
+        gaps = result.get("coverage_gaps", [])
+        check(case, bool(gaps), "no coverage gap was reported")
+        check(case, any("unmodelled.mlir:" in gap for gap in gaps),
+              "the coverage gap does not carry the source location: %s" % gaps)
+        check(case, bool(result.get("obligations", [])),
+              "the gap is not reported as an open obligation")
+        check(case, not result.get("artifacts", []),
+              "a model that was not checked must not produce a checked artifact")
+        reports.append(("f", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+        for gap in gaps:
+            print("      gap: %s" % gap)
+
+        # -- (g) a call between analysed functions stays one atomic step ----
+        result, work = run_case(backend, "helper_call", "helper_call", work_root)
+        case = "g-helper-call"
+        print("[g] an operation that calls another analysed function and multiplies")
+        check(case, result["kind"] == "bounded_proved",
+              "expected bounded_proved, got %s" % result["kind"])
+        module = read(artifact_path(work, result, "tla-model"))
+        check(case, "(1 * 2)" in module,
+              "the helper call was not inlined into the atomic step")
+        reports.append(("g", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+
+        print("\nTLC output summary")
+        for label, result, work in reports:
+            print("  (%s) %s" % (label, result["claim_id"]))
+            for line in tlc_summary(work, result):
+                print("      %s" % line)
+    finally:
+        if not args.keep and not args.work:
+            shutil.rmtree(work_root, ignore_errors=True)
+        elif args.keep or args.work:
+            print("\nartifacts kept in %s" % work_root)
+
+    if failures:
+        print("\n%d check(s) failed:" % len(failures))
+        for failure in failures:
+            print("  %s" % failure)
+        return 1
+    print("\nall TLC acceptance checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

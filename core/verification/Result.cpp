@@ -116,6 +116,7 @@ json::Value veryveri::verification::toJSON(const BackendResult &result) {
     });
   object["obligations"] = std::move(obligations);
 
+  object["assumptions"] = stringsToJSON(result.assumptions);
   object["coverage_gaps"] = stringsToJSON(result.coverageGaps);
   object["trusted_scopes"] = stringsToJSON(result.trustedScopes);
   object["errors"] = stringsToJSON(result.errors);
@@ -202,6 +203,7 @@ veryveri::verification::resultFromJSON(const json::Value &value) {
     }
   }
 
+  result.assumptions = stringsFromJSON(object->getArray("assumptions"));
   result.coverageGaps = stringsFromJSON(object->getArray("coverage_gaps"));
   result.trustedScopes = stringsFromJSON(object->getArray("trusted_scopes"));
   result.errors = stringsFromJSON(object->getArray("errors"));

@@ -325,6 +325,14 @@ LogicalResult SnapshotOp::verify() {
 // Models
 //===----------------------------------------------------------------------===//
 
+LogicalResult OperationOp::verify() {
+  StringRef kind = getKind();
+  if (kind != "operation" && kind != "environment")
+    return emitOpError() << "expects kind \"operation\" or \"environment\", got "
+                         << "\"" << kind << "\"";
+  return success();
+}
+
 LogicalResult ModelOp::verify() {
   if (!getStateType())
     return emitOpError() << "requires a state type";

@@ -101,6 +101,8 @@ struct LogicPayload {
 /// shared scheduling semantics.
 struct TemporalPayload {
   std::string model;
+  /// Informational pointer to the `vv.init` block; the backend reads that
+  /// block from the module, so the initial state has exactly one source.
   std::string initial;
   std::vector<std::string> operations;
   std::vector<std::string> environmentActions;
