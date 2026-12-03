@@ -40,11 +40,9 @@ module {
 
   func.func @early_exit_spec(%arg0: !vv.seq<!vv.int>) attributes {vv.property = "an early return leaves the loop"} {
     %0 = vv.call @early_exit(%arg0) : (!vv.seq<!vv.int>) -> !vv.int loc("tests/python/fixtures/sequences/sequences.verify.py":44:14)
-    %1 = vv.int.const 1 loc("tests/python/fixtures/sequences/sequences.verify.py":44:33)
-    %2 = vv.int.const 0 loc("tests/python/fixtures/sequences/sequences.verify.py":44:32)
-    %3 = vv.sub %2, %1 : !vv.int loc("tests/python/fixtures/sequences/sequences.verify.py":44:32)
-    %4 = vv.cmp %0, %3 {predicate = "sge"} : !vv.int, !vv.int loc("tests/python/fixtures/sequences/sequences.verify.py":44:32)
-    vv.ensure %4 loc("tests/python/fixtures/sequences/sequences.verify.py":44:5)
+    %1 = vv.int.const -1 loc("tests/python/fixtures/sequences/sequences.verify.py":44:32)
+    %2 = vv.cmp %0, %1 {predicate = "sge"} : !vv.int, !vv.int loc("tests/python/fixtures/sequences/sequences.verify.py":44:32)
+    vv.ensure %2 loc("tests/python/fixtures/sequences/sequences.verify.py":44:5)
     return loc("tests/python/fixtures/sequences/sequences.verify.py":44:5)
   } loc("tests/python/fixtures/sequences/sequences.verify.py":43:1)
 

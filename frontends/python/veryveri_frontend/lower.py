@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from . import contract as contract_module
-from . import folds, ir, sequences, symbols
+from . import exceptions, folds, ir, sequences, symbols
 from .emitter import FunctionEmitter
 
 
@@ -122,7 +122,7 @@ def collect_dsl(module) -> DSLBindings:
     return DSLBindings(frozenset(modules), tuple(functions))
 
 
-class Lowerer(sequences.SequenceLowering, folds.FoldLowering):
+class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowering):
     """Lowers one function body into a ``FunctionEmitter``."""
 
     def __init__(
@@ -202,6 +202,9 @@ class Lowerer(sequences.SequenceLowering, folds.FoldLowering):
         if self.contract is not None:
             self._emit_contract_requires()
         for position, statement in enumerate(body):
+            if self._try_caught_statement(statement, body[position + 1:]):
+                # The handler's `return` is the last statement it consumes.
+                break
             next_statement = body[position + 1] if position + 1 < len(body) else None
             self.statement(statement, next_statement=next_statement)
             if self._returned:
@@ -1049,6 +1052,16 @@ class Lowerer(sequences.SequenceLowering, folds.FoldLowering):
         return result
 
     def _unaryop(self, node: ast.UnaryOp, loc: ir.Loc) -> Value:
+        if (
+            isinstance(node.op, ast.USub)
+            and isinstance(node.operand, ast.Constant)
+            and isinstance(node.operand.value, int)
+            and not isinstance(node.operand.value, bool)
+        ):
+            # `-1` is one typed constant, not `0 - 1`: a subtraction of two
+            # literals loses the integer type in some backends, and the
+            # constant is also what a witness needs to render.
+            return Value(self.emitter.int_const(-node.operand.value, loc), ir.INT)
         operand = self.expr(node.operand)
         if isinstance(node.op, ast.Not):
             return self.not_bool(self.as_bool(operand, loc), loc)

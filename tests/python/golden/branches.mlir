@@ -13,11 +13,9 @@ module {
       scf.yield
     } else {
       %7 = vv.call @classify(%arg0) : (!vv.int) -> !vv.int loc("tests/python/fixtures/branches/branches.verify.py":13:18)
-      %8 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":13:34)
-      %9 = vv.int.const 0 loc("tests/python/fixtures/branches/branches.verify.py":13:33)
-      %10 = vv.sub %9, %8 : !vv.int loc("tests/python/fixtures/branches/branches.verify.py":13:33)
-      %11 = vv.cmp %7, %10 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":13:33)
-      vv.ensure %11 loc("tests/python/fixtures/branches/branches.verify.py":13:9)
+      %8 = vv.int.const -1 loc("tests/python/fixtures/branches/branches.verify.py":13:33)
+      %9 = vv.cmp %7, %8 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":13:33)
+      vv.ensure %9 loc("tests/python/fixtures/branches/branches.verify.py":13:9)
       scf.yield
     } loc("tests/python/fixtures/branches/branches.verify.py":10:5)
     return loc("tests/python/fixtures/branches/branches.verify.py":10:5)
@@ -37,11 +35,9 @@ module {
       scf.yield
     } else {
       %7 = vv.call @classify_wrong(%arg0) : (!vv.int) -> !vv.int loc("tests/python/fixtures/branches/branches.verify.py":22:18)
-      %8 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":22:40)
-      %9 = vv.int.const 0 loc("tests/python/fixtures/branches/branches.verify.py":22:39)
-      %10 = vv.sub %9, %8 : !vv.int loc("tests/python/fixtures/branches/branches.verify.py":22:39)
-      %11 = vv.cmp %7, %10 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":22:39)
-      vv.ensure %11 loc("tests/python/fixtures/branches/branches.verify.py":22:9)
+      %8 = vv.int.const -1 loc("tests/python/fixtures/branches/branches.verify.py":22:39)
+      %9 = vv.cmp %7, %8 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":22:39)
+      vv.ensure %9 loc("tests/python/fixtures/branches/branches.verify.py":22:9)
       scf.yield
     } loc("tests/python/fixtures/branches/branches.verify.py":19:5)
     return loc("tests/python/fixtures/branches/branches.verify.py":19:5)
@@ -61,11 +57,9 @@ module {
       scf.yield
     } else {
       %7 = vv.opaque_call "floor"(%arg0) : (!vv.int) -> !vv.unknown loc("tests/python/fixtures/branches/branches.verify.py":31:18)
-      %8 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":31:31)
-      %9 = vv.int.const 0 loc("tests/python/fixtures/branches/branches.verify.py":31:30)
-      %10 = vv.sub %9, %8 : !vv.int loc("tests/python/fixtures/branches/branches.verify.py":31:30)
-      %11 = vv.unsupported {what = "comparison over !vv.unknown and !vv.int"} : i1 from %7 : !vv.unknown loc("tests/python/fixtures/branches/branches.verify.py":31:30)
-      vv.ensure %11 loc("tests/python/fixtures/branches/branches.verify.py":31:9)
+      %8 = vv.int.const -1 loc("tests/python/fixtures/branches/branches.verify.py":31:30)
+      %9 = vv.unsupported {what = "comparison over !vv.unknown and !vv.int"} : i1 from %7 : !vv.unknown loc("tests/python/fixtures/branches/branches.verify.py":31:30)
+      vv.ensure %9 loc("tests/python/fixtures/branches/branches.verify.py":31:9)
       scf.yield
     } loc("tests/python/fixtures/branches/branches.verify.py":28:5)
     return loc("tests/python/fixtures/branches/branches.verify.py":28:5)
@@ -78,15 +72,13 @@ module {
       %2 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":37:17)
       scf.yield
     } else {
-      %3 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":39:18)
-      %4 = vv.int.const 0 loc("tests/python/fixtures/branches/branches.verify.py":39:17)
-      %5 = vv.sub %4, %3 : !vv.int loc("tests/python/fixtures/branches/branches.verify.py":39:17)
+      %3 = vv.int.const -1 loc("tests/python/fixtures/branches/branches.verify.py":39:17)
       scf.yield
     } loc("tests/python/fixtures/branches/branches.verify.py":36:5)
-    %6 = vv.unsupported {what = "unbound name 'value'"} : !vv.unknown loc("tests/python/fixtures/branches/branches.verify.py":40:14)
-    %7 = vv.int.const 0 loc("tests/python/fixtures/branches/branches.verify.py":40:23)
-    %8 = vv.unsupported {what = "comparison over !vv.unknown and !vv.int"} : i1 from %6 : !vv.unknown loc("tests/python/fixtures/branches/branches.verify.py":40:23)
-    vv.ensure %8 loc("tests/python/fixtures/branches/branches.verify.py":40:5)
+    %4 = vv.unsupported {what = "unbound name 'value'"} : !vv.unknown loc("tests/python/fixtures/branches/branches.verify.py":40:14)
+    %5 = vv.int.const 0 loc("tests/python/fixtures/branches/branches.verify.py":40:23)
+    %6 = vv.unsupported {what = "comparison over !vv.unknown and !vv.int"} : i1 from %4 : !vv.unknown loc("tests/python/fixtures/branches/branches.verify.py":40:23)
+    vv.ensure %6 loc("tests/python/fixtures/branches/branches.verify.py":40:5)
     return loc("tests/python/fixtures/branches/branches.verify.py":40:5)
   } loc("tests/python/fixtures/branches/branches.verify.py":35:1)
 
@@ -104,17 +96,15 @@ module {
       %6 = vv.cmp %arg0, %5 {predicate = "slt"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":47:14)
       scf.if %6 {
         %7 = vv.call @classify(%arg0) : (!vv.int) -> !vv.int loc("tests/python/fixtures/branches/branches.verify.py":48:18)
-        %8 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":48:34)
-        %9 = vv.int.const 0 loc("tests/python/fixtures/branches/branches.verify.py":48:33)
-        %10 = vv.sub %9, %8 : !vv.int loc("tests/python/fixtures/branches/branches.verify.py":48:33)
-        %11 = vv.cmp %7, %10 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":48:33)
-        vv.ensure %11 loc("tests/python/fixtures/branches/branches.verify.py":48:9)
+        %8 = vv.int.const -1 loc("tests/python/fixtures/branches/branches.verify.py":48:33)
+        %9 = vv.cmp %7, %8 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":48:33)
+        vv.ensure %9 loc("tests/python/fixtures/branches/branches.verify.py":48:9)
         scf.yield
       } else {
-        %12 = vv.call @classify_zero(%arg0) : (!vv.int) -> !vv.int loc("tests/python/fixtures/branches/branches.verify.py":50:18)
-        %13 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":50:38)
-        %14 = vv.cmp %12, %13 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":50:38)
-        vv.ensure %14 loc("tests/python/fixtures/branches/branches.verify.py":50:9)
+        %10 = vv.call @classify_zero(%arg0) : (!vv.int) -> !vv.int loc("tests/python/fixtures/branches/branches.verify.py":50:18)
+        %11 = vv.int.const 1 loc("tests/python/fixtures/branches/branches.verify.py":50:38)
+        %12 = vv.cmp %10, %11 {predicate = "eq"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/branches.verify.py":50:38)
+        vv.ensure %12 loc("tests/python/fixtures/branches/branches.verify.py":50:9)
         scf.yield
       } loc("tests/python/fixtures/branches/branches.verify.py":47:5)
       scf.yield
@@ -137,10 +127,8 @@ module {
       %3 = vv.int.const 1 loc("tests/python/fixtures/branches/sign.py":5:12)
       scf.yield %3 : !vv.int loc("tests/python/fixtures/branches/sign.py":5:12)
     } else {
-      %4 = vv.int.const 1 loc("tests/python/fixtures/branches/sign.py":5:29)
-      %5 = vv.int.const 0 loc("tests/python/fixtures/branches/sign.py":5:28)
-      %6 = vv.sub %5, %4 : !vv.int loc("tests/python/fixtures/branches/sign.py":5:28)
-      scf.yield %6 : !vv.int loc("tests/python/fixtures/branches/sign.py":5:12)
+      %4 = vv.int.const -1 loc("tests/python/fixtures/branches/sign.py":5:28)
+      scf.yield %4 : !vv.int loc("tests/python/fixtures/branches/sign.py":5:12)
     } loc("tests/python/fixtures/branches/sign.py":5:12)
     return %2 : !vv.int loc("tests/python/fixtures/branches/sign.py":5:5)
   } loc("tests/python/fixtures/branches/sign.py":4:1)
@@ -149,13 +137,11 @@ module {
     %0 = vv.int.const 0 loc("tests/python/fixtures/branches/sign.py":10:22)
     %1 = vv.cmp %arg0, %0 {predicate = "sgt"} : !vv.int, !vv.int loc("tests/python/fixtures/branches/sign.py":10:22)
     %2 = scf.if %1 -> (!vv.int) {
-      %3 = vv.int.const 1 loc("tests/python/fixtures/branches/sign.py":10:13)
-      %4 = vv.int.const 0 loc("tests/python/fixtures/branches/sign.py":10:12)
-      %5 = vv.sub %4, %3 : !vv.int loc("tests/python/fixtures/branches/sign.py":10:12)
-      scf.yield %5 : !vv.int loc("tests/python/fixtures/branches/sign.py":10:12)
+      %3 = vv.int.const -1 loc("tests/python/fixtures/branches/sign.py":10:12)
+      scf.yield %3 : !vv.int loc("tests/python/fixtures/branches/sign.py":10:12)
     } else {
-      %6 = vv.int.const 1 loc("tests/python/fixtures/branches/sign.py":10:29)
-      scf.yield %6 : !vv.int loc("tests/python/fixtures/branches/sign.py":10:12)
+      %4 = vv.int.const 1 loc("tests/python/fixtures/branches/sign.py":10:29)
+      scf.yield %4 : !vv.int loc("tests/python/fixtures/branches/sign.py":10:12)
     } loc("tests/python/fixtures/branches/sign.py":10:12)
     return %2 : !vv.int loc("tests/python/fixtures/branches/sign.py":10:5)
   } loc("tests/python/fixtures/branches/sign.py":8:1)
@@ -167,10 +153,8 @@ module {
       %3 = vv.int.const 1 loc("tests/python/fixtures/branches/sign.py":15:12)
       scf.yield %3 : !vv.int loc("tests/python/fixtures/branches/sign.py":15:12)
     } else {
-      %4 = vv.int.const 1 loc("tests/python/fixtures/branches/sign.py":15:30)
-      %5 = vv.int.const 0 loc("tests/python/fixtures/branches/sign.py":15:29)
-      %6 = vv.sub %5, %4 : !vv.int loc("tests/python/fixtures/branches/sign.py":15:29)
-      scf.yield %6 : !vv.int loc("tests/python/fixtures/branches/sign.py":15:12)
+      %4 = vv.int.const -1 loc("tests/python/fixtures/branches/sign.py":15:29)
+      scf.yield %4 : !vv.int loc("tests/python/fixtures/branches/sign.py":15:12)
     } loc("tests/python/fixtures/branches/sign.py":15:12)
     return %2 : !vv.int loc("tests/python/fixtures/branches/sign.py":15:5)
   } loc("tests/python/fixtures/branches/sign.py":13:1)
