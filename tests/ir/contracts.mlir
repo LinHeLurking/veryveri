@@ -73,6 +73,18 @@ func.func @weakest(%levels: !vv.seq<!vv.int>, %own: !vv.int) -> !vv.int {
   return %least : !vv.int
 }
 
+// Messages are built from values, not only from literals: a claim that needs
+// to know how a diagnostic is assembled can still be decided.
+func.func @message(%amount: !vv.int, %status: !vv.string) -> !vv.string {
+  %prefix = vv.string.const "amount "
+  %digits = vv.string.of_int %amount : !vv.int -> !vv.string
+  %withAmount = vv.string.concat %prefix, %digits : !vv.string, !vv.string -> !vv.string
+  %separator = vv.string.const ": "
+  %first = vv.string.concat %withAmount, %separator : !vv.string, !vv.string -> !vv.string
+  %whole = vv.string.concat %first, %status : !vv.string, !vv.string -> !vv.string
+  return %whole : !vv.string
+}
+
 vv.model @ledger : !vv.record<debit: !vv.int, credit: !vv.int> {
   vv.init {
     %one = vv.int.const 1

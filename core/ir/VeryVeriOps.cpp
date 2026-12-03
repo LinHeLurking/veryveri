@@ -239,6 +239,28 @@ LogicalResult QuantifyOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// Strings
+//===----------------------------------------------------------------------===//
+
+LogicalResult StringConcatOp::verify() {
+  if (!isa<StringType>(getLhs().getType()) ||
+      !isa<StringType>(getRhs().getType()))
+    return emitOpError() << "concatenates " << getLhs().getType() << " and "
+                         << getRhs().getType() << ", expected two strings";
+  if (!isa<StringType>(getResult().getType()))
+    return emitOpError() << "produces " << getResult().getType()
+                         << ", expected a string";
+  return success();
+}
+
+LogicalResult StringOfIntOp::verify() {
+  if (!isa<StringType>(getResult().getType()))
+    return emitOpError() << "produces " << getResult().getType()
+                         << ", expected a string";
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // Sequence construction and folds
 //===----------------------------------------------------------------------===//
 

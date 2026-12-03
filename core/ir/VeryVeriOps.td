@@ -86,6 +86,34 @@ def VeryVeri_StringConstantOp : VeryVeri_PureOp<"string.const", [ConstantLike]> 
   let assemblyFormat = "$value attr-dict";
 }
 
+def VeryVeri_StringConcatOp : VeryVeri_PureOp<"string.concat"> {
+  let summary = "Two strings joined in order";
+  let description = [{
+    `std::string a + b` and a Python `a + b` on strings both mean this.  A
+    concatenation is a value; the frontends rebind the variable.  Building a
+    message this way is ordinary arithmetic on strings, not an opaque effect,
+    so a claim that only needs to know the message is built can still be
+    decided.
+  }];
+  let arguments = (ins AnyType:$lhs, AnyType:$rhs);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_StringOfIntOp : VeryVeri_PureOp<"string.of_int"> {
+  let summary = "Decimal rendering of an integer";
+  let description = [{
+    `std::to_string(n)` and Python `str(n)`.  The rendering is decimal with a
+    leading minus for negative values, which is what both languages do; a
+    frontend that cannot guarantee that spelling reports a gap instead.
+  }];
+  let arguments = (ins VeryVeri_IntType:$value);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$value attr-dict `:` type($value) `->` type($result)";
+  let hasVerifier = 1;
+}
+
 def VeryVeri_FieldOp : VeryVeri_PureOp<"field"> {
   let summary = "Read a record field";
   let arguments = (ins AnyType:$record, StrAttr:$field);

@@ -14,6 +14,9 @@ add_test(NAME vv-ir-invalid-ensure
 add_test(NAME vv-ir-invalid-seq
   COMMAND veryveri-opt --split-input-file --verify-diagnostics ${CMAKE_CURRENT_SOURCE_DIR}/ir/invalid-seq.mlir)
 
+add_test(NAME vv-ir-invalid-string
+  COMMAND veryveri-opt --split-input-file --verify-diagnostics ${CMAKE_CURRENT_SOURCE_DIR}/ir/invalid-string.mlir)
+
 # Protocol checks: task/result JSON is the contract with every backend process.
 add_executable(vv-protocol-test unit/protocol-test.cpp)
 target_link_libraries(vv-protocol-test PRIVATE VeryVeriVerification)
