@@ -32,8 +32,12 @@ struct CallSiteFact {
   /// The callee's entry conditions with the call's arguments substituted, one
   /// rendering per clause.
   std::vector<std::string> premises;
+  /// What the callee promises about its result, with the call's arguments and
+  /// the callee's result substituted: facts a later call in the same function
+  /// may stand on.
+  std::vector<std::string> guarantees;
   /// True when every substituted premise is established by the caller's own
-  /// entry clauses.
+  /// entry clauses — or by a guarantee of an earlier call.
   bool established = false;
   /// Why the premise is not established, when it is not.
   std::string reason;

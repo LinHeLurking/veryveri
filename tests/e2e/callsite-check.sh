@@ -58,4 +58,50 @@ assert "does not establish" in bad[0]["reason"], bad
 assert "amount >= 0" in bad[0]["reason"], bad
 CHECK
 
+# A guarantee of an earlier call is a fact a later call may stand on: the
+# checker does not have to inline both to make the chain composable.
+cat > "$work/chain.mlir" <<'MLIR'
+func.func @check(%amount: !vv.int) -> !vv.int {
+  %zero = vv.int.const 0
+  %ok = vv.cmp %amount, %zero {predicate = "sge"} : !vv.int, !vv.int
+  vv.require %ok {vv.reason = "amount >= 0"} loc("p.py":3:5)
+  vv.ensure %ok result %amount : !vv.int {vv.predicate = "result >= 0"} loc("p.py":4:5)
+  return %amount : !vv.int
+}
+
+func.func @charge(%amount: !vv.int) -> !vv.int {
+  %zero = vv.int.const 0
+  %ok = vv.cmp %amount, %zero {predicate = "sge"} : !vv.int, !vv.int
+  vv.require %ok {vv.reason = "amount >= 0"} loc("charge.py":3:5)
+  return %amount : !vv.int
+}
+
+func.func @chain(%amount: !vv.int) {
+  %checked = vv.call @check(%amount) : (!vv.int) -> !vv.int loc("p.py":20:13)
+  %charged = vv.call @charge(%checked) : (!vv.int) -> !vv.int loc("p.py":21:13)
+  %zero = vv.int.const 0
+  %ok = vv.cmp %charged, %zero {predicate = "sge"} : !vv.int, !vv.int
+  vv.ensure %ok result %charged : !vv.int loc("p.py":22:5)
+  return
+}
+MLIR
+
+"$driver" "$work/chain.mlir" --out "$work/chain-report" --backend /bin/true > /dev/null 2>&1 || true
+
+python3 - "$work/chain-report/report.json" <<'CHECK'
+import json, pathlib, sys
+
+claims = {claim["claim_id"]: claim for claim in
+          json.loads(pathlib.Path(sys.argv[1]).read_text())["claims"]}
+sites = claims["chain#ensure1"]["call_sites"]
+byCallee = {site["callee"]: site for site in sites}
+assert len(sites) == 2, sites
+assert byCallee["charge"]["established"] is True, byCallee["charge"]
+# The guarantee that makes it established is the earlier call's postcondition.
+assert byCallee["check"]["guarantees"] == ["result >= 0"], byCallee["check"]
+# The caller itself has no entry clause, so the first call's premise is not
+# established — the chain does not invent one.
+assert byCallee["check"]["established"] is False, byCallee["check"]
+CHECK
+
 echo "call site checks passed"

@@ -714,6 +714,7 @@ json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
                  {"line", static_cast<int64_t>(site.line)},
                  {"column", static_cast<int64_t>(site.column)},
                  {"premises", strings(site.premises)},
+                 {"guarantees", strings(site.guarantees)},
                  {"established", site.established},
                  {"reason", site.reason},
              });

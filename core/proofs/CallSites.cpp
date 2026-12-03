@@ -48,22 +48,39 @@ bool sameValue(Value left, Value right) {
   return false;
 }
 
-bool sameAtom(Value atom, Value candidate,
-              const llvm::DenseMap<Value, Value> &substitution) {
+/// A fact in the caller's own values: either `lhs <predicate> rhs` or a bare
+/// value used as a condition.
+struct Atom {
+  std::string predicate;
+  Value lhs;
+  Value rhs;
+  bool bare = false;
+};
+
+Atom toAtom(Value condition, const llvm::DenseMap<Value, Value> &substitution) {
   auto substitute = [&](Value value) {
     auto found = substitution.find(value);
     return found == substitution.end() ? value : found->second;
   };
+  Atom atom;
+  if (auto cmp = condition.getDefiningOp<CmpOp>()) {
+    atom.predicate = cmp.getPredicate().str();
+    atom.lhs = substitute(cmp.getLhs());
+    atom.rhs = substitute(cmp.getRhs());
+    return atom;
+  }
+  atom.bare = true;
+  atom.lhs = substitute(condition);
+  return atom;
+}
 
-  auto left = atom.getDefiningOp<CmpOp>();
-  auto right = candidate.getDefiningOp<CmpOp>();
-  if (static_cast<bool>(left) != static_cast<bool>(right))
+bool sameAtom(const Atom &left, const Atom &right) {
+  if (left.bare != right.bare)
     return false;
-  if (!left)
-    return sameValue(substitute(atom), candidate);
-  return left.getPredicate() == right.getPredicate() &&
-         sameValue(substitute(left.getLhs()), right.getLhs()) &&
-         sameValue(substitute(left.getRhs()), right.getRhs());
+  if (left.bare)
+    return sameValue(left.lhs, right.lhs);
+  return left.predicate == right.predicate &&
+         sameValue(left.lhs, right.lhs) && sameValue(left.rhs, right.rhs);
 }
 
 std::string render(Value value) {
@@ -78,7 +95,12 @@ std::string renderClause(Operation *clause) {
     return reason.getValue().str();
   if (auto text = dyn_cast<RequireOp>(clause))
     return "require " + render(text.getCondition());
-  return "entry condition";
+  if (auto ensure = dyn_cast<EnsureOp>(clause)) {
+    if (auto predicate = ensure->getAttrOfType<StringAttr>("vv.predicate"))
+      return predicate.getValue().str();
+    return "ensure " + render(ensure.getCondition());
+  }
+  return "clause";
 }
 
 } // namespace
@@ -93,7 +115,7 @@ std::vector<CallSiteFact> veryveri::proofs::analyzeCallSites(FuncOp caller) {
   // What the caller itself guarantees on entry.  Later rounds may widen this
   // to branch conditions; today it is the caller's own entry clauses, which is
   // what an inlined proof would get for free as hypotheses.
-  SmallVector<Value> callerAtoms;
+  SmallVector<Atom> callerAtoms;
   for (Operation &operation : caller.getBody().front()) {
     auto require = dyn_cast<RequireOp>(&operation);
     if (!require)
@@ -101,9 +123,15 @@ std::vector<CallSiteFact> veryveri::proofs::analyzeCallSites(FuncOp caller) {
     if (require->getAttrOfType<StringAttr>("vv.kind") ==
         StringAttr::get(caller.getContext(), "domain"))
       continue;
-    collectConjuncts(require.getCondition(), callerAtoms);
+    SmallVector<Value> conjuncts;
+    collectConjuncts(require.getCondition(), conjuncts);
+    for (Value conjunct : conjuncts)
+      callerAtoms.push_back(toAtom(conjunct, {}));
   }
 
+  // Calls are walked in program order, and every guarantee an earlier call
+  // established becomes a fact later calls may rely on: that is what makes a
+  // chain of two calls composable without asking the checker to inline both.
   caller.walk([&](::veryveri::vv::CallOp call) {
     auto callee =
         tables.lookupNearestSymbolFrom<FuncOp>(call, call.getCalleeAttr());
@@ -139,9 +167,10 @@ std::vector<CallSiteFact> veryveri::proofs::analyzeCallSites(FuncOp caller) {
       SmallVector<Value> clauseAtoms;
       collectConjuncts(require.getCondition(), clauseAtoms);
       for (Value atom : clauseAtoms) {
+        Atom wanted = toAtom(atom, substitution);
         bool found = false;
-        for (Value candidate : callerAtoms)
-          if (sameAtom(atom, candidate, substitution)) {
+        for (const Atom &candidate : callerAtoms)
+          if (sameAtom(wanted, candidate)) {
             found = true;
             break;
           }
@@ -155,8 +184,27 @@ std::vector<CallSiteFact> veryveri::proofs::analyzeCallSites(FuncOp caller) {
       }
     }
 
-    if (fact.premises.empty())
-      return; // nothing was demanded; not a call-site fact
+    // What the callee promises on a normal return, in the caller's values.
+    for (Operation &operation : calleeEntry) {
+      auto ensure = dyn_cast<EnsureOp>(&operation);
+      if (!ensure)
+        continue;
+      if (ensure.getOn() != "return")
+        continue;
+      fact.guarantees.push_back(renderClause(ensure.getOperation()));
+      // The clause talks about the callee's result, which at this call is the
+      // call's own result value.
+      llvm::DenseMap<Value, Value> withResult = substitution;
+      if (ensure.getResult() && call.getNumResults() == 1)
+        withResult[ensure.getResult()] = call.getResult(0);
+      SmallVector<Value> clauseAtoms;
+      collectConjuncts(ensure.getCondition(), clauseAtoms);
+      for (Value atom : clauseAtoms)
+        callerAtoms.push_back(toAtom(atom, withResult));
+    }
+
+    if (fact.premises.empty() && fact.guarantees.empty())
+      return; // nothing was demanded and nothing promised
     fact.established = allEstablished;
     facts.push_back(std::move(fact));
   });
