@@ -1,0 +1,128 @@
+//===- Task.h - verification task protocol ----------------------*- C++ -*-===//
+//
+// A task is what the core hands to a backend.  Every task carries the same
+// header (claim identity, source and module digests, origin, domain, exit,
+// dependencies, resource limits) and a payload that depends on the kind of
+// judgment.  Backends read the task, resolve its references inside the module
+// for this run, and return a Result that the core turns into evidence.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef VERYVERI_CORE_VERIFICATION_TASK_H
+#define VERYVERI_CORE_VERIFICATION_TASK_H
+
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/JSON.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace veryveri::verification {
+
+/// The level a claim asks for, or the level a result actually reached.
+/// `unsafe*` does not order against the others: it records who carries the
+/// trust, not how strong the evidence is.
+enum class Level {
+  None,
+  Proved,
+  BoundedProved,
+  RuntimeChecked,
+  UnsafeProved,
+  UnsafeBoundedProved,
+};
+
+llvm::StringRef toString(Level level);
+std::optional<Level> levelFromString(llvm::StringRef text);
+
+/// Engineering gate order.  `unsafe` levels do not participate.
+unsigned strengthRank(Level level);
+
+/// Half-open source range in a specific source snapshot.
+struct SourceRange {
+  std::string file;
+  uint32_t startLine = 0;
+  uint32_t startColumn = 0;
+  uint32_t endLine = 0;
+  uint32_t endColumn = 0;
+};
+
+enum class TaskKind { Logic, Temporal };
+
+llvm::StringRef toString(TaskKind kind);
+
+/// The exit a clause observes.
+enum class ExitKind { Return, Reject, Exit };
+
+llvm::StringRef toString(ExitKind kind);
+std::optional<ExitKind> exitFromString(llvm::StringRef text);
+
+struct ResourceLimits {
+  uint32_t timeoutMs = 15000;
+  uint32_t maxStates = 100000;
+  uint32_t maxDepth = 100;
+};
+
+struct TaskHeader {
+  /// Stable identity of the claim inside the run: property, clause and path.
+  std::string claimId;
+  /// Content digests that make the result reproducible or detectable as stale.
+  std::string sourceDigest;
+  std::string moduleDigest;
+  SourceRange origin;
+  std::string domain;
+  ExitKind exit = ExitKind::Return;
+  /// Claim ids this task depends on; the effective level takes their minimum.
+  std::vector<std::string> dependencies;
+  ResourceLimits limits;
+};
+
+//===----------------------------------------------------------------------===//
+// Payloads
+//===----------------------------------------------------------------------===//
+
+/// A logic obligation: prove `predicate` at the observation point, under the
+/// entry conditions along the execution prefix, for the declared input domain.
+struct LogicPayload {
+  /// Fully qualified source symbol of the function whose body is analysed.
+  std::string function;
+  /// Predicate to prove, as an SSA reference inside the module or an
+  /// expression over the function's formal parameters.
+  std::string predicate;
+  /// Conditions accumulated along the execution prefix, in evaluation order.
+  std::vector<std::string> entryConditions;
+  /// Values that must exist before the observation point and their names.
+  std::vector<std::string> observations;
+};
+
+/// A finite-state obligation: check `property` over the model built from the
+/// declared operations, initial state and environment actions, under the
+/// shared scheduling semantics.
+struct TemporalPayload {
+  std::string model;
+  std::string initial;
+  std::vector<std::string> operations;
+  std::vector<std::string> environmentActions;
+  std::string property;
+  /// Iteration bounds of the finite model handed to the checker.
+  int64_t lowerBound = -8;
+  int64_t upperBound = 8;
+};
+
+struct Task {
+  TaskHeader header;
+  TaskKind kind = TaskKind::Logic;
+  std::optional<LogicPayload> logic;
+  std::optional<TemporalPayload> temporal;
+};
+
+//===----------------------------------------------------------------------===//
+// Serialization
+//===----------------------------------------------------------------------===//
+
+llvm::json::Value toJSON(const Task &task);
+
+} // namespace veryveri::verification
+
+#endif // VERYVERI_CORE_VERIFICATION_TASK_H

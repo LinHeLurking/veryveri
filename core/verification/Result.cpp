@@ -1,0 +1,209 @@
+//===- Result.cpp - backend result protocol ------------------------------===//
+
+#include "core/verification/Result.h"
+
+using namespace llvm;
+using namespace veryveri::verification;
+
+StringRef veryveri::verification::toString(ResultKind kind) {
+  switch (kind) {
+  case ResultKind::Proved:
+    return "proved";
+  case ResultKind::BoundedProved:
+    return "bounded_proved";
+  case ResultKind::RuntimeChecked:
+    return "runtime_checked";
+  case ResultKind::Violated:
+    return "violated";
+  case ResultKind::Unknown:
+    return "unknown";
+  case ResultKind::Incomplete:
+    return "incomplete";
+  case ResultKind::ToolError:
+    return "tool_error";
+  }
+  llvm_unreachable("covered result kind");
+}
+
+std::optional<ResultKind>
+veryveri::verification::resultKindFromString(StringRef text) {
+  return StringSwitch<std::optional<ResultKind>>(text)
+      .Case("proved", ResultKind::Proved)
+      .Case("bounded_proved", ResultKind::BoundedProved)
+      .Case("runtime_checked", ResultKind::RuntimeChecked)
+      .Case("violated", ResultKind::Violated)
+      .Case("unknown", ResultKind::Unknown)
+      .Case("incomplete", ResultKind::Incomplete)
+      .Case("tool_error", ResultKind::ToolError)
+      .Default(std::nullopt);
+}
+
+static json::Array stringsToJSON(const std::vector<std::string> &values) {
+  json::Array array;
+  for (const std::string &value : values)
+    array.push_back(value);
+  return array;
+}
+
+static std::vector<std::string> stringsFromJSON(const json::Array *array) {
+  std::vector<std::string> values;
+  if (!array)
+    return values;
+  for (const json::Value &value : *array)
+    if (auto text = value.getAsString())
+      values.push_back(text->str());
+  return values;
+}
+
+static json::Array rangesToJSON(const std::vector<SourceRange> &ranges) {
+  json::Array array;
+  for (const SourceRange &range : ranges)
+    array.push_back(json::Object{
+        {"file", range.file},
+        {"start", json::Object{{"line", range.startLine},
+                               {"column", range.startColumn}}},
+        {"end",
+         json::Object{{"line", range.endLine}, {"column", range.endColumn}}},
+    });
+  return array;
+}
+
+json::Value veryveri::verification::toJSON(const BackendResult &result) {
+  json::Object object{
+      {"schema", "veryveri.result"},
+      {"version", 1},
+      {"claim_id", result.claimId},
+      {"kind", toString(result.kind)},
+      {"level", toString(result.level)},
+      {"checker",
+       json::Object{{"name", result.checker.name},
+                    {"version", result.checker.version}}},
+      {"scope", result.scope},
+      {"completion", result.completion},
+  };
+
+  json::Array artifacts;
+  for (const Artifact &artifact : result.artifacts)
+    artifacts.push_back(json::Object{{"role", artifact.role},
+                                     {"path", artifact.path},
+                                     {"digest", artifact.digest}});
+  object["artifacts"] = std::move(artifacts);
+
+  if (result.proof) {
+    object["proof"] = json::Object{
+        {"theorem", result.proof->theorem},
+        {"axioms", stringsToJSON(result.proof->axioms)},
+        {"premises", stringsToJSON(result.proof->premises)},
+        {"uncovered", stringsToJSON(result.proof->uncovered)},
+    };
+  }
+
+  if (result.exploration) {
+    object["exploration"] = json::Object{
+        {"explored_states", result.exploration->exploredStates},
+        {"explored_depth", result.exploration->exploredDepth},
+        {"stop_reason", result.exploration->stopReason},
+        {"trace", stringsToJSON(result.exploration->trace)},
+    };
+  }
+
+  json::Array obligations;
+  for (const Obligation &obligation : result.obligations)
+    obligations.push_back(json::Object{
+        {"what", obligation.what},
+        {"locations", rangesToJSON(obligation.locations)},
+        {"reason", obligation.reason},
+    });
+  object["obligations"] = std::move(obligations);
+
+  object["coverage_gaps"] = stringsToJSON(result.coverageGaps);
+  object["trusted_scopes"] = stringsToJSON(result.trustedScopes);
+  object["errors"] = stringsToJSON(result.errors);
+  return object;
+}
+
+std::optional<BackendResult>
+veryveri::verification::resultFromJSON(const json::Value &value) {
+  auto *object = value.getAsObject();
+  if (!object)
+    return std::nullopt;
+
+  BackendResult result;
+  if (auto claim = object->getString("claim_id"))
+    result.claimId = claim->str();
+  if (auto kind = object->getString("kind"))
+    result.kind = resultKindFromString(*kind).value_or(ResultKind::Unknown);
+  if (auto level = object->getString("level"))
+    result.level = levelFromString(*level).value_or(Level::None);
+  if (auto *checker = object->getObject("checker")) {
+    result.checker.name = checker->getString("name").value_or("").str();
+    result.checker.version = checker->getString("version").value_or("").str();
+  }
+  result.scope = object->getString("scope").value_or("").str();
+  result.completion = object->getString("completion").value_or("").str();
+
+  if (auto *artifacts = object->getArray("artifacts")) {
+    for (const json::Value &entry : *artifacts) {
+      auto *entryObject = entry.getAsObject();
+      if (!entryObject)
+        continue;
+      Artifact artifact;
+      artifact.role = entryObject->getString("role").value_or("").str();
+      artifact.path = entryObject->getString("path").value_or("").str();
+      artifact.digest = entryObject->getString("digest").value_or("").str();
+      result.artifacts.push_back(std::move(artifact));
+    }
+  }
+
+  if (auto *proof = object->getObject("proof")) {
+    ProofFacts facts;
+    facts.theorem = proof->getString("theorem").value_or("").str();
+    facts.axioms = stringsFromJSON(proof->getArray("axioms"));
+    facts.premises = stringsFromJSON(proof->getArray("premises"));
+    facts.uncovered = stringsFromJSON(proof->getArray("uncovered"));
+    result.proof = std::move(facts);
+  }
+
+  if (auto *exploration = object->getObject("exploration")) {
+    ExplorationFacts facts;
+    facts.exploredStates = exploration->getInteger("explored_states").value_or(0);
+    facts.exploredDepth = exploration->getInteger("explored_depth").value_or(0);
+    facts.stopReason = exploration->getString("stop_reason").value_or("").str();
+    facts.trace = stringsFromJSON(exploration->getArray("trace"));
+    result.exploration = std::move(facts);
+  }
+
+  if (auto *obligations = object->getArray("obligations")) {
+    for (const json::Value &entry : *obligations) {
+      auto *entryObject = entry.getAsObject();
+      if (!entryObject)
+        continue;
+      Obligation obligation;
+      obligation.what = entryObject->getString("what").value_or("").str();
+      obligation.reason = entryObject->getString("reason").value_or("").str();
+      if (auto *locations = entryObject->getArray("locations")) {
+        for (const json::Value &location : *locations) {
+          if (auto *locationObject = location.getAsObject()) {
+            SourceRange range;
+            range.file = locationObject->getString("file").value_or("").str();
+            if (auto *start = locationObject->getObject("start")) {
+              range.startLine = start->getInteger("line").value_or(0);
+              range.startColumn = start->getInteger("column").value_or(0);
+            }
+            if (auto *end = locationObject->getObject("end")) {
+              range.endLine = end->getInteger("line").value_or(0);
+              range.endColumn = end->getInteger("column").value_or(0);
+            }
+            obligation.locations.push_back(std::move(range));
+          }
+        }
+      }
+      result.obligations.push_back(std::move(obligation));
+    }
+  }
+
+  result.coverageGaps = stringsFromJSON(object->getArray("coverage_gaps"));
+  result.trustedScopes = stringsFromJSON(object->getArray("trusted_scopes"));
+  result.errors = stringsFromJSON(object->getArray("errors"));
+  return result;
+}
