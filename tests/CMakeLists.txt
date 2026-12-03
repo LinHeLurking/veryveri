@@ -104,6 +104,15 @@ add_test(NAME vv-runtime-checked
 add_test(NAME vv-downgrade-trust
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/downgrade-trust-check.sh $<TARGET_FILE:veryveri-verify>)
 
+# Composition: a caller decided from a proved summary, and one that must not
+# inherit from a refuted callee.
+if(TARGET veryveri-lean)
+  add_test(NAME vv-composition
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/composition-check.sh
+            $<TARGET_FILE:veryveri-verify> $<TARGET_FILE:veryveri-lean>)
+  set_tests_properties(vv-composition PROPERTIES TIMEOUT 600)
+endif()
+
 # A claim left open is retried once its callee's summary is published.
 add_test(NAME vv-retry
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/retry-check.sh $<TARGET_FILE:veryveri-verify>)

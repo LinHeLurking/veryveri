@@ -21,7 +21,7 @@ MLIR
 cat > "$work/backend.sh" <<'BACKEND'
 #!/usr/bin/env bash
 set -euo pipefail
-claim=$(sed -n 's/.*"claim_id": *"\([^"]*\)".*/\1/p' "$1")
+claim=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["claim_id"])' "$1")
 status=${AUDIT_STATUS-approved}
 digest=${AUDIT_DIGEST-sha256:abc}
 cat > "$3" <<JSON

@@ -818,9 +818,31 @@ int run() {
 
   // First pass: what did each claim establish on its own?
   std::vector<ClaimOutcome> outcomes;
-  for (const Claim &claim : claims) {
+  // By value: the task is amended with hints as earlier claims are accepted.
+  for (Claim claim : claims) {
     // A contradictory contract is a violation of the specification, whatever
     // backend would have been asked to check it.
+    // A summary published earlier in this run is offered to this claim, so a
+    // caller that comes after its callee is decided from the proved summary
+    // instead of re-deriving it.  Only accepted results are offered.
+    for (const ClaimOutcome &earlier : outcomes) {
+      if (earlier.result.kind != ResultKind::Proved &&
+          earlier.result.kind != ResultKind::BoundedProved &&
+          earlier.result.kind != ResultKind::RuntimeChecked)
+        continue;
+      bool called = false;
+      for (const std::string &dependency : claim.task.header.dependencies)
+        if (dependency == earlier.claim.function)
+          called = true;
+      if (!called)
+        continue;
+      TheoremHint hint;
+      hint.claimId = earlier.claim.id;
+      hint.function = earlier.claim.function;
+      hint.postcondition = earlier.claim.predicate;
+      claim.task.logic->theorems.push_back(std::move(hint));
+    }
+
     std::optional<BackendResult> declaration = declaredTrust(claim.clause);
     std::optional<BackendResult> contradiction =
         checkPreconditions(*module, claim);

@@ -38,7 +38,7 @@ MLIR
 cat > "$work/backend.sh" <<'BACKEND'
 #!/usr/bin/env bash
 set -euo pipefail
-claim=$(sed -n 's/.*"claim_id": *"\([^"]*\)".*/\1/p' "$1")
+claim=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["claim_id"])' "$1")
 cat > "$3" <<JSON
 {"schema": "veryveri.result", "version": 1, "claim_id": "$claim",
  "kind": "bounded_proved", "level": "bounded_proved",
