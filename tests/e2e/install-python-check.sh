@@ -58,9 +58,16 @@ grep -q "withdraw_spec" "$work/fail.log" || {
   cat "$work/fail.log" >&2
   exit 1
 }
-# The ordinary test still passes: the verdicts are per item, not per run.
-grep -q "1 failed, 1 passed" "$work/fail.log" || {
-  echo "expected one failing property and one passing ordinary test" >&2
+# The verdicts are per item: the property is reported as its own failure with
+# its own reason, and the ordinary test keeps its own verdict (here it also
+# fails, because the mutation changes the value it asserts on).
+grep -q "ledger.verify.py::withdraw_spec" "$work/fail.log" || {
+  echo "the property was not reported as a separate failing item" >&2
+  cat "$work/fail.log" >&2
+  exit 1
+}
+grep -q "verdict: violated\|verdict: unknown" "$work/fail.log" || {
+  echo "the failing property did not state why" >&2
   cat "$work/fail.log" >&2
   exit 1
 }

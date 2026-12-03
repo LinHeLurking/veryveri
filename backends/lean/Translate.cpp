@@ -235,6 +235,10 @@ const std::vector<ConcreteValue> *gCurrentArgs = nullptr;
 struct EvalNode {
   virtual ~EvalNode() = default;
   virtual ConcreteValue run() const = 0;
+  /// The value of a closed boolean expression, when the term is a literal.
+  /// Used to recognize `vv.assume %false`, the source's `llvm_unreachable`
+  /// marker, and drop that path instead of treating it as a free assumption.
+  virtual std::optional<bool> constantBool() const { return std::nullopt; }
 };
 
 struct VarNode : EvalNode {
@@ -267,6 +271,7 @@ struct BoolNode : EvalNode {
     result.b = value;
     return result;
   }
+  std::optional<bool> constantBool() const override { return value; }
 };
 
 struct StringNode : EvalNode {
@@ -500,6 +505,13 @@ struct LogicNode : EvalNode {
     result.b = isAnd ? (a.b && b.b) : (a.b || b.b);
     return result;
   }
+  std::optional<bool> constantBool() const override {
+    std::optional<bool> a = lhs->constantBool();
+    std::optional<bool> b = rhs->constantBool();
+    if (!a || !b)
+      return std::nullopt;
+    return isAnd ? (*a && *b) : (*a || *b);
+  }
 };
 
 struct NotNode : EvalNode {
@@ -513,6 +525,11 @@ struct NotNode : EvalNode {
     result.kind = ConcreteValue::Kind::Bool;
     result.b = !a.b;
     return result;
+  }
+  std::optional<bool> constantBool() const override {
+    if (std::optional<bool> inner = value->constantBool())
+      return !*inner;
+    return std::nullopt;
   }
 };
 
@@ -602,7 +619,7 @@ Term comparison(const Term &lhs, const Term &rhs, CmpKind kind,
   if (isRecord && kind != CmpKind::Eq && kind != CmpKind::Ne)
     return makeTerm(resultType, "", "False", nullptr);
   auto eval = std::make_shared<CmpNode>(kind, lhs.eval, rhs.eval, isString);
-  return makeTerm(resultType, "decide " + prop, prop, eval);
+  return makeTerm(resultType, "decide (" + prop + ")", prop, eval);
 }
 
 /// `xor` on Bool, with an evaluator that matches `Bool.xor`.
@@ -802,6 +819,32 @@ public:
   }
 
   bool compileBlock(Block &block, Operation *stop, Term *returnValue);
+
+  /// One acyclic path from the callee entry to a `func.return`.
+  struct PathResult {
+    Term value;
+    Term condition;        // conjunction of the branch and assume conditions
+    bool hasCondition = false;
+  };
+
+  /// Translates a whole function body.  A single-block body keeps the direct
+  /// path; a CFG body is explored path by path with block arguments replaced
+  /// by the incoming values on each edge.
+  bool compileBody(func::FuncOp function, llvm::ArrayRef<Term> arguments,
+                   Term *returned);
+
+  bool exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
+                    std::vector<Term> conditions,
+                    llvm::DenseSet<Block *> visited,
+                    std::vector<PathResult> &paths, unsigned &budget);
+  bool bindBlockArguments(Block *destination, mlir::ValueRange operands,
+                          llvm::DenseMap<Value, Term> &env, Location loc);
+  Term conjoin(llvm::ArrayRef<Term> conditions);
+  Term negate(const Term &condition);
+  /// Reports a refusal both at the call site and at the callee's own body, so
+  /// the report names the production construct that is not modelled.
+  bool failCallee(Location callLoc, func::FuncOp callee, std::string message);
+
   bool compileOp(Operation *op);
   bool compileRegionValue(Region &region, Term *out);
   bool inlineCall(Operation *call, FlatSymbolRefAttr callee, ValueRange operands,
@@ -817,6 +860,10 @@ public:
       *out = it->second;
       return true;
     }
+    if (Operation *definition = value.getDefiningOp())
+      return fail(definition->getLoc(),
+                  "value produced by '" + opName(definition) +
+                      "' is not translated (dependency slice gap)");
     return fail(value.getLoc(),
                 "value defined by control flow the Lean backend does not model "
                 "(block argument of a join)");
@@ -880,6 +927,298 @@ bool Compiler::compileBlock(Block &block, Operation *stop, Term *returnValue) {
       return false;
   }
   return true;
+}
+
+Term Compiler::conjoin(llvm::ArrayRef<Term> conditions) {
+  std::string prop;
+  std::shared_ptr<EvalNode> eval;
+  for (const Term &condition : conditions) {
+    if (!prop.empty())
+      prop += " ∧ ";
+    prop += "(" + propOf(condition) + ")";
+    eval = eval ? std::make_shared<LogicNode>(/*isAnd=*/true, eval, condition.eval)
+                : condition.eval;
+  }
+  if (conditions.empty())
+    return makeTerm(st.boolType(), "true", "True",
+                    std::make_shared<BoolNode>(true));
+  return makeTerm(st.boolType(), "", prop, eval);
+}
+
+Term Compiler::negate(const Term &condition) {
+  std::string prop = "¬ (" + propOf(condition) + ")";
+  return makeTerm(st.boolType(), "decide (" + prop + ")", prop,
+                  std::make_shared<NotNode>(condition.eval));
+}
+
+bool Compiler::failCallee(Location callLoc, func::FuncOp callee,
+                          std::string message) {
+  SourceLoc callSite = sourceLocOf(callLoc);
+  SourceLoc body = sourceLocOf(callee.getLoc());
+  st.gap(callLoc, "call to '" + callee.getSymName().str() + "' at " +
+                      callSite.str() + ": " + message);
+  if (!body.likelySame(callSite))
+    st.gap(callee.getLoc(),
+           "in '" + callee.getSymName().str() + "' (callee body): " + message);
+  failed = true;
+  return false;
+}
+
+bool Compiler::bindBlockArguments(Block *destination,
+                                  mlir::ValueRange operands,
+                                  llvm::DenseMap<Value, Term> &env,
+                                  Location loc) {
+  if (destination->getNumArguments() != operands.size())
+    return fail(loc, "control-flow edge passes " +
+                         std::to_string(operands.size()) +
+                         " values to a block with " +
+                         std::to_string(destination->getNumArguments()) +
+                         " arguments");
+  for (auto [index, operand] : llvm::enumerate(operands)) {
+    Term value;
+    if (!termFor(operand, &value))
+      return false;
+    Value argument = destination->getArgument(index);
+    LeanTypePtr expected = st.typeOf(argument.getType(), loc);
+    if (value.type->lean != expected->lean)
+      return fail(loc, "block argument " + std::to_string(index) +
+                           " expects '" + expected->lean + "' but the edge "
+                           "passes '" + value.type->lean + "'");
+    env[argument] = value;
+  }
+  return true;
+}
+
+bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
+                            std::vector<Term> conditions,
+                            llvm::DenseSet<Block *> visited,
+                            std::vector<PathResult> &paths, unsigned &budget) {
+  Compiler local(st, mode);
+  local.slice = slice;
+  local.env = std::move(env);
+
+  Operation *terminator = block->getTerminator();
+  if (!terminator)
+    return local.fail(Location(UnknownLoc::get(st.module.getContext())),
+                      "block without a terminator");
+
+  for (Operation &op : *block) {
+    if (budget == 0)
+      return local.fail(op.getLoc(),
+                        "callee has too many execution paths to model "
+                        "(path budget exhausted)");
+    --budget;
+
+    if (&op == terminator) {
+      if (auto ret = dyn_cast<func::ReturnOp>(&op)) {
+        if (ret.getNumOperands() != 1)
+          return local.fail(op.getLoc(),
+                            "a return of " +
+                                std::to_string(ret.getNumOperands()) +
+                                " values is not modelled (expected one)");
+        PathResult path;
+        if (!local.termFor(ret.getOperand(0), &path.value))
+          return false;
+        path.condition = local.conjoin(conditions);
+        path.hasCondition = !conditions.empty();
+        paths.push_back(std::move(path));
+        if (paths.size() > 128)
+          return local.fail(op.getLoc(),
+                            "callee has more than 128 execution paths; the "
+                            "Lean backend does not model that shape");
+        return true;
+      }
+      if (auto conditional = dyn_cast<cf::CondBranchOp>(&op)) {
+        Term condition;
+        if (!local.termFor(conditional.getCondition(), &condition))
+          return false;
+
+        // True edge: the branch condition joins the path condition.
+        {
+          llvm::DenseMap<Value, Term> branchEnv = local.env;
+          if (!local.bindBlockArguments(conditional.getTrueDest(),
+                                        conditional.getTrueDestOperands(),
+                                        branchEnv, op.getLoc()))
+            return false;
+          llvm::DenseSet<Block *> branchVisited = visited;
+          if (branchVisited.contains(conditional.getTrueDest()))
+            return local.fail(op.getLoc(),
+                              "control-flow loop back to a block already on "
+                              "this path; loops are not modelled");
+          branchVisited.insert(conditional.getTrueDest());
+          std::vector<Term> branchConditions = conditions;
+          branchConditions.push_back(condition);
+          if (!local.exploreBlock(conditional.getTrueDest(),
+                                  std::move(branchEnv),
+                                  std::move(branchConditions),
+                                  std::move(branchVisited), paths, budget))
+            return false;
+        }
+        // False edge: the negated branch condition joins the path condition.
+        {
+          llvm::DenseMap<Value, Term> branchEnv = local.env;
+          if (!local.bindBlockArguments(conditional.getFalseDest(),
+                                        conditional.getFalseDestOperands(),
+                                        branchEnv, op.getLoc()))
+            return false;
+          llvm::DenseSet<Block *> branchVisited = visited;
+          if (branchVisited.contains(conditional.getFalseDest()))
+            return local.fail(op.getLoc(),
+                              "control-flow loop back to a block already on "
+                              "this path; loops are not modelled");
+          branchVisited.insert(conditional.getFalseDest());
+          std::vector<Term> branchConditions = conditions;
+          branchConditions.push_back(local.negate(condition));
+          if (!local.exploreBlock(conditional.getFalseDest(),
+                                  std::move(branchEnv),
+                                  std::move(branchConditions),
+                                  std::move(branchVisited), paths, budget))
+            return false;
+        }
+        return true;
+      }
+      if (auto branch = dyn_cast<cf::BranchOp>(&op)) {
+        llvm::DenseMap<Value, Term> branchEnv = local.env;
+        if (!local.bindBlockArguments(branch.getDest(), branch.getDestOperands(),
+                                      branchEnv, op.getLoc()))
+          return false;
+        llvm::DenseSet<Block *> branchVisited = visited;
+        if (branchVisited.contains(branch.getDest()))
+          return local.fail(op.getLoc(),
+                            "control-flow loop back to a block already on this "
+                            "path; loops are not modelled");
+        branchVisited.insert(branch.getDest());
+        return local.exploreBlock(branch.getDest(), std::move(branchEnv),
+                                  std::move(conditions),
+                                  std::move(branchVisited), paths, budget);
+      }
+      return local.fail(op.getLoc(), "control-flow operation '" + opName(&op) +
+                                         "' is not modelled by the Lean backend");
+    }
+
+    if (auto assume = dyn_cast<AssumeOp>(&op)) {
+      Term condition;
+      if (!local.termFor(assume.getCondition(), &condition))
+        return false;
+      // `vv.assume %false` is the source's `llvm_unreachable` marker: the path
+      // has no behaviour to model, so it is excluded rather than assumed.
+      std::optional<bool> constant =
+          condition.eval ? condition.eval->constantBool() : std::nullopt;
+      if (constant && !*constant) {
+        if (!assume.getReason().empty())
+          st.assumptions.push_back(
+              "path excluded at " + sourceLocOf(op.getLoc()).str() + ": " +
+              assume.getReason().str());
+        return true;
+      }
+      conditions.push_back(condition);
+      if (!assume.getReason().empty())
+        st.assumptions.push_back("assumed at " + sourceLocOf(op.getLoc()).str() +
+                                 ": " + assume.getReason().str());
+      continue;
+    }
+
+    if (local.skipped(&op))
+      continue;
+    if (!local.compileOp(&op)) {
+      failed = true;
+      return false;
+    }
+  }
+  return local.fail(Location(UnknownLoc::get(st.module.getContext())),
+                    "block is not terminated");
+}
+
+bool Compiler::compileBody(func::FuncOp function,
+                           llvm::ArrayRef<Term> arguments, Term *returned) {
+  if (function.getBody().empty())
+    return failCallee(function.getLoc(), function,
+                      "the function has no body to inline (translation gap)");
+  Block &entry = function.getBody().front();
+  if (arguments.size() != entry.getNumArguments())
+    return failCallee(function.getLoc(), function,
+                      "the call passes " + std::to_string(arguments.size()) +
+                          " arguments but the function takes " +
+                          std::to_string(entry.getNumArguments()));
+
+  // Recursion guard: the callee is on the stack until its body is translated.
+  st.callStack.push_back(function.getSymName().str());
+
+  bool ok = true;
+  if (function.getBody().hasOneBlock()) {
+    this->env.clear();
+    for (auto [index, argument] : llvm::enumerate(entry.getArguments())) {
+      LeanTypePtr expected = st.typeOf(argument.getType(), argument.getLoc());
+      if (arguments[index].type->lean != expected->lean) {
+        ok = failCallee(function.getLoc(), function,
+                        "argument " + std::to_string(index) + " has type '" +
+                            arguments[index].type->lean + "' but the parameter "
+                            "is '" + expected->lean + "'");
+        break;
+      }
+      this->env[argument] = arguments[index];
+    }
+    if (ok)
+      ok = compileBlock(entry, nullptr, returned);
+  } else {
+    std::vector<PathResult> paths;
+    unsigned budget = 4096;
+    llvm::DenseSet<Block *> visited;
+    visited.insert(&entry);
+    llvm::DenseMap<Value, Term> environment;
+    for (auto [index, argument] : llvm::enumerate(entry.getArguments())) {
+      LeanTypePtr expected = st.typeOf(argument.getType(), argument.getLoc());
+      if (arguments[index].type->lean != expected->lean) {
+        ok = failCallee(function.getLoc(), function,
+                        "argument " + std::to_string(index) + " has type '" +
+                            arguments[index].type->lean + "' but the parameter "
+                            "is '" + expected->lean + "'");
+        break;
+      }
+      environment[argument] = arguments[index];
+    }
+    Compiler local(st, mode);
+    local.slice = slice;
+    if (ok) {
+      ok = local.exploreBlock(&entry, std::move(environment), {},
+                              std::move(visited), paths, budget);
+      if (!ok)
+        failed = true;
+    }
+    if (ok) {
+      if (paths.empty()) {
+        ok = failCallee(function.getLoc(), function,
+                        "no path through the callee reaches a return; the "
+                        "backend does not model non-terminating callees");
+      } else {
+        for (const PathResult &path : paths)
+          if (path.value.type->lean != paths.front().value.type->lean) {
+            ok = failCallee(function.getLoc(), function,
+                            "return values of different types are not modelled "
+                            "(one return path yields '" +
+                                path.value.type->lean + "', another '" +
+                                paths.front().value.type->lean + "')");
+            break;
+          }
+      }
+    }
+    if (ok) {
+      Term result = paths.back().value;
+      for (size_t index = paths.size() - 1; index-- > 0;) {
+        const PathResult &path = paths[index];
+        auto eval = std::make_shared<IteNode>(path.condition.eval,
+                                              path.value.eval, result.eval);
+        result = makeTerm(path.value.type,
+                          "(if (" + propOf(path.condition) + ") then (" +
+                              path.value.expr + ") else (" + result.expr + "))",
+                          "", eval);
+      }
+      *returned = result;
+    }
+  }
+
+  st.callStack.pop_back();
+  return ok;
 }
 
 bool Compiler::compileRegionValue(Region &region, Term *out) {
@@ -1050,24 +1389,14 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
                          "' (translation gap)");
   }
   llvm::StringRef name = function.getSymName();
-  if (llvm::is_contained(st.callStack, name.str())) {
-    return fail(loc, "recursive call to '" + name.str() +
-                         "' is not modelled (requires an induction proof)");
-  }
-  if (function.isDeclaration()) {
-    return fail(loc, "call to declared-only function '" + name.str() +
-                         "' has no body to inline (translation gap)");
-  }
-  if (!function.getBody().hasOneBlock()) {
-    return fail(loc, "call to '" + name.str() +
-                         "' whose body has multiple blocks is not modelled");
-  }
-  if (operands.size() != function.getNumArguments()) {
-    return fail(loc, "call to '" + name.str() + "' with " +
-                         std::to_string(operands.size()) +
-                         " arguments but the function takes " +
-                         std::to_string(function.getNumArguments()));
-  }
+  if (llvm::is_contained(st.callStack, name.str()))
+    return failCallee(loc, function,
+                      "recursive call to '" + name.str() +
+                          "' is not modelled (it requires an induction "
+                          "proof)");
+  if (function.isDeclaration())
+    return failCallee(loc, function,
+                      "the function is declared but has no body to inline");
 
   std::vector<Term> arguments;
   arguments.reserve(operands.size());
@@ -1078,43 +1407,37 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
     arguments.push_back(argument);
   }
 
-  Compiler nested(st, Mode::InlinedCallee);
-  Block &entry = function.getBody().front();
+  // The dependency slice of the callee: everything its returns and contract
+  // clauses read, across all blocks.
   llvm::DenseSet<Operation *> calleeSlice;
-  // The callee's return values are what the caller observes; its preconditions
-  // are executed at every call, so they are always visited.
-  for (Operation &op : entry)
-    if (auto ret = dyn_cast<func::ReturnOp>(op))
-      for (Value operand : ret.getOperands())
-        collectSlice(operand, calleeSlice);
-  for (Operation &op : entry)
-    if (auto require = dyn_cast<RequireOp>(op))
-      collectSlice(require.getCondition(), calleeSlice);
-    else if (auto assume = dyn_cast<AssumeOp>(op))
-      collectSlice(assume.getCondition(), calleeSlice);
-  nested.slice = &calleeSlice;
-  for (auto [index, argument] : llvm::enumerate(entry.getArguments())) {
-    const Term &provided = arguments[index];
-    if (provided.type->lean !=
-        st.typeOf(argument.getType(), argument.getLoc())->lean)
-      return fail(loc, "argument " + std::to_string(index) + " of '" +
-                           name.str() + "' has type '" + provided.type->lean +
-                           "' but the parameter is '" +
-                           st.typeOf(argument.getType(), argument.getLoc())->lean +
-                           "'");
-    nested.env[argument] = provided;
-  }
+  for (Block &block : function.getBody())
+    for (Operation &op : block) {
+      if (auto ret = dyn_cast<func::ReturnOp>(op))
+        for (Value operand : ret.getOperands())
+          collectSlice(operand, calleeSlice);
+      else if (auto require = dyn_cast<RequireOp>(op))
+        collectSlice(require.getCondition(), calleeSlice);
+      else if (auto assume = dyn_cast<AssumeOp>(op))
+        collectSlice(assume.getCondition(), calleeSlice);
+      // Branch conditions and block-argument operands are part of the value
+      // dependency of every path through the callee.
+      if (op.hasTrait<OpTrait::IsTerminator>())
+        for (Value operand : op.getOperands())
+          collectSlice(operand, calleeSlice);
+    }
 
-  st.callStack.push_back(name.str());
+  Compiler nested(st, Mode::InlinedCallee);
+  nested.slice = &calleeSlice;
   Term returned;
-  bool ok = nested.compileBlock(entry, nullptr, &returned);
-  st.callStack.pop_back();
-  if (!ok)
+  bool ok = nested.compileBody(function, arguments, &returned);
+  if (!ok) {
+    failed = true;
     return false;
+  }
   if (results.size() != 1)
-    return fail(loc, "call to '" + name.str() + "' returning " +
-                         std::to_string(results.size()) +
-                         " values is not modelled (expected one)");
+    return failCallee(loc, function,
+                      "a call returning " + std::to_string(results.size()) +
+                          " values is not modelled (expected one)");
   env[results[0]] = returned;
   return true;
 }
@@ -1540,30 +1863,61 @@ std::optional<Observation> findObservation(ModuleOp module,
   return std::nullopt;
 }
 
-/// Splits `require@42` / `assume@42` and returns the referenced line.
-std::optional<uint32_t> referencedLine(llvm::StringRef text) {
+/// A clause reference in a task: `require@42`, `require@42:7`, `ensure@42:7`.
+/// The column is optional; when present it is matched exactly.
+struct ClauseRef {
+  uint32_t line = 0;
+  uint32_t column = 0;
+  bool hasColumn = false;
+};
+
+std::optional<ClauseRef> referencedClause(llvm::StringRef text) {
   size_t at = text.find('@');
   if (at == llvm::StringRef::npos)
     return std::nullopt;
-  uint32_t line = 0;
-  if (text.drop_front(at + 1).getAsInteger(10, line))
+  llvm::StringRef rest = text.drop_front(at + 1);
+  size_t digits = 0;
+  while (digits < rest.size() && llvm::isDigit(rest[digits]))
+    ++digits;
+  if (digits == 0)
     return std::nullopt;
-  return line;
+  ClauseRef reference;
+  if (rest.take_front(digits).getAsInteger(10, reference.line))
+    return std::nullopt;
+  if (digits < rest.size() && rest[digits] == ':') {
+    size_t columnDigits = digits + 1;
+    size_t end = columnDigits;
+    while (end < rest.size() && llvm::isDigit(rest[end]))
+      ++end;
+    if (end > columnDigits &&
+        !rest.slice(columnDigits, end).getAsInteger(10, reference.column)) {
+      reference.hasColumn = true;
+    }
+  }
+  return reference;
 }
 
-Operation *findClauseByLine(func::FuncOp function, uint32_t line,
-                            bool require) {
-  Operation *found = nullptr;
+Operation *findClause(func::FuncOp function, const ClauseRef &reference,
+                      bool require) {
+  Operation *exact = nullptr;
+  std::vector<Operation *> byLine;
   function.walk([&](Operation *op) {
-    if (found)
-      return;
     bool matches = require ? isa<RequireOp>(op) : isa<AssumeOp>(op);
     if (!matches)
       return;
-    if (sourceLocOf(op->getLoc()).line == line)
-      found = op;
+    SourceLoc where = sourceLocOf(op->getLoc());
+    if (where.line != reference.line)
+      return;
+    byLine.push_back(op);
+    if (reference.hasColumn && where.column == reference.column)
+      exact = op;
   });
-  return found;
+  if (exact)
+    return exact;
+  // Without an exact column match the line must still identify one clause.
+  if (byLine.size() == 1)
+    return byLine.front();
+  return nullptr;
 }
 
 } // namespace detail
@@ -1653,7 +2007,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   // wrong claim.
   if (task.logic && !task.logic->predicate.empty()) {
     llvm::StringRef predicate = task.logic->predicate;
-    std::optional<uint32_t> line = detail::referencedLine(predicate);
+    std::optional<detail::ClauseRef> reference =
+        detail::referencedClause(predicate);
     bool isEnsureReference = predicate.starts_with("ensure@");
     if (!isEnsureReference) {
       state.gap(ensure.getLoc(),
@@ -1661,7 +2016,10 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
                     "' is not an `ensure@<line>` reference; the Lean backend "
                     "does not translate free-form predicate expressions and "
                     "will not substitute a different predicate");
-    } else if (line && model.observation.line != 0 && *line != model.observation.line) {
+    } else if (reference && model.observation.line != 0 &&
+               (reference->line != model.observation.line ||
+                (reference->hasColumn && model.observation.column != 0 &&
+                 reference->column != model.observation.column))) {
       state.gap(ensure.getLoc(),
                 "predicate reference '" + predicate.str() +
                     "' names a different observation point than the task origin (" +
@@ -1698,6 +2056,10 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     else if (auto assume = dyn_cast<AssumeOp>(op))
       detail::collectSlice(assume.getCondition(), claimSlice);
   compiler.slice = &claimSlice;
+
+  // The claim's own function is on the stack too: a call back to it is
+  // recursion and must not expand forever.
+  state.callStack.push_back(function.getSymName().str());
 
   bool found = false;
   for (Operation &op : entry) {
@@ -1741,6 +2103,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     if (!compiler.compileOp(&op))
       break;
   }
+  state.callStack.pop_back();
+
   if (!found && state.gaps.empty())
     state.gap(ensure.getLoc(),
               "the observation point is not provable from the function entry "
@@ -1750,10 +2114,12 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   // Resolve explicitly listed entry conditions by their source location.
   if (explicitConditions) {
     for (const std::string &text : explicitTexts) {
-      std::optional<uint32_t> line = detail::referencedLine(text);
+      std::optional<detail::ClauseRef> reference =
+          detail::referencedClause(text);
       bool isAssume = llvm::StringRef(text).starts_with("assume@");
       Operation *clause =
-          line ? detail::findClauseByLine(function, *line, !isAssume) : nullptr;
+          reference ? detail::findClause(function, *reference, !isAssume)
+                    : nullptr;
       if (!clause) {
         state.gap(ensure.getLoc(),
                   "entry condition '" + text +
@@ -1837,32 +2203,25 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   // publishes per-function theorems.  A failure here is not a claim gap.
   for (const auto &entryFunction : state.functions) {
     func::FuncOp callee = entryFunction.second;
-    if (callee.isDeclaration() || !callee.getBody().hasOneBlock())
-      continue;
-    if (callee.getBody().empty())
+    if (callee.isDeclaration() || callee.getBody().empty())
       continue;
     detail::OpState local;
     local.module = module;
     local.functions = state.functions;
     std::string defParams;
-    std::string defArgs;
     detail::Compiler definitionCompiler(local,
                                         detail::Compiler::Mode::FunctionDef);
+    std::vector<detail::Term> parameters;
     for (auto [index, argument] : llvm::enumerate(callee.getArguments())) {
       std::string name = "x" + std::to_string(index);
-      local.typeOf(argument.getType(), argument.getLoc());
-      defParams += "(" + name + " : " +
-                   local.typeOf(argument.getType(), argument.getLoc())->lean +
-                   ") ";
-      defArgs += name + " ";
+      LeanTypePtr type =
+          local.typeOf(argument.getType(), argument.getLoc());
+      defParams += "(" + name + " : " + type->lean + ") ";
       auto node = std::make_shared<detail::VarNode>(index);
-      definitionCompiler.env[argument] =
-          detail::makeTerm(local.typeOf(argument.getType(), argument.getLoc()),
-                           name, "", node);
+      parameters.push_back(detail::makeTerm(type, name, "", node));
     }
     detail::Term returned;
-    if (!definitionCompiler.compileBlock(callee.getBody().front(), nullptr,
-                                         &returned))
+    if (!definitionCompiler.compileBody(callee, parameters, &returned))
       continue;
     std::string name =
         "vv_def_" + detail::sanitizeIdent(callee.getSymName(), "f");
@@ -1951,6 +2310,17 @@ std::string ClaimModel::definitionsText() const {
 
 namespace {
 
+/// `split <;> split <;> ... <;> finish` for every depth up to `depth`.
+/// `split` fails on a goal without an `if`, so the alternatives are tried
+/// innermost-shallowest first; the final `finish` handles goals with no branch
+/// at all.
+std::string splitChain(unsigned depth, const std::string &finish) {
+  std::string chain = finish;
+  for (unsigned index = 0; index < depth; ++index)
+    chain = "split <;> " + chain;
+  return chain;
+}
+
 std::string proofBattery(const std::vector<std::string> &lemmas,
                          const std::string &introNames) {
   std::string simpSet;
@@ -1958,6 +2328,18 @@ std::string proofBattery(const std::vector<std::string> &lemmas,
     simpSet += lemma + ", ";
   if (!simpSet.empty())
     simpSet.resize(simpSet.size() - 2);
+
+  // A callee with a switch lowers to a chain of `if`s; the claim then needs
+  // case analysis on the branch conditions.  Try a bounded set of split
+  // depths, since a branch may contain no further `if`.
+  constexpr unsigned kMaxSplitDepth = 8;
+  auto withSplits = [&](const std::string &finish) {
+    std::string alternatives;
+    for (unsigned depth = 1; depth <= kMaxSplitDepth; ++depth)
+      alternatives += "| (" + splitChain(depth, finish) + ") ";
+    alternatives += "| (" + finish + ")";
+    return "(simp only [" + simpSet + "] at *; first " + alternatives + ")";
+  };
 
   std::string body;
   if (!introNames.empty())
@@ -1969,6 +2351,9 @@ std::string proofBattery(const std::vector<std::string> &lemmas,
   body += "    | (simp only [" + simpSet + "] at *; simp_all)\n";
   body += "    | (simp only [" + simpSet + "] at *; constructor <;> trivial)\n";
   body += "    | (simp only [" + simpSet + "] at *; constructor <;> omega)\n";
+  body += "    | " + withSplits("omega") + "\n";
+  body += "    | " + withSplits("simp_all") + "\n";
+  body += "    | " + withSplits("trivial") + "\n";
   body += "    | (simp only [" + simpSet + "] at *)\n";
   body += "    | (simp [" + simpSet + "] at *)\n";
   return body;

@@ -59,3 +59,18 @@ if(TARGET veryveri-cc AND TARGET veryveri-lean)
             $<TARGET_FILE:veryveri-lean>)
   set_tests_properties(vv-bootstrap PROPERTIES TIMEOUT 600)
 endif()
+
+# Installed-package acceptance: a downstream CMake project and a downstream
+# pytest project use the installed artifacts only.
+if(TARGET veryveri-cc AND TARGET veryveri-lean AND TARGET veryveri-verify)
+  add_test(NAME vv-install-cmake
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/install-check.sh)
+  set_tests_properties(vv-install-cmake PROPERTIES TIMEOUT 900)
+
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME vv-install-python
+      COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/install-python-check.sh)
+    set_tests_properties(vv-install-python PROPERTIES TIMEOUT 900)
+  endif()
+endif()

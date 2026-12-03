@@ -211,6 +211,53 @@ CASES_LIST = [
         },
     },
     {
+        "name": "switch-return-multiblock",
+        "module": "switch-return.mlir",
+        "task": task("rank_caller#ensure1", "switch.c", 19, 3,
+                     function="rank_caller"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "obligations": [],
+            "gaps_contain": [],
+        },
+    },
+    {
+        "name": "join-with-block-argument",
+        "module": "join-record.mlir",
+        "task": task("join_caller#ensure1", "ledger.cpp", 21, 3,
+                     function="join_caller"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "obligations": [],
+            "gaps_contain": [],
+        },
+    },
+    {
+        "name": "recursive-callee",
+        "module": "recursive.mlir",
+        "task": task("rec_caller#ensure1", "rec.c", 7, 3,
+                     function="rec_caller"),
+        "expect": {
+            "kind": "unknown",
+            "level": "none",
+            "gaps_contain": ["recursive call"],
+            "obligations": [{"line": 2}, {"line": 1}],
+        },
+    },
+    {
+        "name": "chained-comparison-condition",
+        "module": "chained-comparison.mlir",
+        "task": task("withdraw_spec#ensure1", "ledger.verify.py", 11, 5,
+                     function="withdraw_spec",
+                     entry_conditions=["require@9"]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+        },
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),
@@ -256,7 +303,11 @@ def run_case(tool, workroot, case, lean_path):
                "--print-lean", os.path.join(directory, "printed.lean")]
     if lean_path:
         command += ["--lean", lean_path]
-    completed = subprocess.run(command, capture_output=True, text=True)
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=180)
+    except subprocess.TimeoutExpired:
+        raise Failure("backend did not terminate within 180s")
     if completed.returncode != 0:
         raise Failure("backend exited with %d: %s" %
                       (completed.returncode, completed.stderr.strip()))

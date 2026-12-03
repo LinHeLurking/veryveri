@@ -15,6 +15,12 @@ The backend boundary is the one the core driver uses:
 veryveri-lean <task.json> <module.mlir> <result.json>
 ```
 
+Task references are matched against source locations: `logic.predicate` is
+`ensure@<line>` or `ensure@<line>:<column>` and entry conditions are
+`require@<line>` / `require@<line>:<column>`; a column, when present, must match
+exactly. `limits.timeoutMs` is a budget for the whole task: the proof, the
+conditional re-check and the counterexample check share one deadline.
+
 Options: `--lean <path>` (default: `lean` on `PATH`), `--workdir <dir>`
 (default: the directory of `<result.json>`), `--prelude <Semantics.lean>`,
 `--print-lean <file>` (write the generated file where a human can read it),
@@ -63,12 +69,13 @@ Operations:
 | `vv.snapshot` / `vv.old` | the captured value |
 | `vv.field` / `vv.construct` | structure projection / construction |
 | `vv.call`, `func.call` | the callee's body is inlined recursively (a checked per-function theorem is not published by the core yet) |
+| `cf.cond_br` / `cf.br`, block arguments | the callee CFG is walked path by path; block arguments are replaced by the incoming values on each edge and a join becomes nested `if`s |
 | `scf.if` | `if-then-else` |
 | `arith.addi/subi/muli` | machine arithmetic + a no-overflow obligation at the operation |
 | `arith.divsi/remsi` | `Int.tdiv` / `Int.tmod` (C/C++ truncation) + nonzero-divisor and no-overflow obligations |
 | `arith.cmpi`, `arith.select`, `arith.andi/ori/xori`, `arith.extsi/trunci` | comparisons, ite, boolean connectives, width obligations |
 | `vv.require` | entry-condition hypothesis (or, inside an inlined callee, a call-site obligation) |
-| `vv.assume` | hypothesis, recorded as a premise |
+| `vv.assume` | hypothesis; `vv.assume %false` (the source's `llvm_unreachable` marker) excludes that path instead of assuming it |
 | `vv.trust_scope` | recorded as `trusted_scopes`; its body has no values and cannot feed a claim |
 
 The slice is the dependency cone of the observation predicate, its `result`
@@ -79,10 +86,13 @@ execution prefix does not poison a claim that does not read it — the
 Explicit gaps (each carries the original operation's source location): any
 other operation, any other type, containers (`vv.seq/set/map/option`,
 `vv.len/index/range/quantify`), floats, `vv.opaque_call`, `vv.unsupported`,
-multi-block control flow and `cf.*`, recursive calls, calls to functions without
-a body, multiple results/returns, exits other than normal return
-(`on = "reject" / "exit"`), and free-form textual predicates (the backend
-refuses to substitute a different predicate).
+non-`cf` control flow (loops and back edges are recognized and refused; a
+callee with more than 128 paths or an exhausted path budget is refused),
+recursive calls, calls to functions without a body, multiple results/returns,
+exits other than normal return (`on = "reject" / "exit"`), and free-form
+textual predicates (the backend refuses to substitute a different predicate).
+When a callee cannot be inlined the gap is reported at the call site **and** at
+the callee's own body location, so the report names the production construct.
 
 ## Proof generation
 
@@ -138,8 +148,11 @@ Pinned checker: Lean 4.36.0 (`/root/.local/bin/lean`).
 
 ## Deferred
 
-* Multi-block control flow, loops, recursion and `cf.*` need path conditions,
-  loop invariants and induction; today they are explicit gaps.
+* Loops and recursion need invariants and induction; today they are explicit
+  gaps carrying the loop/callee location.  Straight-line multi-block CFGs
+  (`cf.cond_br`/`cf.br`, joins with block arguments, switch returns) are
+  covered by path enumeration; a path marked unreachable by `vv.assume %false`
+  is excluded.
 * Containers, maps, strings beyond equality, and floats are gaps.
 * `vv.cmp` float predicates, `vv.quantify`, `vv.range`, `vv.index` and `vv.len`
   are gaps.

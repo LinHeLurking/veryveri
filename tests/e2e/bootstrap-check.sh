@@ -6,15 +6,15 @@
 #   * the C++ frontend parses real core sources and emits a module the shared
 #     IR accepts;
 #   * every `V_ENSURE` becomes its own claim in the report;
+#   * the cross-function ordering property is proved: `strengthRank` lowers to
+#     a switch CFG, and the Lean backend inlines the multi-block callee
+#     (branch conditions, block arguments and the unreachable path);
 #   * each construct the frontend cannot model yet is a located gap, and a
 #     claim whose prefix runs through one is `unknown` — never `proved`.
 #
-# The blocking construct found here is the signal the design asks for
-# ("首版优先级由自举报告中真实阻断的 C++ 构造决定").  The frontend learned the
-# enum `switch` in `strengthRank`; the remaining blocker is the Lean backend's
-# refusal to inline a callee with more than one block.  When that lands this
-# script's expected verdict flips from `unknown` to `proved`, as a visible
-# change rather than a silent one.
+# The remaining blocker is the gate's `GateOutcome`/`std::vector` path, which
+# the frontend does not lower yet; its gap must keep naming the construct and
+# its source location.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -47,7 +47,7 @@ EOF
 "$root/build/tools/veryveri-opt/veryveri-opt" "$work/module.mlir" -o /dev/null
 
 "$driver" "$work/module.mlir" --out "$work/report" \
-  --logic-backend "$backend" --target proved > /dev/null || true
+  --logic-backend "$backend" --target proved || true
 
 python3 - "$work/report/report.json" <<'CHECK'
 import json, pathlib, sys
@@ -62,26 +62,25 @@ assert ids == [
     "evidence_at_the_target_level_is_satisfied#ensure1",
 ], ids
 
+# The ordering property is a cross-function proof: `strengthRank` returns from
+# a switch CFG, and the backend inlines it.  Both clauses must be proved on the
+# declared input domain.
+for ordering in claims[:2]:
+    assert ordering["policy_result"] == "satisfied", ordering
+    assert ordering["effective_level"] == "proved", ordering
+    assert ordering["target_level"] == "proved", ordering
+    assert ordering["coverage_gaps"] == [], ordering
+    assert not ordering["obligations"], ordering
+
 # A claim that did not reach a conclusion must name what is missing and where;
-# silence is the failure mode this whole design refuses.
-for claim in claims:
-    assert claim["policy_result"] != "satisfied", claim
-    text = " ".join(claim["obligations"] + claim["coverage_gaps"])
-    assert text.strip(), claim
-    assert ".cpp:" in text, claim
-
-# The ordering property is now lowered by the frontend; what blocks it is the
-# backend's refusal to inline a callee whose body has more than one block
-# (`strengthRank` returns from every switch case).  The gap still names the
-# callee, so the reader knows which implementation is unmodelled.
-ordering = claims[0]
-gap = " ".join(ordering["coverage_gaps"])
-assert "multiple blocks" in gap, ordering
-
-# The gate property is blocked earlier, when the frontend meets std::vector.
+# silence is the failure mode this whole design refuses.  Today that is the
+# gate property, blocked when the frontend meets std::vector / GateOutcome.
 gate = claims[2]
-gate_gap = " ".join(gate["coverage_gaps"])
-assert "GateOutcome" in gate_gap or "GateInput" in gate_gap or "vector" in gate_gap, gate
+assert gate["policy_result"] != "satisfied", gate
+gate_text = " ".join(gate["obligations"] + gate["coverage_gaps"])
+assert gate_text.strip(), gate
+assert ".cpp:" in gate_text, gate
+assert "GateOutcome" in gate_text or "GateInput" in gate_text or "vector" in gate_text, gate
 
-print("bootstrap checks passed (gaps are explicit and located)")
+print("bootstrap checks passed: ordering proved, gate gap located")
 CHECK

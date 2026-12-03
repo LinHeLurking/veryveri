@@ -45,6 +45,8 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 
+#include <chrono>
+
 using namespace llvm;
 using namespace mlir;
 using namespace veryveri;
@@ -378,6 +380,30 @@ int main(int argc, char **argv) {
     return finish(0);
   }
 
+  // `limits.timeoutMs` covers the whole task: every kernel invocation
+  // (proof, conditional re-check, counterexample) shares one deadline.
+  auto deadline = std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(task->header.limits.timeoutMs);
+  auto remainingMs = [&]() -> int64_t {
+    std::chrono::milliseconds left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+    return left.count() > 0 ? left.count() : 0;
+  };
+  auto runWithBudget = [&](llvm::StringRef fileName,
+                           llvm::StringRef text) -> llvm::Expected<LeanRun> {
+    int64_t left = remainingMs();
+    if (left == 0) {
+      LeanRun exhausted;
+      exhausted.started = true;
+      exhausted.timedOut = true;
+      exhausted.output = "the task timeout was exhausted before the kernel ran";
+      return exhausted;
+    }
+    return runGenerated(*tool, workDir, fileName, text,
+                        static_cast<uint32_t>(left), result);
+  };
+
   std::string baseName = safeName(task->header.claimId);
   if (baseName.empty())
     baseName = "claim";
@@ -434,8 +460,7 @@ int main(int argc, char **argv) {
     raw_fd_ostream stream(printFile, ec);
     stream << text;
   }
-  Expected<LeanRun> run =
-      runGenerated(*tool, workDir, proofName, text, timeoutMs, result);
+  Expected<LeanRun> run = runWithBudget(proofName, text);
   if (!run) {
     failWith(result, toString(run.takeError()));
     return finish(0);
@@ -533,8 +558,7 @@ int main(int argc, char **argv) {
         leanFileHeader(*task, modulePath) + prelude + "\n" +
         model->renderProofFile(/*withObligationTheorems=*/false);
     Expected<LeanRun> conditionalRun =
-        runGenerated(*tool, workDir, conditionalName, conditionalText,
-                     timeoutMs, result);
+        runWithBudget(conditionalName, conditionalText);
     bool conditionalClean =
         conditionalRun && !conditionalRun->timedOut &&
         conditionalRun->errors().empty() &&
@@ -624,8 +648,7 @@ int main(int argc, char **argv) {
         model->renderCounterexampleFile(search.args, counterexampleName);
     std::string counterexampleFile = "counterexample-" + baseName + ".lean";
     Expected<LeanRun> counterexampleRun =
-        runGenerated(*tool, workDir, counterexampleFile, counterexampleText,
-                     timeoutMs, result);
+        runWithBudget(counterexampleFile, counterexampleText);
     if (!counterexampleRun) {
       failWith(result, toString(counterexampleRun.takeError()));
       return finish(0);
