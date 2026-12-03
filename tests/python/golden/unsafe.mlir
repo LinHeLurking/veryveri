@@ -56,8 +56,14 @@ module {
 
   func.func @legacy(%arg0: !vv.int) -> !vv.int {
     %0 = vv.int.const 0 loc("tests/python/fixtures/unsafe/normalize.py":9:13)
-    %1 = vv.unsupported {what = "for statement"} : !vv.unknown loc("tests/python/fixtures/unsafe/normalize.py":10:5)
-    return %0 : !vv.int loc("tests/python/fixtures/unsafe/normalize.py":12:5)
+    %1 = vv.int.const 0 loc("tests/python/fixtures/unsafe/normalize.py":10:18)
+    %2 = vv.range %1, %arg0 : !vv.int, !vv.int -> !vv.seq<!vv.int> loc("tests/python/fixtures/unsafe/normalize.py":10:18)
+    %3 = vv.fold %2, %0 {binder = "entry"} : !vv.seq<!vv.int>, !vv.int -> !vv.int {
+      ^bb0(%4: !vv.int, %5: !vv.int):
+        %6 = vv.add %5, %4 : !vv.int loc("tests/python/fixtures/unsafe/normalize.py":11:17)
+        vv.yield %6 : !vv.int loc("tests/python/fixtures/unsafe/normalize.py":10:5)
+    } loc("tests/python/fixtures/unsafe/normalize.py":10:5)
+    return %3 : !vv.int loc("tests/python/fixtures/unsafe/normalize.py":12:5)
   } loc("tests/python/fixtures/unsafe/normalize.py":8:1)
 
   func.func @audited(%arg0: !vv.int) -> !vv.int attributes {vv.target = "unsafe_proved"} {

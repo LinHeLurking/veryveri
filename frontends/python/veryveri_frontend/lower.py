@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from . import contract as contract_module
-from . import ir, symbols
+from . import folds, ir, sequences, symbols
 from .emitter import FunctionEmitter
 
 
@@ -122,7 +122,7 @@ def collect_dsl(module) -> DSLBindings:
     return DSLBindings(frozenset(modules), tuple(functions))
 
 
-class Lowerer:
+class Lowerer(sequences.SequenceLowering, folds.FoldLowering):
     """Lowers one function body into a ``FunctionEmitter``."""
 
     def __init__(
@@ -171,6 +171,7 @@ class Lowerer:
         self._touch_stack: list[set[str]] = []
         self._branch_return = False
         self._unsound_flow = False
+        self._init_sequences()
         #: Pure expressions memoised by their SSA-normalised form.  Guard
         #: analysis compares clauses by value identity, so writing the same
         #: condition twice must reuse the same SSA value instead of a
@@ -184,8 +185,12 @@ class Lowerer:
     def bind_parameters(self, parameters: list[tuple[str, ir.VVType]]) -> None:
         for index, (name, type_) in enumerate(parameters):
             self.env[name] = Value(self.emitter.argument(index), type_)
+            self._param_names.add(name)
 
     def run(self, body: list[ast.stmt]) -> None:
+        # Parameters are the result of a bound method when `self` is implicit;
+        # either way, only a list built in this function has no other alias.
+        self._scan_escapes(body)
         if self.trust is not None:
             self._open_trust_scope()
         if self.contract is not None:
@@ -277,6 +282,8 @@ class Lowerer:
             if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                 # A bare string statement is a docstring, not an action.
                 return
+            if self._append_statement(node):
+                return
             self.expr(node.value)
         elif isinstance(node, (ast.Pass, ast.Import, ast.ImportFrom)):
             return
@@ -285,7 +292,9 @@ class Lowerer:
         elif isinstance(node, ast.If):
             if not self._guard_statement(node, next_statement):
                 self._if_statement(node)
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        elif isinstance(node, ast.For):
+            self._for_statement(node)
+        elif isinstance(node, (ast.AsyncFor, ast.While)):
             self.statement_gap(f"{type(node).__name__.lower()} statement", ir.loc_of(self.module.display, node))
         elif isinstance(node, ast.With):
             self.statement_gap("with statement", ir.loc_of(self.module.display, node))
@@ -310,6 +319,7 @@ class Lowerer:
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             self.env[node.targets[0].id] = value
             self._touch(node.targets[0].id)
+            self._note_binding(node.targets[0].id, node.value, value)
             return
         if all(isinstance(target, ast.Name) for target in node.targets):
             for target in node.targets:
@@ -330,8 +340,8 @@ class Lowerer:
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
             return
-        value = self.expr(node.value)
         declared = self.project.annotation(self.module, node.annotation)
+        value = self.expr_expected(node.value, declared)
         if isinstance(node.target, ast.Name):
             if declared.kind != "unknown" and declared.text != value.type.text:
                 self.gaps.add(
@@ -342,6 +352,7 @@ class Lowerer:
                 )
             self.env[node.target.id] = value
             self._touch(node.target.id)
+            self._note_binding(node.target.id, node.value, value)
             return
         self.statement_gap("annotated assignment target", ir.loc_of(self.module.display, node))
 
@@ -380,7 +391,7 @@ class Lowerer:
                 self.emitter.return_value(None, None, loc)
             self._returned = True
             return
-        value = self.expr(node.value)
+        value = self.expr_expected(node.value, self.result_type)
         if self.result_type is None:
             self.gaps.add("return with a value from a void function", loc, self.owner, "type")
             self._flush_exit_guard()
@@ -745,6 +756,8 @@ class Lowerer:
             return self._unaryop(node, loc)
         if isinstance(node, ast.Call):
             return self._call(node, loc)
+        if isinstance(node, ast.List):
+            return self._list_literal(node, loc, None)
         if isinstance(node, ast.IfExp):
             return self._ifexp(node, loc)
         return self.gap_value(_describe(node), loc, ir.UNKNOWN)

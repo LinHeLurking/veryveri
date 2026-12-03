@@ -188,7 +188,10 @@ def test_unsupported_constructs_are_explicit():
     support.assert_driver_accepts(text)
 
     what = {gap.what for gap in extraction.gaps}
-    assert "for statement" in what
+    # A loop over a sequence with one carried value is a fold now; the loops
+    # that remain gaps say why they are not folds.
+    assert any(what_.startswith("for statement is not a fold") for what_ in what)
+    assert "vv.fold" in text
     assert "list comprehension" in what
     # An `if` now lowers to an `scf.if`; a `return` inside a branch still has no
     # function terminator it can become, so that path is the explicit gap.
@@ -363,7 +366,8 @@ def test_property_level_unsupported_statement_is_attributed():
     property_gaps = extraction.gaps_for("gap_spec")
     # The `if` lowers to a region now; the loop in the property is still a gap,
     # and it is attributed to the property.
-    assert any(gap.what == "for statement" for gap in property_gaps)
+    loop_gaps = [gap for gap in property_gaps if gap.what.startswith("for statement is not a fold")]
+    assert loop_gaps and "an effect" in loop_gaps[0].what
     assert not any(gap.what == "if statement" for gap in property_gaps)
     # The ensure inside the `if` branch is emitted in that region; the ensure
     # inside the unmodelled loop is not silently claimed.

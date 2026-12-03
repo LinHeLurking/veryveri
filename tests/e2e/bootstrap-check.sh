@@ -73,14 +73,20 @@ for ordering in claims[:2]:
     assert not ordering["obligations"], ordering
 
 # A claim that did not reach a conclusion must name what is missing and where;
-# silence is the failure mode this whole design refuses.  Today that is the
-# gate property, blocked when the frontend meets std::vector / GateOutcome.
+# silence is the failure mode this whole design refuses.  The gate is blocked
+# today by the diagnostic-message branch of `gate()` (string concatenation and
+# an early-return loop), which the frontend records as located gaps.
 gate = claims[2]
 assert gate["policy_result"] != "satisfied", gate
 gate_text = " ".join(gate["obligations"] + gate["coverage_gaps"])
 assert gate_text.strip(), gate
-assert ".cpp:" in gate_text, gate
-assert "GateOutcome" in gate_text or "GateInput" in gate_text or "vector" in gate_text, gate
+assert "Evidence.cpp:" in gate_text, gate
+# The paths that do not reach those constructs are already decided: the helper
+# returns early on a counterexample or a tool error, and both are proved.
+paths = gate["paths"]
+assert paths, gate
+assert sum(1 for path in paths if path["verdict"] == "proved") >= 2, paths
+assert any(path["verdict"] != "proved" for path in paths), paths
 
 print("bootstrap checks passed: ordering proved, gate gap located")
 CHECK
