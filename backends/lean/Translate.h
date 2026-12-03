@@ -155,6 +155,11 @@ struct ClaimModel {
   /// A symbolic guard condition was taken as a hypothesis of a normal-return
   /// claim, so the claim is only meaningful if some input satisfies it.
   bool guardConditions = false;
+  /// Call sites decided from a published summary, and call sites inlined.
+  std::vector<std::string> usedTheorems;
+  std::vector<std::string> inlinedFunctions;
+  /// Theorem hints that were not used, with the reason.
+  std::vector<std::string> hintNotes;
   std::string scope;
   std::vector<Param> params;
 

@@ -112,6 +112,20 @@ Expected<Task> readTask(StringRef path) {
     for (const json::Value &observation : *observations)
       if (std::optional<StringRef> text = observation.getAsString())
         payload.observations.push_back(text->str());
+  // Accepted summaries of the functions this claim calls.  The text fields are
+  // labels; the module's clauses are the authoritative contract.
+  if (const json::Array *theorems = logic->getArray("theorems"))
+    for (const json::Value &entry : *theorems) {
+      const json::Object *hint = entry.getAsObject();
+      if (!hint)
+        continue;
+      verification::TheoremHint theorem;
+      theorem.claimId = hint->getString("claim_id").value_or("").str();
+      theorem.function = hint->getString("function").value_or("").str();
+      theorem.precondition = hint->getString("precondition").value_or("").str();
+      theorem.postcondition = hint->getString("postcondition").value_or("").str();
+      payload.theorems.push_back(std::move(theorem));
+    }
   task.logic = std::move(payload);
 
   return task;

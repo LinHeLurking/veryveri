@@ -611,6 +611,11 @@ int main(int argc, char **argv) {
   std::vector<std::string> premises = model->condTexts;
   premises.insert(premises.end(), model->onRejectTexts.begin(),
                   model->onRejectTexts.end());
+  // Name the route each call site took: a published summary or inlining.
+  for (const std::string &theorem : model->usedTheorems)
+    premises.push_back("used theorem " + theorem);
+  for (const std::string &function : model->inlinedFunctions)
+    premises.push_back("inlined @" + function);
   for (const Param &parameter : model->params)
     for (const std::string &bound : parameter.bounds)
       premises.push_back(bound);
@@ -618,6 +623,8 @@ int main(int argc, char **argv) {
   // semantics, local `vv.assume` clauses) go to the protocol's explicit
   // `assumptions` field; `proof.premises` stays the theorem's hypotheses.
   result.assumptions = model->assumptions;
+  for (const std::string &note : model->hintNotes)
+    result.assumptions.push_back(note);
 
   // DESIGN §12 row 5: an explicit normal-return clause whose normal exit does
   // not exist is violated, but only when the kernel accepts that the false

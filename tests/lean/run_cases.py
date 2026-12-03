@@ -30,7 +30,7 @@ ALLOWED_AXIOMS = {"propext", "Quot.sound", "Classical.choice"}
 
 
 def task(claim_id, file, line, column=0, function="", predicate="",
-         entry_conditions=(), domain=""):
+         entry_conditions=(), domain="", theorems=()):
     return {
         "schema": "veryveri.task",
         "version": 1,
@@ -52,6 +52,7 @@ def task(claim_id, file, line, column=0, function="", predicate="",
             "predicate": predicate or "ensure@%d" % line,
             "entry_conditions": list(entry_conditions),
             "observations": ["result"],
+            "theorems": list(theorems),
         },
     }
 
@@ -614,6 +615,93 @@ CASES_LIST = [
         "expect": {'kind': 'unknown', 'level': 'none', 'completion_contains': 'no input in the searched domain', 'obligations': [{'line': 15, 'column': 3, 'what_contains': 'reachable'}]},
     },
     {
+        "name": "summary-hint-used",
+        "module": "summary-hint.mlir",
+        "task": task("caller#ensure1", "sum.c", 14, 3, function="caller",
+                     entry_conditions=["require@12"],
+                     theorems=[{"claim_id": "B#ensure1", "function": "B",
+                                "precondition": "x > 0",
+                                "postcondition": "the result is greater than x"}]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "premises_contain": ["used theorem B#ensure1"],
+        },
+    },
+    {
+        "name": "summary-hint-body-not-needed",
+        "module": "summary-hint-opaque.mlir",
+        "task": task("caller#ensure1", "sum.c", 14, 3, function="caller",
+                     entry_conditions=["require@12"],
+                     theorems=[{"claim_id": "B#ensure1", "function": "B",
+                                "precondition": "x > 0",
+                                "postcondition": "the result is greater than x"}]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "premises_contain": ["used theorem B#ensure1"],
+            "scope_contains": "used theorem B#ensure1",
+        },
+    },
+    {
+        "name": "summary-no-hint-yet",
+        "module": "summary-hint-opaque.mlir",
+        "task": task("caller#ensure1", "sum.c", 14, 3, function="caller",
+                     entry_conditions=["require@12"]),
+        "expect": {
+            "kind": "unknown",
+            "level": "none",
+            "gaps_contain": ["native.b"],
+            "obligations": [{"line": 9, "column": 10,
+                             "what_contains": "translation gap"}],
+        },
+    },
+    {
+        "name": "summary-inline-fallback",
+        "module": "summary-inline-fallback.mlir",
+        "task": task("caller#ensure1", "sum.c", 14, 3, function="caller",
+                     entry_conditions=["require@12"],
+                     theorems=[{"claim_id": "B#ensure1", "function": "B",
+                                "precondition": "x > 0",
+                                "postcondition": "the result is greater than x"}]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "premises_contain": ["inlined @B"],
+            "assumptions_contain": ["its precondition is not established here"],
+        },
+    },
+    {
+        "name": "summary-hint-wrong-function",
+        "module": "summary-hint-opaque.mlir",
+        "task": task("caller#ensure1", "sum.c", 14, 3, function="caller",
+                     entry_conditions=["require@12"],
+                     theorems=[{"claim_id": "C#ensure1", "function": "C",
+                                "precondition": "x > 0",
+                                "postcondition": "the result is greater than x"}]),
+        "expect": {
+            "kind": "unknown",
+            "level": "none",
+            "gaps_contain": ["native.b"],
+            "assumptions_contain": ["does not call"],
+        },
+    },
+    {
+        "name": "summary-hint-disagrees",
+        "module": "summary-hint-opaque.mlir",
+        "task": task("caller#ensure1", "sum.c", 14, 3, function="caller",
+                     entry_conditions=["require@12"],
+                     theorems=[{"claim_id": "B#ensure1", "function": "B",
+                                "precondition": "x > 0",
+                                "postcondition": "some other clause"}]),
+        "expect": {
+            "kind": "unknown",
+            "level": "none",
+            "gaps_contain": ["native.b"],
+            "assumptions_contain": ["is not a clause of the module's @B"],
+        },
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),
@@ -719,6 +807,11 @@ def verify(case, result, directory):
         joined = " | ".join((result.get("proof") or {}).get("premises", []))
         check(needle in joined,
               "premises %r do not contain %r" % (joined, needle))
+
+    for needle in expect.get("assumptions_contain", []):
+        joined = " | ".join(result.get("assumptions", []))
+        check(needle in joined,
+              "assumptions %r do not contain %r" % (joined, needle))
 
     if "theorem_contains" in expect:
         proof = result.get("proof") or {}

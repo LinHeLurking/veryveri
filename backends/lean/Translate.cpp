@@ -873,6 +873,16 @@ struct OpState {
   /// Edge conditions (and their source-term descriptions) chosen by the path
   /// script inside inlined callees; they become hypotheses of the claim.
   std::vector<Term> forcedConditions;
+  /// The task's published summaries, and the conditions established so far on
+  /// the path (call premises are checked against them).
+  const verification::Task *task = nullptr;
+  std::vector<Term> established;
+  std::vector<std::pair<Term, std::string>> summaryFacts;
+  std::vector<std::pair<LeanTypePtr, std::string>> freshValues;
+  unsigned paramBase = 0;
+  std::vector<std::string> usedTheorems;
+  std::vector<std::string> inlinedFunctions;
+  std::vector<std::string> hintNotes;
   bool noNormalExit = false;
   SourceLoc noNormalExitLoc;
   std::string noNormalExitReason;
@@ -1716,6 +1726,181 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
     arguments.push_back(argument);
   }
 
+  // ---- published summary ---------------------------------------------------
+  // A hint names a function whose contract the core already accepted.  The
+  // module's clauses are authoritative; the hint's text is only a label.  The
+  // summary is used when every precondition follows from the path conditions
+  // established so far; otherwise the call is inlined, which is also how a
+  // premise is discharged.
+  auto clauseText = [](Operation *op, StringRef attribute) {
+    if (auto text = op->getAttrOfType<StringAttr>(attribute))
+      return text.getValue().str();
+    return std::string();
+  };
+  auto namesCallee = [&](StringRef hintFunction) {
+    return hintFunction == name.str() ||
+           name.ends_with(("_" + hintFunction).str());
+  };
+  const verification::TheoremHint *hint = nullptr;
+  if (st.task && st.task->logic)
+    for (const verification::TheoremHint &candidate : st.task->logic->theorems)
+      if (namesCallee(candidate.function)) {
+        hint = &candidate;
+        break;
+      }
+
+  if (hint) {
+    std::vector<std::string> ensureTexts, requireTexts;
+    for (Block &block : function.getBody())
+      for (Operation &op : block) {
+        if (isa<EnsureOp>(op))
+          ensureTexts.push_back(clauseText(&op, "vv.predicate"));
+        else if (isa<RequireOp>(op))
+          requireTexts.push_back(clauseText(&op, "vv.reason"));
+      }
+    std::string disagreement;
+    if (!hint->postcondition.empty() &&
+        std::find(ensureTexts.begin(), ensureTexts.end(),
+                  hint->postcondition) == ensureTexts.end())
+      disagreement = "postcondition '" + hint->postcondition +
+                     "' is not a clause of the module's @" + name.str();
+    else if (!hint->precondition.empty() &&
+             std::find(requireTexts.begin(), requireTexts.end(),
+                       hint->precondition) == requireTexts.end())
+      disagreement = "precondition '" + hint->precondition +
+                     "' is not a clause of the module's @" + name.str();
+    if (!disagreement.empty()) {
+      st.hintNotes.push_back(
+          "ignored theorem hint " + hint->claimId + ": " + disagreement);
+      hint = nullptr;
+    }
+  }
+
+  if (hint) {
+    // Compile the callee's clauses with the call's arguments, and its returned
+    // value as a fresh parameter.  Anything internal to the body makes the
+    // summary unusable (it is not a statement about parameters and result).
+    detail::OpState scratch;
+    scratch.module = st.module;
+    scratch.functions = st.functions;
+    Compiler sc(scratch, Mode::InlinedCallee);
+    llvm::DenseSet<Operation *> needed;
+    for (Block &block : function.getBody())
+      for (Operation &op : block) {
+        if (auto require = dyn_cast<RequireOp>(op))
+          collectSlice(require.getCondition(), needed);
+        else if (auto ensure = dyn_cast<EnsureOp>(op)) {
+          if (ensure.getOn() != "return")
+            continue;
+          collectSlice(ensure.getCondition(), needed);
+          // The result operand is bound to the fresh summary value; its
+          // defining operation (the body) is exactly what the summary
+          // replaces, so it must not enter the needed set.
+        }
+      }
+    std::string freshName =
+        "vv_res_" + std::to_string(st.freshValues.size());
+    LeanTypePtr resultType;
+    Term fresh;
+    if (function.getNumResults() == 1) {
+      resultType = st.typeOf(function.getResultTypes()[0], loc);
+      unsigned index = st.paramBase + st.freshValues.size();
+      fresh = makeTerm(resultType, freshName, "", std::make_shared<VarNode>(index));
+    }
+    for (auto [index, argument] : llvm::enumerate(function.getArguments()))
+      sc.env[argument] = arguments[index];
+    if (fresh.type)
+      for (Block &block : function.getBody())
+        for (Operation &op : block)
+          if (auto ensure = dyn_cast<EnsureOp>(op))
+            if (ensure.getOn() == "return")
+              if (auto result = ensure.getResult())
+                sc.env[result] = fresh;
+    // The summary replaces the body: the operation that defines the returned
+    // value must not be compiled, or it would overwrite the fresh binding.
+    for (Block &block : function.getBody())
+      for (Operation &op : block)
+        if (auto ensure = dyn_cast<EnsureOp>(op))
+          if (ensure.getOn() == "return")
+            if (auto result = ensure.getResult())
+              if (Operation *definition = result.getDefiningOp())
+                needed.erase(definition);
+    sc.slice = &needed;
+    bool compiled = true;
+    for (Block &block : function.getBody()) {
+      for (Operation &op : block) {
+        if (!needed.contains(&op) || sc.skipped(&op))
+          continue;
+        if (!sc.compileOp(&op)) {
+          compiled = false;
+          break;
+        }
+      }
+      if (!compiled)
+        break;
+    }
+    if (!compiled || !scratch.gaps.empty()) {
+      st.hintNotes.push_back("ignored theorem hint " + hint->claimId +
+                             ": the module's clauses read values internal to @" +
+                             name.str() + ", so they are not a summary of its "
+                             "parameters and result");
+    } else {
+      // Premises: every require must follow from the path conditions.
+      bool established = true;
+      std::string missing;
+      for (Block &block : function.getBody())
+        for (Operation &op : block) {
+          auto require = dyn_cast<RequireOp>(op);
+          if (!require || require.getOnReject())
+            continue;
+          Term condition;
+          if (!sc.termFor(require.getCondition(), &condition)) {
+            established = false;
+            continue;
+          }
+          std::string prop = propOf(condition);
+          bool known = false;
+          for (const Term &seen : st.established)
+            if (propOf(seen) == prop)
+              known = true;
+          if (!known) {
+            std::optional<bool> constant =
+                condition.eval ? condition.eval->constantBool() : std::nullopt;
+            known = constant && *constant;
+          }
+          if (!known) {
+            established = false;
+            missing = prop;
+          }
+        }
+      if (established) {
+        if (fresh.type) {
+          st.freshValues.push_back({fresh.type, freshName});
+          env[results[0]] = fresh;
+        }
+        for (Block &block : function.getBody())
+          for (Operation &op : block) {
+            auto ensure = dyn_cast<EnsureOp>(op);
+            if (!ensure || ensure.getOn() != "return")
+              continue;
+            Term condition;
+            if (!sc.termFor(ensure.getCondition(), &condition))
+              continue;
+            st.summaryFacts.push_back(
+                {condition, "postcondition of " + hint->claimId});
+            st.established.push_back(condition);
+          }
+        st.usedTheorems.push_back(hint->claimId);
+        return true;
+      }
+      st.hintNotes.push_back("ignored theorem hint " + hint->claimId +
+                             ": its precondition is not established here (" +
+                             (missing.empty() ? "it reads an internal value"
+                                              : missing) +
+                             "); the call is inlined instead");
+    }
+  }
+
   // The dependency slice of the callee: everything its returns and contract
   // clauses read, across all blocks.
   llvm::DenseSet<Operation *> calleeSlice;
@@ -1743,6 +1928,7 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
     failed = true;
     return false;
   }
+  st.inlinedFunctions.push_back(name.str());
   if (results.size() != 1)
     return failCallee(loc, function,
                       "a call returning " + std::to_string(results.size()) +
@@ -2491,6 +2677,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   state.module = module;
   state.script = script;
   state.trace = trace;
+  state.task = &task;
   module.walk([&](func::FuncOp function) {
     state.functions[function.getSymName()] = function;
   });
@@ -2581,6 +2768,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
                     model.observation.str() + ")");
     }
   }
+
+  state.paramBase = model.params.size();
 
   // Compile the execution prefix, collecting entry conditions and the claim.
   detail::Compiler compiler(state, detail::Compiler::Mode::ClaimPrefix);
@@ -2953,6 +3142,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         detail::Term branchCondition =
             thenBranch ? condition : comp.negate(condition);
         parts.push_back(branchCondition);
+        state.established.push_back(branchCondition);
         partTexts.push_back(std::string(thenBranch ? "then" : "else") +
                             "-branch of `scf.if` at " +
                             detail::sourceLocOf(op.getLoc()).str());
@@ -3001,6 +3191,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
           parts.push_back(condition);
           partTexts.push_back("`vv.guard` at " + where.str() +
                               " passes (its condition holds)");
+          state.established.push_back(condition);
           state.guardConditions = true;
           continue;
         }
@@ -3043,6 +3234,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         clause.loc = where;
         clause.onRejectContract = require.getOnReject();
         clauses.push_back(std::move(clause));
+        state.established.push_back(condition);
         continue;
       }
       if (auto assume = dyn_cast<AssumeOp>(&op)) {
@@ -3073,6 +3265,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
                            "assume at " + where.str() + ": " +
                                assume.getReason().str(),
                            where.line});
+        state.established.push_back(condition);
         continue;
       }
 
@@ -3157,10 +3350,12 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       std::vector<std::string> trueTexts = partTexts;
       trueParts.push_back(condition);
       trueTexts.push_back("then-edge of `cf.cond_br` at " + where);
+      state.established.push_back(condition);
       std::vector<detail::Term> falseParts = parts;
       std::vector<std::string> falseTexts = partTexts;
       falseParts.push_back(blockCompiler.negate(condition));
       falseTexts.push_back("else-edge of `cf.cond_br` at " + where);
+      state.established.push_back(blockCompiler.negate(condition));
       if (!enqueue(conditional.getTrueDest(),
                    conditional.getTrueDestOperands(), std::move(trueParts),
                    std::move(trueTexts), clauses))
@@ -3200,6 +3395,57 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   }
   if (!branchScope.empty())
     model.scope += "; path conditions: " + branchScope;
+  // Summary values and the postconditions that hold after the call.
+  for (const auto &fresh : state.freshValues) {
+    Param parameter;
+    parameter.name = fresh.second;
+    parameter.type = fresh.first;
+    model.params.push_back(std::move(parameter));
+    model.state->paramRanges.push_back(detail::ParamRange{});
+  }
+  for (const auto &fact : state.summaryFacts) {
+    model.state->conditions.push_back(fact.first);
+    model.condTexts.push_back(fact.second);
+  }
+  // A hint that names a function this claim never calls is ignored, and the
+  // report says why: the summary is not about anything here.
+  if (task.logic)
+    for (const verification::TheoremHint &hint : task.logic->theorems) {
+      bool used = false;
+      for (const std::string &id : state.usedTheorems)
+        if (id == hint.claimId)
+          used = true;
+      if (used)
+        continue;
+      bool noted = false;
+      for (const std::string &note : state.hintNotes)
+        if (note.find(hint.claimId) != std::string::npos)
+          noted = true;
+      if (noted)
+        continue;
+      bool called = false;
+      for (const std::string &function : state.inlinedFunctions)
+        if (function == hint.function ||
+            llvm::StringRef(function).ends_with("_" + hint.function))
+          called = true;
+      for (const verification::TheoremHint &other : task.logic->theorems)
+        if (other.function == hint.function)
+          for (const std::string &id : state.usedTheorems)
+            if (id == other.claimId)
+              called = true;
+      if (!called)
+        state.hintNotes.push_back("ignored theorem hint " + hint.claimId +
+                                  ": it is for @" + hint.function +
+                                  ", which this claim does not call");
+    }
+  model.usedTheorems = state.usedTheorems;
+  model.inlinedFunctions = state.inlinedFunctions;
+  model.hintNotes = state.hintNotes;
+  if (!state.usedTheorems.empty())
+    model.scope += "; route: used theorem " + state.usedTheorems.front();
+  else if (!state.inlinedFunctions.empty())
+    model.scope += "; route: inlined @" + state.inlinedFunctions.front();
+
   model.noNormalExit = state.noNormalExit;
   model.noNormalExitLoc = state.noNormalExitLoc;
   model.noNormalExitReason = state.noNormalExitReason;
@@ -3331,7 +3577,16 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   model.assumptions.insert(model.assumptions.end(), state.assumptions.begin(),
                            state.assumptions.end());
 
-  // Materialise definitions and obligations.
+  // Materialise definitions and obligations.  Summary results add parameters,
+  // so the binder text is rebuilt from the final parameter list.
+  state.paramDecls.clear();
+  state.paramArgs.clear();
+  for (const Param &parameter : model.params) {
+    state.paramDecls += "(" + parameter.name + " : " + parameter.type->lean + ") ";
+    if (!state.paramArgs.empty())
+      state.paramArgs += " ";
+    state.paramArgs += parameter.name;
+  }
   std::string params = state.paramDecls;
   std::string args = state.paramArgs;
   for (size_t index = 0; index < model.state->conditions.size(); ++index) {
