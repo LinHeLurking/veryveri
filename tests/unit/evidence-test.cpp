@@ -116,6 +116,33 @@ static void checkUnsafeAllowsCallerProof() {
   CHECK(outcome.effective == Level::BoundedProved);
 }
 
+static void checkStrictTrustPolicy() {
+  // Strict mode accepts an approved audit whose digest matches the content,
+  // and refuses a pending one or a record with no digest at all.
+  GateInput input = baseInput(Level::BoundedProved, Level::BoundedProved);
+  input.trust = TrustPolicy::Strict;
+
+  input.trustedScopes = {{"sha256:scope", "approved"}};
+  CHECK(gate(input).result == PolicyResult::Satisfied);
+
+  input.trustedScopes = {{"sha256:scope", "pending"}};
+  CHECK(gate(input).result == PolicyResult::Violated);
+
+  input.trustedScopes = {{"", "approved"}};
+  CHECK(gate(input).result == PolicyResult::Violated);
+
+  input.trustedScopes = {};
+  CHECK(gate(input).result == PolicyResult::Satisfied);
+}
+
+static void checkUnsafeNeedsAllowPolicy() {
+  GateInput input = baseInput(Level::BoundedProved, Level::UnsafeProved);
+  input.trust = TrustPolicy::Strict;
+  CHECK(gate(input).result == PolicyResult::Violated);
+  input.trust = TrustPolicy::Allow;
+  CHECK(gate(input).result == PolicyResult::Unsafe);
+}
+
 int main() {
   checkExactTargetIsSatisfied();
   checkDowngradeBudget();
@@ -125,6 +152,8 @@ int main() {
   checkUnsafeIsTrustNotStrength();
   checkTrustDeniedForDependencies();
   checkUnsafeAllowsCallerProof();
+  checkStrictTrustPolicy();
+  checkUnsafeNeedsAllowPolicy();
   if (failures) {
     llvm::errs() << failures << " evidence check(s) failed\n";
     return 1;

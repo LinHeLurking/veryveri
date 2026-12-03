@@ -41,7 +41,15 @@ enum class PolicyResult {
 llvm::StringRef toString(PolicyResult result);
 
 /// What the project allows an unsafe declaration to be used for.
-enum class TrustPolicy { Allow, Deny };
+enum class TrustPolicy {
+  /// Trusted declarations are allowed and shown in the report.
+  Allow,
+  /// Trusted declarations are refused outright.
+  Deny,
+  /// Trusted declarations are allowed only when their audit is approved and
+  /// matches the current content digest.
+  Strict,
+};
 
 struct AuditRecord {
   /// Content digest of the trusted scope when it was audited.
@@ -63,7 +71,8 @@ struct Evidence {
   std::string scope;
   std::vector<std::string> assumptions;
   std::vector<std::string> dependencies;
-  std::vector<std::string> trustedScopes;
+  std::vector<AuditRecord> trustedScopes;
+  /// One line per trusted boundary this claim depends on, nearest first.
   std::vector<std::string> riskPaths;
   std::vector<std::string> coverageGaps;
   std::vector<std::string> obligations;

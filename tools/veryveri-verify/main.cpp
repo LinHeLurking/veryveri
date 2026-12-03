@@ -76,8 +76,9 @@ cl::opt<int> defaultMaxDowngrade("max-downgrade",
 cl::opt<std::string> defaultTarget("target", cl::desc("Default target level"),
                                    cl::init("bounded_proved"),
                                    cl::cat(verifyCategory));
-cl::opt<std::string> trustMode("trust", cl::desc("allow|deny"),
-                               cl::init("allow"), cl::cat(verifyCategory));
+cl::opt<std::string> trustMode(
+    "trust", cl::desc("allow|deny|strict: how trusted declarations are gated"),
+    cl::init("allow"), cl::cat(verifyCategory));
 
 /// One claim derived from the IR, together with the task handed to a backend.
 struct Claim {
@@ -488,7 +489,16 @@ Evidence toEvidence(const Claim &claim, const BackendResult &result,
   evidence.completion = result.completion;
   evidence.dependencies = claim.task.header.dependencies;
   evidence.coverageGaps = result.coverageGaps;
-  evidence.trustedScopes = result.trustedScopes;
+  for (const TrustedScope &scope : result.trustedScopes) {
+    evidence.trustedScopes.push_back({scope.digest, scope.auditStatus});
+    std::string path = scope.location.empty() ? "(unspecified location)"
+                                              : scope.location;
+    if (!scope.contract.empty())
+      path += " — " + scope.contract;
+    path += " (audit: " +
+            (scope.auditStatus.empty() ? "unknown" : scope.auditStatus) + ")";
+    evidence.riskPaths.push_back(path);
+  }
   // Premises travel with the conclusion: a bounded model result states the
   // atomicity it depends on, a proof states the hypotheses the kernel kept.
   evidence.assumptions = result.assumptions;
@@ -558,6 +568,22 @@ json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
         {"counterexample", entry.counterexample},
         {"obligations", std::move(obligations)},
         {"coverage_gaps", std::move(gaps)},
+        {"trusted_scopes", [&] {
+           json::Array array;
+           for (const TrustedScope &scope : outcomes[index].result.trustedScopes)
+             array.push_back(json::Object{{"location", scope.location},
+                                          {"contract", scope.contract},
+                                          {"audit_status", scope.auditStatus},
+                                          {"digest", scope.digest},
+                                          {"reason", scope.reason}});
+           return array;
+         }()},
+        {"risk_paths", [&] {
+           json::Array array;
+           for (const std::string &path : entry.riskPaths)
+             array.push_back(path);
+           return array;
+         }()},
         {"assumptions", [&] {
            json::Array array;
            for (const std::string &item : entry.assumptions)
@@ -617,8 +643,11 @@ int run() {
   std::string sourceDigest = digestOf(sourceText);
 
   Level target = levelFromString(defaultTarget).value_or(Level::BoundedProved);
-  TrustPolicy trust = trustMode == "deny" ? TrustPolicy::Deny
-                                          : TrustPolicy::Allow;
+  TrustPolicy trust = TrustPolicy::Allow;
+  if (trustMode == "deny")
+    trust = TrustPolicy::Deny;
+  else if (trustMode == "strict")
+    trust = TrustPolicy::Strict;
   int maxDowngrade = defaultMaxDowngrade;
 
   // The report directory holds task and result files while backends run, so it
@@ -651,8 +680,10 @@ int run() {
     input.unresolved = result.kind == ResultKind::Unknown ||
                        result.kind == ResultKind::Incomplete;
     input.toolError = result.kind == ResultKind::ToolError;
-    if (!result.trustedScopes.empty())
-      input.trustedScopes.push_back({"", "approved"});
+    // The audit state is whatever the backend found; the driver does not
+    // upgrade a declaration to approved on its way to the gate.
+    for (const TrustedScope &scope : result.trustedScopes)
+      input.trustedScopes.push_back({scope.digest, scope.auditStatus});
 
     GateOutcome outcome = evidence::gate(input);
     evidence.push_back(toEvidence(claim, result, outcome));

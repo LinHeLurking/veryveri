@@ -74,8 +74,20 @@ GateOutcome veryveri::evidence::gate(const GateInput &input) {
     return outcome;
   }
 
+  if (input.trust == TrustPolicy::Strict) {
+    for (const AuditRecord &scope : input.trustedScopes) {
+      if (scope.status != "approved" || scope.digest.empty()) {
+        outcome.result = PolicyResult::Violated;
+        outcome.reasons.push_back(
+            "a trusted declaration has no approved audit for its current "
+            "content");
+        return outcome;
+      }
+    }
+  }
+
   if (isUnsafe(effective)) {
-    if (input.trust == TrustPolicy::Deny) {
+    if (input.trust != TrustPolicy::Allow) {
       outcome.result = PolicyResult::Violated;
       outcome.reasons.push_back("trusted declarations are denied by policy");
       return outcome;

@@ -77,6 +77,20 @@ struct Obligation {
   std::string reason;
 };
 
+/// One explicit trust boundary a result depends on.
+struct TrustedScope {
+  /// Source location of the declaration.
+  std::string location;
+  /// The contract the developer vouched for.
+  std::string contract;
+  /// "approved", "pending" or "stale" — the audit state at verification time.
+  std::string auditStatus;
+  /// Content digest the audit was granted for, so a later edit invalidates it.
+  std::string digest;
+  /// Why the scope exists, in the developer's words.
+  std::string reason;
+};
+
 struct BackendResult {
   std::string claimId;
   ResultKind kind = ResultKind::Unknown;
@@ -93,8 +107,10 @@ struct BackendResult {
   /// the shared weak fairness, or the environment behaviour that was assumed.
   std::vector<std::string> assumptions;
   std::vector<std::string> coverageGaps;
-  /// Set when an unsafe declaration was accepted as a premise.
-  std::vector<std::string> trustedScopes;
+  /// Set when an unsafe declaration was accepted as a premise.  Each scope says
+  /// where it is, what it promises and how far its audit reached, because a
+  /// trusted claim is only as good as the record of who accepted it.
+  std::vector<TrustedScope> trustedScopes;
   /// Tool or execution errors, never conflated with analysis gaps.
   std::vector<std::string> errors;
 };

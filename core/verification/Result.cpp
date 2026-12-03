@@ -118,7 +118,14 @@ json::Value veryveri::verification::toJSON(const BackendResult &result) {
 
   object["assumptions"] = stringsToJSON(result.assumptions);
   object["coverage_gaps"] = stringsToJSON(result.coverageGaps);
-  object["trusted_scopes"] = stringsToJSON(result.trustedScopes);
+  json::Array trusted;
+  for (const TrustedScope &scope : result.trustedScopes)
+    trusted.push_back(json::Object{{"location", scope.location},
+                                   {"contract", scope.contract},
+                                   {"audit_status", scope.auditStatus},
+                                   {"digest", scope.digest},
+                                   {"reason", scope.reason}});
+  object["trusted_scopes"] = std::move(trusted);
   object["errors"] = stringsToJSON(result.errors);
   return object;
 }
@@ -205,7 +212,27 @@ veryveri::verification::resultFromJSON(const json::Value &value) {
 
   result.assumptions = stringsFromJSON(object->getArray("assumptions"));
   result.coverageGaps = stringsFromJSON(object->getArray("coverage_gaps"));
-  result.trustedScopes = stringsFromJSON(object->getArray("trusted_scopes"));
+  if (auto *trusted = object->getArray("trusted_scopes")) {
+    for (const json::Value &entry : *trusted) {
+      if (auto *scope = entry.getAsObject()) {
+        TrustedScope record;
+        record.location = scope->getString("location").value_or("").str();
+        record.contract = scope->getString("contract").value_or("").str();
+        record.auditStatus =
+            scope->getString("audit_status").value_or("").str();
+        record.digest = scope->getString("digest").value_or("").str();
+        record.reason = scope->getString("reason").value_or("").str();
+        result.trustedScopes.push_back(std::move(record));
+      } else if (auto text = entry.getAsString()) {
+        // A backend that only names the scope still declares a trust boundary;
+        // its audit state is "unknown", which strict policy treats as unapproved.
+        TrustedScope record;
+        record.location = text->str();
+        record.auditStatus = "unknown";
+        result.trustedScopes.push_back(std::move(record));
+      }
+    }
+  }
   result.errors = stringsFromJSON(object->getArray("errors"));
   return result;
 }

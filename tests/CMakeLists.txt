@@ -83,3 +83,7 @@ add_test(NAME vv-guards COMMAND vv-guards-test)
 # runtime_checked: the source's own guards, confirmed or refused.
 add_test(NAME vv-runtime-checked
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# Trust policy: a trusted declaration is gated separately from its strength.
+add_test(NAME vv-trust
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/trust-check.sh $<TARGET_FILE:veryveri-verify>)
