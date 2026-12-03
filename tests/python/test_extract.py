@@ -189,8 +189,10 @@ def test_unsupported_constructs_are_explicit():
 
     what = {gap.what for gap in extraction.gaps}
     assert "for statement" in what
-    assert "if statement" in what
     assert "list comprehension" in what
+    # An `if` now lowers to an `scf.if`; a `return` inside a branch still has no
+    # function terminator it can become, so that path is the explicit gap.
+    assert "return inside a conditional branch" in what
 
     # Every gap also appears as a vv.unsupported op at exactly that position,
     # so a claim whose prefix runs through it cannot look proved.
@@ -359,10 +361,14 @@ def test_property_level_unsupported_statement_is_attributed():
     extraction = support.extract(UNSUPPORTED)
     support.assert_driver_accepts(extraction.module_text)
     property_gaps = extraction.gaps_for("gap_spec")
-    assert any(gap.what == "if statement" for gap in property_gaps)
-    # The ensure inside the unsupported branch is not silently claimed: only
-    # the reachable ensure is emitted.
-    assert extraction.module_text.count("vv.ensure ") == 1
+    # The `if` lowers to a region now; the loop in the property is still a gap,
+    # and it is attributed to the property.
+    assert any(gap.what == "for statement" for gap in property_gaps)
+    assert not any(gap.what == "if statement" for gap in property_gaps)
+    # The ensure inside the `if` branch is emitted in that region; the ensure
+    # inside the unmodelled loop is not silently claimed.
+    assert extraction.module_text.count("vv.ensure ") == 2
+    assert "scf.if" in extraction.module_text
     payload = extraction.as_json()
     assert payload["properties"][0]["gaps"]
     assert any(gap["owner"] == "gap_spec" for gap in payload["gaps"])

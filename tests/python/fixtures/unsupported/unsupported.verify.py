@@ -10,3 +10,5 @@ def gap_spec(values: list[int]):
     if total > 0:
         v.ensure(kind != "")
     v.ensure(total >= 0)
+    for entry in values:
+        v.ensure(entry >= 0)

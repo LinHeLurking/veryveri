@@ -163,6 +163,12 @@ class Lowerer:
         #: the region because a function terminator cannot be nested.
         self.trust = trust
         self._deferred_return: tuple[str | None, ir.VVType | None, ir.Loc] | None = None
+        #: Branch lowering state.  A name assigned inside one branch is not a
+        #: value after the `if`: Python only defines it on that path.
+        self._branch_depth = 0
+        self._touch_stack: list[set[str]] = []
+        self._branch_return = False
+        self._unsound_flow = False
         #: Pure expressions memoised by their SSA-normalised form.  Guard
         #: analysis compares clauses by value identity, so writing the same
         #: condition twice must reuse the same SSA value instead of a
@@ -192,6 +198,15 @@ class Lowerer:
                 for unreachable in body[position + 1:]:
                     self.statement_gap(
                         "unreachable statement", ir.loc_of(self.module.display, unreachable)
+                    )
+                break
+            if self._unsound_flow:
+                # A branch returned, so the rest of the body only runs on some
+                # paths; without a control-flow merge the remainder is a gap.
+                for remaining in body[position + 1:]:
+                    self.statement_gap(
+                        "statement after a conditional return",
+                        ir.loc_of(self.module.display, remaining),
                     )
                 break
         if self.trust is not None:
@@ -267,7 +282,7 @@ class Lowerer:
             self._assert_statement(node, next_statement)
         elif isinstance(node, ast.If):
             if not self._guard_statement(node, next_statement):
-                self.statement_gap("if statement", ir.loc_of(self.module.display, node))
+                self._if_statement(node)
         elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
             self.statement_gap(f"{type(node).__name__.lower()} statement", ir.loc_of(self.module.display, node))
         elif isinstance(node, ast.With):
@@ -292,10 +307,12 @@ class Lowerer:
         value = self.expr(node.value)
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             self.env[node.targets[0].id] = value
+            self._touch(node.targets[0].id)
             return
         if all(isinstance(target, ast.Name) for target in node.targets):
             for target in node.targets:
                 self.env[target.id] = value
+                self._touch(target.id)
             return
         for target in node.targets:
             if isinstance(target, ast.Attribute):
@@ -322,11 +339,23 @@ class Lowerer:
                     "type",
                 )
             self.env[node.target.id] = value
+            self._touch(node.target.id)
             return
         self.statement_gap("annotated assignment target", ir.loc_of(self.module.display, node))
 
     def _return(self, node: ast.Return) -> None:
         loc = ir.loc_of(self.module.display, node)
+        if self._branch_depth > 0:
+            # `func.return` cannot live in a nested region, and continuing
+            # after the branch would run statements the source did not run on
+            # that path.  The flow is a gap from here on.
+            # Emit the explicit gap op too: a gap without one would vanish
+            # from the module's coverage record.
+            self.gap_value(
+                "return inside a conditional branch", loc, ir.UNKNOWN, "statement"
+            )
+            self._branch_return = True
+            return
         if self._returned:
             self.statement_gap("statement after return", loc)
             return
@@ -435,6 +464,76 @@ class Lowerer:
             f"vv.guard {condition.ssa} "
             f"{{kind = {ir.mlir_string(kind)}, failure = {ir.mlir_string(failure)}}} {loc.mlir()}"
         )
+
+    def _touch(self, name: str) -> None:
+        """Record a name assigned below an `if`, so all enclosing branches
+        invalidate it after the merge."""
+        for scope in self._touch_stack:
+            scope.add(name)
+
+    def _restore_env(self, before: dict[str, Value]) -> None:
+        self.env.clear()
+        self.env.update(before)
+
+    def _if_statement(self, node: ast.If) -> None:
+        """Lower `if`/`elif`/`else` to `scf.if` regions without results.
+
+        Each branch keeps its own statement order and its own `vv.ensure`
+        clauses, which is what makes every branch an independent claim.
+        Assignments are branch-local: after the merge, a name assigned in
+        either branch is dropped, so a later use is reported as a gap instead
+        of silently reusing one path's value.
+        """
+        loc = ir.loc_of(self.module.display, node)
+        condition = self.as_bool(
+            self.expr(node.test), ir.loc_of(self.module.display, node.test)
+        )
+        before = dict(self.env)
+        touched: set[str] = set()
+        self._touch_stack.append(touched)
+        branch_returned = False
+
+        self.emitter.line(f"scf.if {condition.ssa} {{")
+        self.emitter.reindent()
+        self._branch_return = False
+        self._lower_branch(node.body)
+        branch_returned = self._branch_return
+        self.emitter.line("scf.yield")
+        self.emitter.dedent()
+
+        if node.orelse:
+            self.emitter.line("} else {")
+            self.emitter.reindent()
+            self._restore_env(before)
+            self._branch_return = False
+            self._lower_branch(node.orelse)
+            branch_returned = branch_returned or self._branch_return
+            self.emitter.line("scf.yield")
+            self.emitter.dedent()
+            self.emitter.line(f"}} {loc.mlir()}")
+        else:
+            self.emitter.line(f"}} {loc.mlir()}")
+
+        self._touch_stack.pop()
+        self._restore_env(before)
+        for name in touched:
+            self.env.pop(name, None)
+        self._branch_return = branch_returned
+        if branch_returned:
+            self._unsound_flow = True
+
+    def _lower_branch(self, statements: list[ast.stmt]) -> None:
+        self._branch_depth += 1
+        for index, statement in enumerate(statements):
+            if self._branch_return or self._unsound_flow:
+                self.statement_gap(
+                    "statement after a conditional return",
+                    ir.loc_of(self.module.display, statement),
+                )
+                continue
+            next_statement = statements[index + 1] if index + 1 < len(statements) else None
+            self.statement(statement, next_statement=next_statement)
+        self._branch_depth -= 1
 
     def _assert_statement(self, node: ast.Assert, next_statement: ast.stmt | None) -> None:
         loc = ir.loc_of(self.module.display, node)
