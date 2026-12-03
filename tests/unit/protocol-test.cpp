@@ -134,7 +134,8 @@ static void checkResultRoundTrip() {
 static void checkKindStrings() {
   for (ResultKind kind :
        {ResultKind::Proved, ResultKind::BoundedProved,
-        ResultKind::RuntimeChecked, ResultKind::Violated, ResultKind::Unknown,
+        ResultKind::RuntimeChecked, ResultKind::Declared,
+        ResultKind::Violated, ResultKind::Unknown,
         ResultKind::Incomplete, ResultKind::ToolError})
     CHECK(resultKindFromString(toString(kind)) == kind);
   CHECK(!resultKindFromString("accepted").has_value());

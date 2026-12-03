@@ -13,6 +13,8 @@ StringRef veryveri::verification::toString(ResultKind kind) {
     return "bounded_proved";
   case ResultKind::RuntimeChecked:
     return "runtime_checked";
+  case ResultKind::Declared:
+    return "declared";
   case ResultKind::Violated:
     return "violated";
   case ResultKind::Unknown:
@@ -31,6 +33,7 @@ veryveri::verification::resultKindFromString(StringRef text) {
       .Case("proved", ResultKind::Proved)
       .Case("bounded_proved", ResultKind::BoundedProved)
       .Case("runtime_checked", ResultKind::RuntimeChecked)
+      .Case("declared", ResultKind::Declared)
       .Case("violated", ResultKind::Violated)
       .Case("unknown", ResultKind::Unknown)
       .Case("incomplete", ResultKind::Incomplete)

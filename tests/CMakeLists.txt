@@ -96,3 +96,7 @@ add_test(NAME vv-preconditions COMMAND vv-preconditions-test)
 # Contradictory entry clauses are a violation of the specification.
 add_test(NAME vv-contradiction
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/contradiction-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# Trusted declarations are premises, not proofs.
+add_test(NAME vv-declaration
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/declaration-check.sh $<TARGET_FILE:veryveri-verify>)

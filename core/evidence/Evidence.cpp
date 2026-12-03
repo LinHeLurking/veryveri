@@ -87,7 +87,17 @@ GateOutcome veryveri::evidence::gate(const GateInput &input) {
   }
 
   if (isUnsafe(effective)) {
-    if (input.trust != TrustPolicy::Allow) {
+    // A trusted claim must name the boundary it rests on; without a scope there
+    // is nothing to audit.
+    if (input.trust == TrustPolicy::Strict && input.trustedScopes.empty()) {
+      outcome.result = PolicyResult::Violated;
+      outcome.reasons.push_back(
+          "the trusted declaration names no scope to audit");
+      return outcome;
+    }
+    // Strict mode has already refused unaudited scopes above; an approved
+    // declaration is exactly what it is willing to accept.
+    if (input.trust == TrustPolicy::Deny) {
       outcome.result = PolicyResult::Violated;
       outcome.reasons.push_back("trusted declarations are denied by policy");
       return outcome;

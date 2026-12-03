@@ -84,6 +84,8 @@ cl::opt<std::string> trustMode(
 /// One claim derived from the IR, together with the task handed to a backend.
 struct Claim {
   std::string id;
+  /// The clause operation this claim was derived from, when it has one.
+  Operation *clause = nullptr;
   SourceRange origin;
   std::string function;
   Level target = Level::BoundedProved;
@@ -190,6 +192,7 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
       ++index;
 
       Claim claim;
+      claim.clause = ensure.getOperation();
       claim.id = claimIdFor(function, ensure, index);
       claim.origin = rangeOf(ensure.getLoc());
       claim.function = function.getSymName().str();
@@ -310,6 +313,42 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
   });
 
   return claims;
+}
+
+/// Builds the result for a clause that sits inside an explicit trusted scope.
+///
+/// The declaration is what the developer promised; the core does not check the
+/// implementation against it, so the evidence is the premise itself, with its
+/// contract, location and audit state, and the trust policy decides whether a
+/// consumer may rely on it.
+static std::optional<BackendResult> declaredTrust(Operation *clause) {
+  TrustScopeOp scope;
+  for (Operation *parent = clause->getParentOp(); parent;
+       parent = parent->getParentOp())
+    if (auto candidate = dyn_cast<TrustScopeOp>(parent))
+      scope = candidate;
+
+  if (!scope)
+    return std::nullopt;
+
+  BackendResult result;
+  result.kind = ResultKind::Declared;
+  result.level = Level::UnsafeProved;
+  result.checker = {"developer-declaration", "1"};
+  result.completion = "not checked: the scope is a declared premise";
+  TrustedScope entry;
+  if (auto file = dyn_cast<FileLineColLoc>(scope.getLoc())) {
+    entry.location = file.getFilename().str() + ":" +
+                     std::to_string(file.getLine()) + ":" +
+                     std::to_string(file.getColumn());
+  }
+  entry.contract = scope.getContract().str();
+  entry.reason = scope.getReason().str();
+  entry.auditStatus = scope.getAuditStatus().str();
+  if (auto digest = scope.getAuditDigest())
+    entry.digest = digest->str();
+  result.trustedScopes.push_back(std::move(entry));
+  return result;
 }
 
 /// Reports a contradiction in the claim's own entry clauses.
@@ -600,8 +639,15 @@ json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
         {"line", entry.origin.startLine},
         {"column", entry.origin.startColumn},
         {"target_level", toString(entry.target)},
-        {"own_level", toString(entry.ownLevel)},
-        {"effective_level", toString(entry.effectiveLevel)},
+        // A trusted declaration carries no machine-checked level: it is a
+        // premise, so the report shows the policy result and the risk path
+        // instead of pretending the claim has a strength.
+        {"own_level", entry.policyResult == PolicyResult::Unsafe
+                          ? json::Value(nullptr)
+                          : json::Value(toString(entry.ownLevel))},
+        {"effective_level", entry.policyResult == PolicyResult::Unsafe
+                                ? json::Value(nullptr)
+                                : json::Value(toString(entry.effectiveLevel))},
         {"policy_result", toString(entry.policyResult)},
         {"scope", entry.scope},
         {"completion", entry.completion},
@@ -708,10 +754,12 @@ int run() {
   for (const Claim &claim : claims) {
     // A contradictory contract is a violation of the specification, whatever
     // backend would have been asked to check it.
+    std::optional<BackendResult> declaration = declaredTrust(claim.clause);
     std::optional<BackendResult> contradiction =
         checkPreconditions(*module, claim);
     BackendResult result =
-        contradiction ? *contradiction
+        declaration   ? *declaration
+        : contradiction ? *contradiction
                       : (claim.target == Level::RuntimeChecked
                              // `runtime_checked` is evidence from the source
                              // itself, not from a solver.

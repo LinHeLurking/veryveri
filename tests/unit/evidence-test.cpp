@@ -135,12 +135,21 @@ static void checkStrictTrustPolicy() {
   CHECK(gate(input).result == PolicyResult::Satisfied);
 }
 
-static void checkUnsafeNeedsAllowPolicy() {
+static void checkUnsafeNeedsAnApprovedAuditUnderStrictPolicy() {
   GateInput input = baseInput(Level::BoundedProved, Level::UnsafeProved);
   input.trust = TrustPolicy::Strict;
+  // No audit record: strict mode refuses.
   CHECK(gate(input).result == PolicyResult::Violated);
+
+  // An approved audit for the current content is exactly what strict mode
+  // accepts; the declaration is then a premise, not a proof.
+  input.trustedScopes = {{"sha256:scope", "approved"}};
+  CHECK(gate(input).result == PolicyResult::Unsafe);
+
   input.trust = TrustPolicy::Allow;
   CHECK(gate(input).result == PolicyResult::Unsafe);
+  input.trust = TrustPolicy::Deny;
+  CHECK(gate(input).result == PolicyResult::Violated);
 }
 
 int main() {
@@ -153,7 +162,7 @@ int main() {
   checkTrustDeniedForDependencies();
   checkUnsafeAllowsCallerProof();
   checkStrictTrustPolicy();
-  checkUnsafeNeedsAllowPolicy();
+  checkUnsafeNeedsAnApprovedAuditUnderStrictPolicy();
   if (failures) {
     llvm::errs() << failures << " evidence check(s) failed\n";
     return 1;

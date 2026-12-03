@@ -27,6 +27,10 @@ enum class ResultKind {
   BoundedProved,
   /// The evidence is a source guard on the analysed paths.
   RuntimeChecked,
+  /// The developer declared the contract and carries the responsibility; no
+  /// checker ran, and the result is a premise for consumers rather than a
+  /// conclusion about the implementation.
+  Declared,
   /// A concrete counterexample exists inside the stated scope.
   Violated,
   /// The analysis could not reach a conclusion; the remaining obligation is
