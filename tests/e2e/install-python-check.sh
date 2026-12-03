@@ -13,8 +13,18 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 site="$work/site"
+# Install from a copy of the package sources: building in the repository would
+# leave egg-info behind, which makes every later pytest run load the plugin
+# entry point from an importable-nothing checkout.
+package="$work/package"
+mkdir -p "$package"
+cp "$root/pyproject.toml" "$package/"
+cp -r "$root/veryveri" "$package/"
+mkdir -p "$package/frontends/python"
+cp -r "$root/frontends/python/veryveri_frontend" "$package/frontends/python/"
+
 python3 -m pip install --quiet --no-build-isolation --no-deps \
-  --target "$site" "$root"
+  --target "$site" "$package"
 
 project="$work/project"
 cp -r "$root/tests/install/python-project" "$project"
