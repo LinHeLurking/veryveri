@@ -46,3 +46,4 @@ if(TARGET veryveri-tlc AND EXISTS "${CMAKE_SOURCE_DIR}/.tools/tla2tools.jar")
     set_tests_properties(vv-tlc-integration PROPERTIES TIMEOUT 300)
   endif()
 endif()
+

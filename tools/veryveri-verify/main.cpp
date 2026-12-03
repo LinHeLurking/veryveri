@@ -58,8 +58,16 @@ cl::opt<std::string> inputModule(cl::Positional, cl::desc("<module.mlir>"),
 cl::opt<std::string> outputPath("out", cl::desc("Report directory"),
                                 cl::init("."), cl::cat(verifyCategory));
 cl::opt<std::string> backendCommand(
-    "backend", cl::desc("Backend command; receives <task.json> <module.mlir> "
-                        "<output.json>"),
+    "backend", cl::desc("Backend command for every task; receives <task.json> "
+                        "<module.mlir> <output.json>"),
+    cl::init(""), cl::cat(verifyCategory));
+cl::opt<std::string> logicBackend(
+    "logic-backend",
+    cl::desc("Backend for logic tasks; defaults to --backend"),
+    cl::init(""), cl::cat(verifyCategory));
+cl::opt<std::string> temporalBackend(
+    "temporal-backend",
+    cl::desc("Backend for temporal tasks; defaults to --backend"),
     cl::init(""), cl::cat(verifyCategory));
 cl::opt<int> defaultMaxDowngrade("max-downgrade",
                                  cl::desc("Default downgrade budget"),
@@ -298,6 +306,17 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
 
 /// Runs one backend process.  A missing or failing checker is a tool error:
 /// it says nothing about the program and must never be reported as `unknown`.
+/// Selects the checker for a task.  A logic obligation and a finite-state
+/// model need different tools, and the choice belongs to the core: a backend
+/// that receives a task it cannot read would have to guess what it means.
+static std::string backendFor(const Claim &claim) {
+  const std::string &specific =
+      claim.task.kind == TaskKind::Temporal ? temporalBackend : logicBackend;
+  if (!specific.empty())
+    return specific;
+  return backendCommand;
+}
+
 BackendResult runBackend(const Claim &claim, StringRef modulePath,
                          StringRef workDir) {
   BackendResult result;
@@ -305,9 +324,11 @@ BackendResult runBackend(const Claim &claim, StringRef modulePath,
   result.kind = ResultKind::ToolError;
   result.level = Level::None;
 
-  if (backendCommand.empty()) {
+  const std::string command = backendFor(claim);
+  if (command.empty()) {
     result.errors.push_back(
-        "no backend was configured; pass --backend <command>");
+        "no backend was configured for this task kind; pass --backend or the "
+        "kind-specific option");
     return result;
   }
 
@@ -342,13 +363,13 @@ BackendResult runBackend(const Claim &claim, StringRef modulePath,
   // result path.  Keeping the boundary at files means any checker can be
   // swapped in without the core knowing its language.
   SmallVector<StringRef> arguments;
-  arguments.push_back(backendCommand);
+  arguments.push_back(command);
   arguments.push_back(taskPath);
   arguments.push_back(modulePath);
   arguments.push_back(resultPath);
 
   std::string errorMessage;
-  int exitCode = sys::ExecuteAndWait(backendCommand, arguments, std::nullopt,
+  int exitCode = sys::ExecuteAndWait(command, arguments, std::nullopt,
                                      {}, 60, 0, &errorMessage);
   if (exitCode != 0) {
     result.errors.push_back("backend exited with " + std::to_string(exitCode) +
@@ -502,7 +523,7 @@ int run() {
     raw_string_ostream stream(moduleText);
     module->print(stream);
   }
-  StringRef moduleDigest = digestOf(moduleText);
+  std::string moduleDigest = digestOf(moduleText);
 
   std::string sourceText;
   {
@@ -510,7 +531,7 @@ int run() {
     if (buffer)
       sourceText = (*buffer)->getBuffer().str();
   }
-  StringRef sourceDigest = digestOf(sourceText);
+  std::string sourceDigest = digestOf(sourceText);
 
   Level target = levelFromString(defaultTarget).value_or(Level::BoundedProved);
   TrustPolicy trust = trustMode == "deny" ? TrustPolicy::Deny

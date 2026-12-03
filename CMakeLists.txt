@@ -36,8 +36,10 @@ message(STATUS "VeryVeri: building against LLVM ${VERYVERI_LLVM_VERSION}")
 
 add_subdirectory(core)
 add_subdirectory(backends/tlc)
+add_subdirectory(backends/lean)
 add_subdirectory(lib)
 add_subdirectory(tools)
+add_subdirectory(frontends/cpp)
 
 option(VERYVERI_BUILD_TESTS "Build VeryVeri native tests" ON)
 if(VERYVERI_BUILD_TESTS)
