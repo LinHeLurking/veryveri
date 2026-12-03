@@ -81,6 +81,11 @@ if(TARGET veryveri-cc AND TARGET veryveri-lean AND TARGET veryveri-verify)
   endif()
 endif()
 
+# Published facts: only checked conclusions, and a contradictory pair stops the run.
+add_executable(vv-proofs-test unit/proofs-test.cpp)
+target_link_libraries(vv-proofs-test PRIVATE VeryVeriProofs)
+add_test(NAME vv-proofs COMMAND vv-proofs-test)
+
 # Guard analysis: what makes a source check count as runtime_checked evidence.
 add_executable(vv-guards-test unit/guards-test.cpp)
 target_link_libraries(vv-guards-test PRIVATE VeryVeriAnalysis MLIRParser MLIRFuncDialect MLIRArithDialect MLIRControlFlowDialect MLIRSCFDialect)
@@ -89,6 +94,10 @@ add_test(NAME vv-guards COMMAND vv-guards-test)
 # runtime_checked: the source's own guards, confirmed or refused.
 add_test(NAME vv-runtime-checked
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# Published facts: a contradictory pair stops the run instead of reading as two verdicts.
+add_test(NAME vv-conflict
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/conflict-check.sh $<TARGET_FILE:veryveri-verify>)
 
 # Trust policy: a trusted declaration is gated separately from its strength.
 add_test(NAME vv-trust

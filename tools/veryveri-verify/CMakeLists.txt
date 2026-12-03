@@ -4,6 +4,7 @@ llvm_update_compile_flags(veryveri-verify)
 target_link_libraries(veryveri-verify PRIVATE
   VeryVeriIR
   VeryVeriAnalysis
+  VeryVeriProofs
   VeryVeriVerification
   VeryVeriEvidence
   MLIRArithDialect

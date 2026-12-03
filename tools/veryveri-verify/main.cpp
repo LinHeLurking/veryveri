@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "core/analysis/Guards.h"
+#include "core/proofs/TheoremIndex.h"
 #include "core/analysis/Preconditions.h"
 #include "core/evidence/Evidence.h"
 #include "core/ir/VeryVeriDialect.h"
@@ -616,7 +617,8 @@ Evidence toEvidence(const Claim &claim, const BackendResult &result,
 
 json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
                          const std::vector<Evidence> &evidence,
-                         StringRef moduleDigest) {
+                         StringRef moduleDigest,
+                         const proofs::TheoremIndex &theorems) {
   json::Array claims;
   size_t failed = 0;
   for (size_t index = 0; index < outcomes.size(); ++index) {
@@ -710,6 +712,24 @@ json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
       {"version", 1},
       {"module_digest", moduleDigest.str()},
       {"claims", std::move(claims)},
+      // Published facts: what a checker accepted or refuted, keyed by the
+      // function and the judgment.  A consumer can see which conclusions exist
+      // before it relies on one.
+      {"theorems", [&] {
+         json::Array list;
+         for (const proofs::Theorem &theorem : theorems.all())
+           list.push_back(json::Object{
+               {"claim_id", theorem.claimId},
+               {"function", theorem.function},
+               {"judgment", theorem.judgment},
+               {"domain", theorem.domain},
+               {"level", theorem.level},
+               {"status", theorem.accepted ? "accepted" : "refuted"},
+               {"file", theorem.location.file},
+               {"line", static_cast<int64_t>(theorem.location.startLine)},
+           });
+         return list;
+       }()},
       {"summary",
        json::Object{{"claims", outcomes.size()},
                     {"failed", failed},
@@ -879,6 +899,33 @@ int run() {
     evidence.push_back(toEvidence(claim, result, gateOutcome));
   }
 
+  // Published facts: only what a checker accepted or refuted, keyed by the
+  // function and judgment it is about.  Two facts that cannot both hold stop
+  // the run instead of appearing as two lines in a report.
+  proofs::TheoremIndex theorems;
+  for (const ClaimOutcome &outcome : outcomes) {
+    const BackendResult &result = outcome.result;
+    proofs::Theorem theorem;
+    theorem.claimId = outcome.claim.id;
+    theorem.function = outcome.claim.function;
+    theorem.judgment = outcome.claim.predicate;
+    theorem.domain = outcome.claim.domain;
+    theorem.level = toString(result.level).str();
+    theorem.location = outcome.claim.origin;
+    theorem.accepted =
+        result.kind == ResultKind::Proved ||
+        result.kind == ResultKind::BoundedProved ||
+        result.kind == ResultKind::RuntimeChecked ||
+        result.kind == ResultKind::Declared;
+    theorem.refuted = result.kind == ResultKind::Violated;
+    theorems.publish(std::move(theorem));
+  }
+  std::vector<proofs::Conflict> conflicts = theorems.conflicts();
+  for (const proofs::Conflict &conflict : conflicts)
+    errs() << "veryveri-verify: " << conflict.reason << " ("
+           << conflict.first.claimId << " and " << conflict.second.claimId
+           << ")\n";
+
   SmallString<128> reportPath(outputPath);
   sys::path::append(reportPath, "report.json");
   {
@@ -888,8 +935,14 @@ int run() {
       errs() << "veryveri-verify: cannot write report: " << ec.message() << "\n";
       return 2;
     }
-    report << reportToJSON(outcomes, evidence, moduleDigest);
+    report << reportToJSON(outcomes, evidence, moduleDigest, theorems);
   }
+
+  // A contradictory published pair is a defect in the run itself, not a claim
+  // that failed: report it as such and stop before the per-claim summary can
+  // be read as a verdict.
+  if (!conflicts.empty())
+    return 2;
 
   unsigned failed = 0;
   for (const Evidence &entry : evidence) {
