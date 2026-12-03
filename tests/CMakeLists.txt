@@ -35,3 +35,14 @@ add_test(NAME vv-driver-e2e
 # the declared operations.
 add_test(NAME vv-model-e2e
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/model-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# The temporal path end to end: driver -> TLC backend -> report with premises.
+if(TARGET veryveri-tlc AND EXISTS "${CMAKE_SOURCE_DIR}/.tools/tla2tools.jar")
+  find_program(VERYVERI_JAVA_EXECUTABLE java)
+  if(VERYVERI_JAVA_EXECUTABLE)
+    add_test(NAME vv-tlc-integration
+      COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/tlc-integration.sh
+              $<TARGET_FILE:veryveri-verify> $<TARGET_FILE:veryveri-tlc>)
+    set_tests_properties(vv-tlc-integration PROPERTIES TIMEOUT 300)
+  endif()
+endif()
