@@ -246,6 +246,43 @@ CASES_LIST = [
         },
     },
     {
+        "name": "reject-vacuous-unreachable",
+        "module": "reject-vacuous.mlir",
+        "task": dict(task("vacuous#ensure1", "vac.c", 8, 3, function="vacuous",
+                          entry_conditions=["require@4"]), exit="reject"),
+        "expect": {
+            "kind": "unknown",
+            "level": "none",
+            "proof_present": False,
+            "gaps_contain": ["the rejection path is unreachable"],
+            "obligations": [{"line": 8, "column": 3, "what_contains": "unreachable"}],
+        },
+    },
+    {
+        "name": "on-reject-normal-return-proved",
+        "module": "on-reject-return.mlir",
+        "task": task("guarded#ensure1", "orj.c", 7, 3, function="guarded",
+                     entry_conditions=["require@4"]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "scope_contains": "on_reject contract at",
+            "premises_contain": ["on_reject require at"],
+        },
+    },
+    {
+        "name": "on-reject-normal-return-violated",
+        "module": "on-reject-bug.mlir",
+        "task": task("unguarded#ensure1", "orb.c", 6, 3, function="unguarded",
+                     entry_conditions=["require@4"]),
+        "expect": {
+            "kind": "violated",
+            "level": "none",
+            "trace_contains": ["x0 = -1", "normal return reached at orb.c:6:3"],
+            "obligations": [{"line": 4, "column": 3, "what_contains": "on_reject"}],
+        },
+    },
+    {
         "name": "predicate-not-a-reference",
         "module": "int-add-math.mlir",
         "task": dict(task("f#ensure1", "int_add.py", 5, 5, function="f"),

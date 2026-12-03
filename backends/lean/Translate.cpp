@@ -647,6 +647,7 @@ struct XorNode : EvalNode {
 //===----------------------------------------------------------------------===//
 
 struct PendingObligation {
+  bool onReject = false;
   std::string name;
   std::string description;
   SourceLoc loc;
@@ -2099,6 +2100,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     std::string text;
     uint32_t line = 0;
     bool rejection = false; // marker: the path is a rejection path
+    bool onRejectContract = false; // `vv.require {on_reject}`: a contract, not a hypothesis
+    SourceLoc loc;
   };
   struct Incoming {
     llvm::DenseMap<Value, detail::Term> env;
@@ -2459,20 +2462,20 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         continue;
       }
       if (auto require = dyn_cast<RequireOp>(&op)) {
-        if (require.getOnReject()) {
-          if (rejectExit)
-            continue; // its falsity forbids normal return; it is not a hypothesis of a rejection
-          state.assumptions.push_back(
-              "normal return is forbidden where the `on_reject` require at " +
-              detail::sourceLocOf(op.getLoc()).str() +
-              " does not hold; this claim covers the inputs where it holds");
-        }
+        if (require.getOnReject() && rejectExit)
+          continue; // its falsity forbids normal return; not a hypothesis of a rejection
         detail::Term condition;
         if (!comp.termFor(require.getCondition(), &condition))
           return false;
         SourceLoc where = detail::sourceLocOf(op.getLoc());
-        clauses.push_back({require.getCondition(), condition,
-                           "require at " + where.str(), where.line});
+        PathClause clause;
+        clause.condition = require.getCondition();
+        clause.term = condition;
+        clause.text = "require at " + where.str();
+        clause.line = where.line;
+        clause.loc = where;
+        clause.onRejectContract = require.getOnReject();
+        clauses.push_back(std::move(clause));
         continue;
       }
       if (auto assume = dyn_cast<AssumeOp>(&op)) {
@@ -2659,6 +2662,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
                             "`require@<line>` or `require@<line>:<column>`)");
         continue;
       }
+      if (foundClause->onRejectContract)
+        continue; // checked as an obligation below, not assumed
       model.state->conditions.push_back(foundClause->term);
       model.condTexts.push_back(text);
     }
@@ -2668,6 +2673,24 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   // core's entry-prefix derivation only walks the entry block, so a `require`
   // inside a branch would otherwise be dropped.
   for (const PathClause &clause : foundClauses) {
+    if (clause.onRejectContract) {
+      // Normal return is forbidden where this condition is false, so reaching
+      // the observation with it false is a violation.  It is an obligation the
+      // kernel must prove from the path hypotheses, never an assumption.
+      detail::PendingObligation pending;
+      pending.description =
+          "normal return is forbidden where the `on_reject` require at " +
+          clause.loc.str() + " does not hold";
+      pending.loc = clause.loc;
+      pending.term = clause.term;
+      pending.onReject = true;
+      state.obligations.push_back(std::move(pending));
+      model.scope += "; on_reject contract at " + clause.loc.str() + ": " +
+                     detail::propOf(clause.term);
+      model.onRejectTexts.push_back("on_reject require at " + clause.loc.str() +
+                                    " — " + detail::propOf(clause.term));
+      continue;
+    }
     if (clause.rejection) {
       model.scope += "; " + clause.text;
       continue;
@@ -2728,6 +2751,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     obligation.def = definition;
     obligation.description = pending.description;
     obligation.loc = pending.loc;
+    obligation.onReject = pending.onReject;
     model.obligations.push_back(std::move(obligation));
     model.state->obligations.push_back(pending.term);
     model.state->obligationLocs.push_back(pending.loc);
@@ -3034,7 +3058,8 @@ std::string ClaimModel::renderProofFile(bool withObligationTheorems) const {
 }
 
 std::string ClaimModel::renderCounterexampleFile(
-    const std::vector<ConcreteValue> &args, const std::string &theoremName) const {
+    const std::vector<ConcreteValue> &args, const std::string &theoremName,
+    int violatedObligation) const {
   std::vector<std::string> conjuncts;
   for (size_t index = 0; index < params.size() && index < args.size(); ++index) {
     for (const std::string &bound : params[index].bounds) {
@@ -3070,9 +3095,14 @@ std::string ClaimModel::renderCounterexampleFile(
   }
   for (const std::string &name : condNames)
     conjuncts.push_back("(" + name + " " + argList + ")");
-  for (const Obligation &obligation : obligations)
-    conjuncts.push_back("(" + obligation.name + " " + argList + ")");
-  conjuncts.push_back("¬ (" + claimName + " " + argList + ")");
+  for (size_t index = 0; index < obligations.size(); ++index)
+    if (static_cast<int>(index) != violatedObligation)
+      conjuncts.push_back("(" + obligations[index].name + " " + argList + ")");
+  if (violatedObligation >= 0)
+    conjuncts.push_back("¬ (" + obligations[violatedObligation].name + " " +
+                        argList + ")");
+  else
+    conjuncts.push_back("¬ (" + claimName + " " + argList + ")");
 
   std::string body;
   for (size_t index = 0; index < conjuncts.size(); ++index) {
@@ -3208,7 +3238,8 @@ void candidatesFor(const detail::ModelState &state, const LeanType &type,
 
 } // namespace
 
-Counterexample searchCounterexample(const ClaimModel &model, unsigned budget) {
+Counterexample searchCounterexample(const ClaimModel &model, unsigned budget,
+                                    int targetObligation) {
   Counterexample result;
   if (!model.state)
     return result;
@@ -3259,6 +3290,8 @@ Counterexample searchCounterexample(const ClaimModel &model, unsigned budget) {
       }
       for (size_t obligation = 0; obligation < state.obligations.size();
            ++obligation) {
+        if (static_cast<int>(obligation) == targetObligation)
+          continue; // the obligation being falsified
         const detail::Term &term = state.obligations[obligation];
         ConcreteValue value = term.eval ? term.eval->run() : ConcreteValue{};
         if (!value.defined || !value.b) {
@@ -3279,6 +3312,20 @@ Counterexample searchCounterexample(const ClaimModel &model, unsigned budget) {
       if (!result.pathReachable) {
         result.pathReachable = true;
         result.reachableArgs = current;
+      }
+      if (targetObligation >= 0) {
+        // The input satisfies the path hypotheses and every other obligation;
+        // it is a witness when it falsifies the targeted contract clause.
+        const detail::Term &target = state.obligations[targetObligation];
+        ConcreteValue value =
+            target.eval ? target.eval->run() : ConcreteValue{};
+        detail::gCurrentArgs = nullptr;
+        if (value.defined && !value.b) {
+          result.found = true;
+          result.args = current;
+          result.reason = "the on_reject contract clause is false";
+        }
+        return;
       }
       ConcreteValue claim = state.claim.eval->run();
       detail::gCurrentArgs = nullptr;

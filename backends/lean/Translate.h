@@ -53,6 +53,9 @@ struct Obligation {
   std::string def;         // `def <name> (params) : Prop := <prop>`
   std::string description; // human readable
   SourceLoc loc;
+  /// The clause is the `on_reject` require of the analysed function: normal
+  /// return is forbidden where it is false.
+  bool onReject = false;
 };
 
 enum class TypeKind { Int, Bool, String, Record, MachineInt };
@@ -137,6 +140,8 @@ struct ClaimModel {
   std::vector<Gap> gaps;
   std::vector<::veryveri::verification::TrustedScope> trustedScopes;
   std::vector<std::string> assumptions;
+  /// `on_reject` conditions the claim was checked against, for the report.
+  std::vector<std::string> onRejectTexts;
   std::string scope;
   std::vector<Param> params;
 
@@ -160,7 +165,8 @@ struct ClaimModel {
   std::string renderProofFile(bool withObligationTheorems) const;
   /// Concrete negated instance: bounds ∧ conditions ∧ obligations ∧ ¬claim.
   std::string renderCounterexampleFile(const std::vector<ConcreteValue> &args,
-                                       const std::string &theoremName) const;
+                                       const std::string &theoremName,
+                                       int violatedObligation = -1) const;
 };
 
 /// Builds the model for the task's observation point.
@@ -174,7 +180,8 @@ llvm::Expected<ClaimModel> buildClaimModel(mlir::ModuleOp module,
 /// every definedness obligation.  The caller must still have Lean accept the
 /// concrete negated instance before reporting `violated`.
 Counterexample searchCounterexample(const ClaimModel &model,
-                                    unsigned budget = 4096);
+                                    unsigned budget = 4096,
+                                    int targetObligation = -1);
 
 } // namespace veryveri::lean
 

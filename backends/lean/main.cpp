@@ -411,6 +411,8 @@ int main(int argc, char **argv) {
   uint32_t timeoutMs = task->header.limits.timeoutMs;
 
   std::vector<std::string> premises = model->condTexts;
+  premises.insert(premises.end(), model->onRejectTexts.begin(),
+                  model->onRejectTexts.end());
   for (const Param &parameter : model->params)
     for (const std::string &bound : parameter.bounds)
       premises.push_back(bound);
@@ -532,6 +534,70 @@ int main(int argc, char **argv) {
     result.completion =
         "the generated Lean file did not compile; this is a backend failure, "
         "not a conclusion about the program";
+    return finish(0);
+  }
+
+  // A normal-return observation reached where an `on_reject` require is false
+  // means the callee returned normally although its own contract forbids it.
+  // That is a violation, reported only with a witness the kernel accepts.
+  for (size_t index : failedObligations) {
+    const lean::Obligation &contract = model->obligations[index];
+    if (!contract.onReject)
+      continue;
+    Counterexample witness =
+        searchCounterexample(*model, 4096, static_cast<int>(index));
+    if (!witness.found)
+      continue;
+    std::string witnessName = "vv_counterexample";
+    std::string witnessText =
+        leanFileHeader(*task, modulePath) + prelude + "\n" +
+        model->renderCounterexampleFile(witness.args, witnessName,
+                                        static_cast<int>(index));
+    std::string witnessFile = "counterexample-" + baseName + ".lean";
+    Expected<LeanRun> witnessRun = runWithBudget(witnessFile, witnessText);
+    if (!witnessRun) {
+      failWith(result, toString(witnessRun.takeError()));
+      return finish(0);
+    }
+    if (witnessRun->timedOut) {
+      result.kind = ResultKind::Incomplete;
+      result.level = Level::None;
+      result.completion = "the kernel timed out checking the on_reject witness";
+      return finish(0);
+    }
+    const AxiomReport *witnessAxioms = witnessRun->axiomsOf(witnessName);
+    LineRange witnessRange =
+        declarationRange(witnessText, "theorem", witnessName);
+    bool witnessAccepted =
+        witnessRun->errors().empty() && witnessAxioms &&
+        axiomsAllowed(*witnessAxioms) &&
+        witnessRun->errorsIn(witnessRange.start, witnessRange.end).empty();
+    if (!witnessAccepted)
+      continue;
+    result.kind = ResultKind::Violated;
+    result.level = Level::None;
+    result.completion =
+        "the Lean 4 kernel accepted the concrete instance " + witnessName +
+        ": it satisfies the path hypotheses and falsifies the `on_reject` "
+        "require at " + contract.loc.str();
+    ExplorationFacts facts;
+    facts.exploredStates = witness.exploredStates;
+    facts.exploredDepth = 1;
+    facts.stopReason = "on_reject contract violated";
+    std::vector<std::string> trace;
+    for (size_t argument = 0; argument < witness.args.size(); ++argument)
+      trace.push_back(model->params[argument].name + " = " +
+                      describeConcrete(*model->params[argument].type,
+                                       witness.args[argument]));
+    trace.push_back("normal return reached at " + model->observation.str() +
+                    " where the on_reject require at " + contract.loc.str() +
+                    " is false");
+    facts.trace = std::move(trace);
+    result.exploration = std::move(facts);
+    result.obligations.push_back(makeObligation(
+        "normal return violates the on_reject require", contract.loc,
+        "the callee returns normally on an input where its own contract "
+        "forbids normal return: " + contract.description));
     return finish(0);
   }
 
