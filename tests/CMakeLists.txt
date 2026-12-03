@@ -100,6 +100,13 @@ add_test(NAME vv-guards COMMAND vv-guards-test)
 add_test(NAME vv-runtime-checked
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
 
+# A rejection leaves the state its contract says it leaves.
+if(TARGET veryveri-lean)
+  add_test(NAME vv-reject-state
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/reject-state-check.sh
+            $<TARGET_FILE:veryveri-verify> $<TARGET_FILE:veryveri-lean>)
+endif()
+
 # A call site's premise: the callee's clause with the actual arguments.
 add_test(NAME vv-callsites
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/callsite-check.sh $<TARGET_FILE:veryveri-verify>)
