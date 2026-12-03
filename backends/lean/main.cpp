@@ -535,6 +535,26 @@ int main(int argc, char **argv) {
     return finish(0);
   }
 
+  if (model->rejection && provedAccepted && claimAccepted &&
+      failedObligations.empty()) {
+    // The kernel accepts any clause under unsatisfiable hypotheses, so a
+    // rejection clause needs a witness input that reaches its path.
+    Counterexample reach = searchCounterexample(*model);
+    if (!reach.pathReachable) {
+      result.kind = reach.budgetExhausted ? ResultKind::Incomplete
+                                          : ResultKind::Unknown;
+      result.level = Level::None;
+      result.completion =
+          "the kernel accepted the clause, but no input in the searched domain satisfies the path hypotheses: the rejection path is unreachable or its reachability is not shown, so the proof could be vacuous";
+      result.obligations.push_back(makeObligation(
+          "the rejection path is unreachable", model->observation,
+          "no concrete input satisfies the path hypotheses of this rejection clause"));
+      result.coverageGaps.push_back("the rejection path is unreachable at " +
+                                    model->observation.str());
+      return finish(0);
+    }
+  }
+
   if (provedAccepted && claimAccepted && failedObligations.empty()) {
     result.kind = ResultKind::Proved;
     result.level = Level::Proved;

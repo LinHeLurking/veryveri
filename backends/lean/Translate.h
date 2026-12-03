@@ -104,6 +104,10 @@ struct Counterexample {
   bool budgetExhausted = false;
   /// Number of concrete inputs evaluated.
   unsigned exploredStates = 0;
+  /// Some concrete input satisfied every path hypothesis and obligation.  A
+  /// rejection clause is only credited when its path is shown reachable.
+  bool pathReachable = false;
+  std::vector<ConcreteValue> reachableArgs;
 };
 
 namespace detail {
@@ -112,6 +116,8 @@ struct ModelState;
 
 struct ClaimModel {
   bool ok = false;
+  /// The observation is on a rejection exit (`vv.ensure {on = "reject"}`).
+  bool rejection = false;
   std::string error;          // tool-level failure when !ok
 
   std::string claimId;

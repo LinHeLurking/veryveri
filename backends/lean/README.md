@@ -72,6 +72,9 @@ Operations:
 | `cf.cond_br` / `cf.br`, block arguments | callee CFGs are walked path by path (block arguments become the incoming values, a join becomes nested `if`s); a claim *inside* a CFG block is analysed on the path that reaches it, with each branch condition (or its negation) as a hypothesis, and a join before the observation merges block arguments into `if cond then value else value` |
 | `scf.if` | `if-then-else` when its value is used; an `ensure` *inside* a branch is its own claim whose hypotheses include that branch's condition (or its negation) |
 | `func.return` without a value | void exit; the claim ends at the observation point, and a void function gets no value definition |
+| `vv.ensure {on = "reject"}` | a claim on a rejection path: the prefix is compiled up to the observation like any ensure. A `vv.guard {failure = "reject"}` on the path adds its negated condition as a hypothesis, and a preceding `vv.observe {kind = "reject"}` also marks the path as rejecting. With neither, the result is an explicit located gap (`no rejection path reaches this observation`), never a proof. A kernel acceptance additionally needs a concrete input that satisfies the path hypotheses, so a rejection clause is never proved vacuously (`the rejection path is unreachable` is reported as `unknown`) |
+| `vv.guard` | `failure = "log"` refuses nothing and is skipped; on the path to a normal-return observation the guard's condition is a hypothesis |
+| `vv.require {on_reject}` | not a hypothesis of a rejection claim (its falsity is what forbids normal return); on a normal-return claim it stays a hypothesis and an assumption records that the claim covers only the inputs where it holds |
 | `arith.addi/subi/muli` | machine arithmetic + a no-overflow obligation at the operation |
 | `arith.divsi/remsi` | `Int.tdiv` / `Int.tmod` (C/C++ truncation) + nonzero-divisor and no-overflow obligations |
 | `arith.cmpi`, `arith.select`, `arith.andi/ori/xori`, `arith.extsi/trunci` | comparisons, ite, boolean connectives, width obligations |
@@ -90,7 +93,7 @@ other operation, any other type, containers (`vv.seq/set/map/option`,
 non-`cf` control flow (loops and back edges are recognized and refused; a
 callee with more than 128 paths or an exhausted path budget is refused),
 recursive calls, calls to functions without a body, multiple results/returns,
-exits other than normal return (`on = "reject" / "exit"`), and free-form
+observations on `on = "exit"` (a clause that must hold on every exit; split it into a return clause and a reject clause), a normal-return observation that lies on a rejection path, several rejecting guards before one observation, and free-form
 textual predicates (the backend refuses to substitute a different predicate).
 When a callee cannot be inlined the gap is reported at the call site **and** at
 the callee's own body location, so the report names the production construct.
@@ -163,7 +166,7 @@ Pinned checker: Lean 4.36.0 (`/root/.local/bin/lean`).
 * Containers, maps, strings beyond equality, and floats are gaps.
 * `vv.cmp` float predicates, `vv.quantify`, `vv.range`, `vv.index` and `vv.len`
   are gaps.
-* Reject/exit observations require the reject-path model of DESIGN §4.4.
+* Rejection exits are modelled for one rejecting guard (or `vv.observe {kind = "reject"}`) per path. Several rejecting guards before one observation, `on = "exit"` clauses and the state-preservation clauses of DESIGN 4.4 (`ensure ... on reject` over `old(...)` of mutated state) are explicit gaps.
 * Free-form predicate expressions in `logic.predicate` are refused; the backend
   uses the `vv.ensure` condition (the core's `ensure@<line>` reference).
 * Source-language division rounding: `vv.div`/`vv.rem` are Euclidean

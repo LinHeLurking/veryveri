@@ -1969,13 +1969,12 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   model.scope = "logic slice at " + model.observation.str() + " (function @" +
                 model.function + ")";
 
-  if (task.header.exit != ExitKind::Return) {
+  const bool rejectExit = task.header.exit == ExitKind::Reject;
+  if (task.header.exit == ExitKind::Exit) {
     state.gap(ensure.getLoc(),
-              "observation on exit '" +
-                  verification::toString(task.header.exit).str() +
-                  "' is not modelled by the Lean backend (v1 models normal "
-                  "returns)");
+              "observation on exit 'exit' spans normal returns and rejections; the Lean backend checks each exit kind separately and does not model a clause that must hold on every exit (split it into an `on = 'return'` clause and an `on = 'reject'` clause)");
   }
+  model.rejection = rejectExit;
 
   // Build the parameter list and the Lean binder names.
   Block &entry = function.getBody().front();
@@ -2085,6 +2084,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       detail::collectSlice(require.getCondition(), claimSlice);
     else if (auto assume = dyn_cast<AssumeOp>(op))
       detail::collectSlice(assume.getCondition(), claimSlice);
+    else if (auto guard = dyn_cast<GuardOp>(op))
+      detail::collectSlice(guard.getCondition(), claimSlice);
     // Branch conditions and block-argument operands are part of the prefix
     // of every path through the function.
     if (op->hasTrait<OpTrait::IsTerminator>())
@@ -2097,6 +2098,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     detail::Term term;
     std::string text;
     uint32_t line = 0;
+    bool rejection = false; // marker: the path is a rejection path
   };
   struct Incoming {
     llvm::DenseMap<Value, detail::Term> env;
@@ -2356,6 +2358,20 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
           state.gap(op.getLoc(), "the observation predicate is not a boolean");
           return false;
         }
+        bool onRejectionPath = false;
+        for (const PathClause &entry : clauses)
+          if (entry.rejection)
+            onRejectionPath = true;
+        if (rejectExit && !onRejectionPath) {
+          state.gap(op.getLoc(),
+                    "no rejection path reaches this observation: the path to it passes no `vv.guard {failure = 'reject'}` with a false condition and no `vv.observe {kind = 'reject'}`");
+          return false;
+        }
+        if (task.header.exit == ExitKind::Return && onRejectionPath) {
+          state.gap(op.getLoc(),
+                    "this normal-return observation lies on a rejection path; a rejecting path has no normal return to check");
+          return false;
+        }
         model.state->claim = predicate;
         foundParts = parts;
         foundPartTexts = partTexts;
@@ -2401,7 +2417,56 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
                             clauses, terminator);
       }
 
+      if (auto observe = dyn_cast<ObserveOp>(&op)) {
+        if (observe.getKind() == "reject") {
+          PathClause marker;
+          marker.text = "rejection announced by `vv.observe` at " +
+                        detail::sourceLocOf(op.getLoc()).str();
+          marker.rejection = true;
+          clauses.push_back(std::move(marker));
+        }
+        continue;
+      }
+      if (auto guard = dyn_cast<GuardOp>(&op)) {
+        if (guard.getFailure() == "log")
+          continue; // a guard that only logs refuses nothing
+        detail::Term condition;
+        if (!comp.termFor(guard.getCondition(), &condition))
+          return false;
+        SourceLoc where = detail::sourceLocOf(op.getLoc());
+        if (guard.getFailure() == "reject" && rejectExit) {
+          bool already = false;
+          for (const PathClause &entry : clauses)
+            if (entry.rejection)
+              already = true;
+          if (already) {
+            state.gap(op.getLoc(),
+                      "several rejecting guards precede the observation; the backend cannot tell which one refused");
+            return false;
+          }
+          parts.push_back(comp.negate(condition));
+          partTexts.push_back("`vv.guard` at " + where.str() +
+                              " refuses (its condition is false)");
+          PathClause marker;
+          marker.text = "rejection by `vv.guard` at " + where.str();
+          marker.rejection = true;
+          clauses.push_back(std::move(marker));
+        } else {
+          parts.push_back(condition);
+          partTexts.push_back("`vv.guard` at " + where.str() +
+                              " passes (its condition holds)");
+        }
+        continue;
+      }
       if (auto require = dyn_cast<RequireOp>(&op)) {
+        if (require.getOnReject()) {
+          if (rejectExit)
+            continue; // its falsity forbids normal return; it is not a hypothesis of a rejection
+          state.assumptions.push_back(
+              "normal return is forbidden where the `on_reject` require at " +
+              detail::sourceLocOf(op.getLoc()).str() +
+              " does not hold; this claim covers the inputs where it holds");
+        }
         detail::Term condition;
         if (!comp.termFor(require.getCondition(), &condition))
           return false;
@@ -2572,13 +2637,18 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       explicitLines.push_back(reference->line);
       const PathClause *foundClause = nullptr;
       for (const PathClause &clause : foundClauses)
-        if (clause.line == reference->line) {
+        if (!clause.rejection && clause.line == reference->line) {
           foundClause = &clause;
           break;
         }
       if (!foundClause) {
         Operation *clause =
             detail::findClause(function, *reference, !isAssume);
+        if (rejectExit && clause) {
+          auto onReject = dyn_cast<RequireOp>(clause);
+          if (onReject && onReject.getOnReject())
+            continue; // forbids normal return only; not a hypothesis of a rejection
+        }
         state.gap(ensure.getLoc(),
                   clause
                       ? "entry condition '" + text +
@@ -2598,6 +2668,10 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   // core's entry-prefix derivation only walks the entry block, so a `require`
   // inside a branch would otherwise be dropped.
   for (const PathClause &clause : foundClauses) {
+    if (clause.rejection) {
+      model.scope += "; " + clause.text;
+      continue;
+    }
     if (std::find(explicitLines.begin(), explicitLines.end(), clause.line) !=
         explicitLines.end())
       continue;
@@ -3202,6 +3276,10 @@ Counterexample searchCounterexample(const ClaimModel &model, unsigned budget) {
           return; // undefined behaviour is not a program behaviour
         }
       }
+      if (!result.pathReachable) {
+        result.pathReachable = true;
+        result.reachableArgs = current;
+      }
       ConcreteValue claim = state.claim.eval->run();
       detail::gCurrentArgs = nullptr;
       if (!claim.defined) {
@@ -3233,6 +3311,14 @@ Counterexample searchCounterexample(const ClaimModel &model, unsigned budget) {
   else {
     // No parameters: evaluate the closed claim once.
     detail::gCurrentArgs = &current;
+    bool closedHolds = true;
+    for (const detail::Term &condition : state.conditions) {
+      ConcreteValue value =
+          condition.eval ? condition.eval->run() : ConcreteValue{};
+      if (!value.defined || !value.b)
+        closedHolds = false;
+    }
+    result.pathReachable = closedHolds;
     ConcreteValue claim = state.claim.eval->run();
     detail::gCurrentArgs = nullptr;
     if (claim.defined && !claim.b) {

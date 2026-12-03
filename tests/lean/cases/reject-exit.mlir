@@ -1,5 +1,6 @@
-// The clause observes the reject exit; the Lean v1 fragment models normal
-// returns only, so this must be an explicit gap, never a proof.
+// `vv.require {on_reject}` then `vv.ensure {on = "reject"}` with no guard and no
+// rejection announcement: no rejection path reaches the observation, so the
+// backend reports an explicit gap about the missing path, never a proof.
 func.func @guard(%x: !vv.int) {
   %zero = vv.int.const 0
   %ok = vv.cmp %x, %zero {predicate = "sge"} : !vv.int, !vv.int
