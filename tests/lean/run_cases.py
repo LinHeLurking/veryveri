@@ -548,6 +548,48 @@ CASES_LIST = [
         },
     },
     {
+        "name": 'seq-index-in-bounds',
+        "module": 'seq-index.mlir',
+        "task": task('in_bounds#ensure1', 'idx.c', 9, 3, function='in_bounds'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'seq-index-out-of-bounds',
+        "module": 'seq-index.mlir',
+        "task": task('out_of_bounds#ensure1', 'idx.c', 19, 3, function='out_of_bounds'),
+        "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['index 3 is in bounds [0, 2)'], 'obligations': [{'line': 18, 'column': 10, 'what_contains': 'index 3'}]},
+    },
+    {
+        "name": 'seq-quantify-all-true',
+        "module": 'seq-quantify.mlir',
+        "task": task('all_true#ensure1', 'q.c', 9, 3, function='all_true'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'seq-quantify-all-false',
+        "module": 'seq-quantify.mlir',
+        "task": task('all_false#ensure1', 'q.c', 21, 3, function='all_false'),
+        "expect": {'kind': 'violated', 'level': 'none'},
+    },
+    {
+        "name": 'seq-range-fold-sum',
+        "module": 'seq-range-sum.mlir',
+        "task": task('sum_range#ensure1', 'rng.c', 11, 3, function='sum_range'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'seq-index-symbolic',
+        "module": 'seq-index-symbolic.mlir',
+        "task": task('sym_index#ensure1', 'idx.c', 27, 3, function='sym_index'),
+        "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['the index is within the sequence bounds'], 'obligations': [{'line': 26, 'column': 10, 'what_contains': 'sequence bounds'}]},
+    },
+    {
+        "name": 'seq-range-symbolic',
+        "module": 'seq-range-symbolic.mlir',
+        "task": task('sym_range#ensure1', 'rng.c', 22, 3, function='sym_range'),
+        "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['symbolic range is not modelled'], 'obligations': [{'line': 20, 'column': 10, 'what_contains': '0 ≤ lo ≤ hi'}]},
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),

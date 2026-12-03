@@ -624,6 +624,13 @@ int main(int argc, char **argv) {
   if (model->hasGaps()) {
     std::string text = leanFileHeader(*task, modulePath) + prelude + "\n" +
                        model->definitionsText();
+    // Obligations established before the gap stay in the report too: a
+    // symbolic range, for example, states its bound obligation and then
+    // reports that the range itself is not modelled.
+    for (const lean::Obligation &obligation : model->obligations)
+      result.obligations.push_back(makeObligation(
+          obligation.description, obligation.loc,
+          "not discharged: the translation stopped before this obligation"));
     for (const Gap &gap : model->gaps) {
       result.coverageGaps.push_back(gap.describe());
       result.obligations.push_back(
@@ -885,13 +892,11 @@ int main(int argc, char **argv) {
         for (size_t argument = 0; argument < search.domainWitnessArgs.size();
              ++argument) {
           const Param &parameter = model->params[argument];
-          if (parameter.type->kind == TypeKind::MachineInt ||
-              parameter.type->kind == TypeKind::Int) {
-            if (argument)
-              reason += ", ";
-            reason += parameter.name + " = " +
-                      std::to_string((long long)search.domainWitnessArgs[argument].i);
-          }
+          if (argument)
+            reason += ", ";
+          reason += parameter.name + " = " +
+                    describeConcrete(*parameter.type,
+                                     search.domainWitnessArgs[argument]);
         }
         reason += " — " + search.domainWitnessReason;
       }

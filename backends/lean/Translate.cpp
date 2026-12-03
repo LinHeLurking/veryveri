@@ -644,6 +644,76 @@ struct SeqLenNode : EvalNode {
   }
 };
 
+/// A list literal built by the translator (an expanded `vv.range`).
+struct SeqLitNode : EvalNode {
+  std::vector<ConcreteValue> elements;
+  ConcreteValue run() const override {
+    ConcreteValue value;
+    value.kind = ConcreteValue::Kind::Seq;
+    value.elements = elements;
+    return value;
+  }
+};
+
+/// `vv.index`: out of bounds is a definedness obligation, so the evaluator
+/// reports it as undefined at the operation's location instead of clamping.
+struct IndexNode : EvalNode {
+  std::shared_ptr<EvalNode> sequence;
+  std::shared_ptr<EvalNode> index;
+  SourceLoc loc;
+  IndexNode(std::shared_ptr<EvalNode> sequence, std::shared_ptr<EvalNode> index,
+            SourceLoc loc)
+      : sequence(std::move(sequence)), index(std::move(index)), loc(std::move(loc)) {}
+  bool isClosed() const override {
+    return sequence->isClosed() && index->isClosed();
+  }
+  ConcreteValue run() const override {
+    ConcreteValue items = sequence->run();
+    if (!items.defined)
+      return items;
+    ConcreteValue position = index->run();
+    if (!position.defined)
+      return position;
+    if (position.i < 0 || position.i >= (__int128)items.elements.size()) {
+      ConcreteValue undefined;
+      undefined.defined = false;
+      undefined.undefReason = "index " + int128ToString(position.i) +
+                              " is outside [0, " +
+                              std::to_string(items.elements.size()) + ")";
+      undefined.undefLoc = loc;
+      return undefined;
+    }
+    return items.elements[(size_t)position.i];
+  }
+};
+
+/// `vv.quantify`: all/any over the body, with the body reading the element
+/// through a shared cell.
+struct QuantifyNode : EvalNode {
+  std::shared_ptr<EvalNode> sequence;
+  std::shared_ptr<EvalNode> body;
+  std::shared_ptr<ConcreteValue> elementCell;
+  bool isAll = true;
+  bool isClosed() const override { return sequence->isClosed(); }
+  ConcreteValue run() const override {
+    ConcreteValue items = sequence->run();
+    if (!items.defined)
+      return items;
+    ConcreteValue result;
+    result.kind = ConcreteValue::Kind::Bool;
+    result.b = isAll;
+    for (const ConcreteValue &element : items.elements) {
+      *elementCell = element;
+      ConcreteValue value = body->run();
+      if (!value.defined)
+        return value;
+      if (isAll && !value.b) { result.b = false; return result; }
+      if (!isAll && value.b) { result.b = true; return result; }
+    }
+    return result;
+  }
+};
+
 struct CellNode : EvalNode {
   std::shared_ptr<ConcreteValue> cell;
   explicit CellNode(std::shared_ptr<ConcreteValue> cell) : cell(std::move(cell)) {}
@@ -795,6 +865,7 @@ struct OpState {
   PathTrace *trace = nullptr;
   size_t scriptPosition = 0;
   unsigned foldCounter = 0;
+  unsigned quantifyCounter = 0;
   /// Callees whose bodies were compiled, in order; sliced per path.
   std::vector<std::string> calleeLog;
   /// An inlined callee path was dropped because the source marks it unreachable.
@@ -1026,6 +1097,31 @@ private:
   bool compileIf(scf::IfOp op);
   void addObligation(std::string description, Location loc, Term term);
 };
+
+/// A default value of a Lean type, used as the pad argument of `List.getD`:
+/// the in-bounds obligation makes it unreachable in any proved claim.
+std::string defaultLiteral(const LeanType &type) {
+  switch (type.kind) {
+  case TypeKind::Int:
+  case TypeKind::MachineInt:
+    return "0";
+  case TypeKind::Bool:
+    return "false";
+  case TypeKind::String:
+    return "\"\"";
+  case TypeKind::Seq:
+    return "([] : " + type.lean + ")";
+  case TypeKind::Record: {
+    std::string text = "({ ";
+    for (size_t index = 0; index < type.fieldLean.size(); ++index)
+      text += type.fieldLean[index] + " := " +
+              defaultLiteral(*type.fieldTypes[index]) + ", ";
+    text += "} : " + type.lean + ")";
+    return text;
+  }
+  }
+  return "0";
+}
 
 Term Compiler::intConstant(__int128 value, Location loc) {
   st.intLiterals.push_back(value);
@@ -1925,10 +2021,156 @@ bool Compiler::compileOp(Operation *op) {
       return true;
     }
   }
+  if (auto index = dyn_cast<IndexOp>(op)) {
+    if (isa<SeqType>(index.getContainer().getType())) {
+      Term sequence, position;
+      if (!termFor(index.getContainer(), &sequence) ||
+          !termFor(index.getIndex(), &position))
+        return false;
+      LeanTypePtr elementType = st.typeOf(index.getResult().getType(), loc);
+      // In-bounds definedness obligation, like the nonzero-divisor obligation:
+      // it is a condition of the claim, not a caller contract.
+      Term zero = intConstant(0, loc);
+      Term length = makeTerm(
+          st.intType(), "((" + sequence.expr + ").length : Int)", "",
+          std::make_shared<SeqLenNode>(sequence.eval));
+      Term lower = comparison(zero, position, CmpKind::Le, st.boolType(), loc);
+      Term upper = comparison(position, length, CmpKind::Lt, st.boolType(), loc);
+      Term both = makeTerm(st.boolType(), "",
+                           "(" + propOf(lower) + ") ∧ (" + propOf(upper) + ")",
+                           std::make_shared<LogicNode>(true, lower.eval, upper.eval));
+      std::string indexText = "the index is within the sequence bounds";
+      if (position.eval && position.eval->isClosed()) {
+        std::optional<__int128> value = position.eval->constantInt();
+        std::optional<__int128> end = length.eval->constantInt();
+        if (value) {
+          indexText = "index " + int128ToString(*value) + " is in bounds";
+          if (end)
+            indexText += " [0, " + int128ToString(*end) + ")";
+        }
+      }
+      addObligation(indexText, loc, both);
+      env[op->getResult(0)] = makeTerm(
+          elementType,
+          "((" + sequence.expr + ").getD (Int.toNat (" + position.expr + ")) (" +
+              defaultLiteral(*elementType) + "))",
+          "",
+          std::make_shared<IndexNode>(sequence.eval, position.eval,
+                                      sourceLocOf(loc)));
+      return true;
+    }
+  }
+
+  if (auto quantify = dyn_cast<QuantifyOp>(op)) {
+    if (isa<SeqType>(quantify.getSequence().getType())) {
+      Term sequence;
+      if (!termFor(quantify.getSequence(), &sequence))
+        return false;
+      if (!quantify.getBody().hasOneBlock())
+        return fail(loc, "`vv.quantify` body with several blocks is not modelled");
+      Block &body = quantify.getBody().front();
+      if (body.getNumArguments() != 1)
+        return fail(loc, "`vv.quantify` body must take one element");
+      std::string kind = quantify.getKind().str();
+      if (kind != "all" && kind != "any")
+        return fail(loc, "`vv.quantify` kind '" + kind +
+                             "' is not modelled (expected all or any)");
+      unsigned id = st.quantifyCounter++;
+      std::string elementName = "vv_q_" + std::to_string(id);
+      auto elementCell = std::make_shared<ConcreteValue>();
+      LeanTypePtr elementType = st.typeOf(body.getArgument(0).getType(), loc);
+      env[body.getArgument(0)] = makeTerm(
+          elementType, elementName, "",
+          std::make_shared<CellNode>(elementCell));
+      size_t obligationsBefore = st.obligations.size();
+      Term next;
+      bool yielded = false;
+      for (Operation &nested : body) {
+        if (auto yield = dyn_cast<YieldOp>(nested)) {
+          if (yield.getNumOperands() != 1)
+            return fail(nested.getLoc(),
+                        "`vv.yield` of several values is not modelled (expected one boolean)");
+          if (!termFor(yield.getOperand(0), &next))
+            return false;
+          yielded = true;
+          break;
+        }
+        if (nested.hasTrait<OpTrait::IsTerminator>())
+          return fail(nested.getLoc(), "nested terminator '" + opName(&nested) +
+                                           "' in a `vv.quantify` body is not modelled");
+        if (skipped(&nested))
+          continue;
+        if (!compileOp(&nested))
+          return false;
+      }
+      if (!yielded)
+        return fail(loc, "`vv.quantify` body without `vv.yield`");
+      if (st.obligations.size() != obligationsBefore)
+        return fail(loc, "a definedness obligation inside a `vv.quantify` body is not modelled (it would depend on the element)");
+      auto node = std::make_shared<QuantifyNode>();
+      node->sequence = sequence.eval;
+      node->body = next.eval;
+      node->elementCell = elementCell;
+      node->isAll = kind == "all";
+      env[op->getResult(0)] = makeTerm(
+          st.boolType(),
+          "((" + sequence.expr + ")." + kind + " (fun (" + elementName +
+              " : " + elementType->lean + ") => " + next.expr + "))",
+          "", node);
+      return true;
+    }
+  }
+
+  if (auto range = dyn_cast<RangeOp>(op)) {
+    Term lowerBound, upperBound;
+    if (!termFor(range.getLower(), &lowerBound) ||
+        !termFor(range.getUpper(), &upperBound))
+      return false;
+    // The half-open range needs 0 ≤ lo ≤ hi; the bound is an obligation.
+    Term zero = intConstant(0, loc);
+    Term lowerOk =
+        comparison(zero, lowerBound, CmpKind::Le, st.boolType(), loc);
+    Term upperOk =
+        comparison(lowerBound, upperBound, CmpKind::Le, st.boolType(), loc);
+    Term both = makeTerm(st.boolType(), "",
+                         "(" + propOf(lowerOk) + ") ∧ (" + propOf(upperOk) + ")",
+                         std::make_shared<LogicNode>(true, lowerOk.eval, upperOk.eval));
+    addObligation("the range bounds satisfy 0 ≤ lo ≤ hi", loc, both);
+    bool closed = lowerBound.eval && lowerBound.eval->isClosed() &&
+                  upperBound.eval && upperBound.eval->isClosed();
+    if (!closed)
+      return fail(loc, "symbolic range is not modelled: the half-open range "
+                       "would need an induction over an unknown length (the "
+                       "bounds 0 ≤ lo ≤ hi are reported as an obligation)");
+    std::optional<__int128> lo = lowerBound.eval->constantInt();
+    std::optional<__int128> hi = upperBound.eval->constantInt();
+    if (!lo || !hi)
+      return fail(loc, "range bounds are not modelled");
+    if (*hi - *lo > 64)
+      return fail(loc, "range with more than 64 elements is not expanded");
+    LeanTypePtr elementType = st.intType();
+    auto literal = std::make_shared<SeqLitNode>();
+    std::string expr = "([";
+    for (__int128 value = *lo; value < *hi; ++value) {
+      if (!literal->elements.empty())
+        expr += ", ";
+      ConcreteValue element;
+      element.kind = ConcreteValue::Kind::Int;
+      element.i = value;
+      literal->elements.push_back(element);
+      expr += "(" + int128ToString(value) + ")";
+    }
+    expr += "] : " + st.typeOf(range.getResult().getType(), loc)->lean + ")";
+    env[op->getResult(0)] =
+        makeTerm(st.typeOf(range.getResult().getType(), loc), expr, "", literal);
+    return true;
+  }
+
   if (isa<LenOp>(op) || isa<IndexOp>(op) || isa<RangeOp>(op) ||
       isa<QuantifyOp>(op))
     return fail(loc, "container operation '" + opName(op) +
-                         "' is not modelled by the Lean backend");
+                         "' is not modelled by the Lean backend (only sequences "
+                         "are translated)");
 
   if (auto ifOp = dyn_cast<scf::IfOp>(op))
     return compileIf(ifOp);
