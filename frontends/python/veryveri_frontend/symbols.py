@@ -131,6 +131,8 @@ class SourceModule:
     functions: dict[str, Function] = field(default_factory=dict)
     records: dict[str, Record] = field(default_factory=dict)
     imports: dict[str, ImportBinding] = field(default_factory=dict)
+    #: Raw source text: contract comments live outside the AST.
+    source: str = ""
 
 
 #===-----------------------------------------------------------------------===#
@@ -199,7 +201,11 @@ class Project:
                 f"{self.display_path(path)}:{error.lineno}:{error.offset or 1}: {error.msg}"
             ) from error
         module = SourceModule(
-            path=path, display=self.display_path(path), name=path.stem, tree=tree
+            path=path,
+            display=self.display_path(path),
+            name=path.stem,
+            tree=tree,
+            source=source,
         )
         # Register before indexing so a recursive import sees the same object.
         self.modules[path] = module

@@ -34,14 +34,14 @@ if str(REPO) not in sys.path:
 os.chdir(REPO)
 
 
-def extract(relative_path: str | Path):
+def extract(relative_path: str | Path, optimize: bool | None = None):
     """Extract a verification file, as the CLI would."""
     from veryveri_frontend import extract as extract_module
 
     path = Path(relative_path)
     if not path.is_absolute():
         path = REPO / path
-    return extract_module(path)
+    return extract_module(path, optimize=optimize)
 
 
 def run_driver(module_text: str) -> subprocess.CompletedProcess:

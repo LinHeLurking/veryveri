@@ -17,9 +17,12 @@ core can inspect without re-parsing anything.
 from __future__ import annotations
 
 import ast
+import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import contract as contract_module
 from . import ir, lower, models, symbols
 from .emitter import FunctionEmitter, ModuleEmitter
 
@@ -220,9 +223,25 @@ class _Registry:
 #===-----------------------------------------------------------------------===#
 
 
-def extract(verify_path: str | Path) -> Extraction:
+def resolve_optimize(optimize: bool | None = None) -> bool:
+    """Whether Python's asserts-disabled mode is the target configuration.
+
+    An explicit choice wins; otherwise the environment variable and the running
+    interpreter's ``-O`` flag decide, because the emitted module must describe
+    the code that would actually run (DESIGN §4.3).
+    """
+    if optimize is not None:
+        return optimize
+    configured = os.environ.get("VERYVERI_PYTHON_OPTIMIZE")
+    if configured is not None:
+        return configured.strip().lower() not in ("", "0", "false", "no", "off")
+    return sys.flags.optimize > 0
+
+
+def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction:
     """Lower one ``*.verify.py`` file into the shared ``vv`` module."""
     project = symbols.Project(verify_path)
+    asserts_enabled = not resolve_optimize(optimize)
     verify = project.verify_module
     dsl = lower.collect_dsl(verify)
     gaps = ir.GapLog()
@@ -244,7 +263,20 @@ def extract(verify_path: str | Path) -> Extraction:
     def emit_function(function: symbols.Function, symbol: str) -> None:
         parameters, result = project.signature(function)
         _record_signature_gaps(project, gaps, function, symbol)
-        emitter = FunctionEmitter(symbol=symbol, parameters=parameters, result=result, loc=function.loc)
+        declared = contract_module.parse(function)
+        attributes: dict[str, str] = {}
+        if declared is not None and declared.target:
+            # The target decides which analysis owns the claim: a
+            # `runtime_checked` declaration is checked by the guard analysis,
+            # not handed to a solver.
+            attributes["vv.target"] = declared.target
+        emitter = FunctionEmitter(
+            symbol=symbol,
+            parameters=parameters,
+            result=result,
+            loc=function.loc,
+            attributes=attributes,
+        )
         lowerer = lower.Lowerer(
             project=project,
             emitter=emitter,
@@ -255,6 +287,8 @@ def extract(verify_path: str | Path) -> Extraction:
             module=function.module,
             result_type=result,
             is_property=False,
+            contract=declared,
+            optimize=not asserts_enabled,
         )
         lowerer.bind_parameters(parameters)
         lowerer.run(function.node.body)

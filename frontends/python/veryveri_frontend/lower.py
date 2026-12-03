@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import ast
 import builtins
+import copy
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from . import contract as contract_module
 from . import ir, symbols
 from .emitter import FunctionEmitter
 
@@ -117,6 +119,8 @@ class Lowerer:
         module: symbols.SourceModule,
         result_type: ir.VVType | None,
         is_property: bool,
+        contract: "contract_module.Contract | None" = None,
+        optimize: bool = False,
     ) -> None:
         self.project = project
         self.emitter = emitter
@@ -127,9 +131,21 @@ class Lowerer:
         self.module = module
         self.result_type = result_type
         self.is_property = is_property
+        self.contract = contract
+        #: The asserts-disabled configuration (`python -O`): an `assert` no
+        #: longer runs, so it must not be emitted as a guard.
+        self.optimize = optimize
         self.env: dict[str, Value] = {}
         self._snapshots: dict[str, str] = {}
         self._returned = False
+        #: An exit guard is only an exit guard immediately before the return,
+        #: but the `vv.ensure` it establishes must be emitted *before* it.
+        self._pending_exit_guard: tuple[Value, ir.Loc, str] | None = None
+        #: Pure expressions memoised by their SSA-normalised form.  Guard
+        #: analysis compares clauses by value identity, so writing the same
+        #: condition twice must reuse the same SSA value instead of a
+        #: structurally equal new one.
+        self._expression_cache: dict[str, Value] = {}
 
     #===-------------------------------------------------------------------===#
     # Entry points
@@ -140,8 +156,11 @@ class Lowerer:
             self.env[name] = Value(self.emitter.argument(index), type_)
 
     def run(self, body: list[ast.stmt]) -> None:
+        if self.contract is not None:
+            self._emit_contract_requires()
         for position, statement in enumerate(body):
-            self.statement(statement)
+            next_statement = body[position + 1] if position + 1 < len(body) else None
+            self.statement(statement, next_statement=next_statement)
             if self._returned:
                 # Anything after a return in the same block is unreachable; a
                 # silently dropped tail would be a coverage claim, so it is a
@@ -162,6 +181,11 @@ class Lowerer:
             gap = self.gap_value(
                 "return path outside the analysed slice", loc, self.result_type, "statement"
             )
+            if self.contract is not None:
+                # The clauses still become claims, so the report says the path
+                # was not analysed instead of dropping the obligation.
+                self.env["result"] = gap
+                self._emit_contract_ensures(gap, loc, emit_guard=False)
             self.emitter.return_value(gap.ssa, gap.type, loc)
             self._returned = True
         else:
@@ -172,7 +196,7 @@ class Lowerer:
     # Statements
     #===-------------------------------------------------------------------===#
 
-    def statement(self, node: ast.stmt) -> None:
+    def statement(self, node: ast.stmt, next_statement: ast.stmt | None = None) -> None:
         if isinstance(node, ast.Assign):
             self._assign(node)
         elif isinstance(node, ast.AnnAssign):
@@ -187,8 +211,11 @@ class Lowerer:
         elif isinstance(node, (ast.Pass, ast.Import, ast.ImportFrom)):
             return
         elif isinstance(node, ast.Assert):
-            self.statement_gap("assert statement", ir.loc_of(self.module.display, node))
-        elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+            self._assert_statement(node, next_statement)
+        elif isinstance(node, ast.If):
+            if not self._guard_statement(node, next_statement):
+                self.statement_gap("if statement", ir.loc_of(self.module.display, node))
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
             self.statement_gap(f"{type(node).__name__.lower()} statement", ir.loc_of(self.module.display, node))
         elif isinstance(node, ast.With):
             self.statement_gap("with statement", ir.loc_of(self.module.display, node))
@@ -252,13 +279,24 @@ class Lowerer:
             return
         if node.value is None:
             if self.result_type is not None:
-                self.gaps.add("return without a value for a value-returning function", loc, self.owner, "type")
+                self.gaps.add(
+                    "return without a value for a value-returning function",
+                    loc,
+                    self.owner,
+                    "type",
+                )
+            if self.contract is not None:
+                void_value = Value(None, ir.VOID)
+                self._emit_contract_ensures(void_value, loc, emit_guard=True)
+            else:
+                self._flush_exit_guard()
             self.emitter.return_value(None, None, loc)
             self._returned = True
             return
         value = self.expr(node.value)
         if self.result_type is None:
             self.gaps.add("return with a value from a void function", loc, self.owner, "type")
+            self._flush_exit_guard()
             self.emitter.return_value(None, None, loc)
             self._returned = True
             return
@@ -274,8 +312,211 @@ class Lowerer:
                 "type",
                 source=value,
             )
+        if self.contract is not None:
+            # `result` is the value the clause talks about; binding it here is
+            # what lets an exit guard and the clause share one SSA value.
+            self.env["result"] = value
+            self._emit_contract_ensures(value, loc, emit_guard=True)
+        else:
+            self._flush_exit_guard()
         self.emitter.return_value(value.ssa, value.type, loc)
         self._returned = True
+
+    #===-------------------------------------------------------------------===#
+    # Contract clauses and source guards
+    #===-------------------------------------------------------------------===#
+
+    def _emit_contract_requires(self) -> None:
+        assert self.contract is not None
+        for clause in self.contract.requires:
+            condition = self.as_bool(self.expr_cached(clause.expression), clause.loc)
+            self.emitter.emit_op(f"vv.require {condition.ssa} {clause.loc.mlir()}")
+
+    def _emit_contract_ensures(
+        self, value: Value, loc: ir.Loc, emit_guard: bool
+    ) -> None:
+        """Emit `vv.ensure` for each exit clause, then the exit guard.
+
+        The guard has to be the operation immediately before `return`, while
+        the clause must carry the guard's location: the analysis credits a
+        clause only when the confirming guard and the clause sit at the same
+        source position.
+        """
+        assert self.contract is not None
+        del loc
+        pending = self._pending_exit_guard
+        for clause in self.contract.ensures:
+            if clause.on not in ("return", "exit"):
+                continue
+            condition = self.as_bool(self.expr_cached(clause.expression), clause.loc)
+            clause_loc = clause.loc
+            if pending is not None and pending[0].ssa == condition.ssa:
+                clause_loc = pending[1]
+            payload = f"vv.ensure {condition.ssa}"
+            if value.ssa is not None and not value.is_void:
+                payload += f" result {value.ssa} : {value.type.text}"
+            if clause.on != "return":
+                payload += f' {{on = {ir.mlir_string(clause.on)}}}'
+            self.emitter.emit_op(f"{payload} {clause_loc.mlir()}")
+        if emit_guard:
+            self._flush_exit_guard()
+
+    def _flush_exit_guard(self) -> None:
+        pending = self._pending_exit_guard
+        if pending is None:
+            return
+        self._pending_exit_guard = None
+        condition, guard_loc, failure = pending
+        self._emit_guard(condition, "exit", failure, guard_loc)
+
+    def _emit_guard(self, condition: Value, kind: str, failure: str, loc: ir.Loc) -> None:
+        self.emitter.emit_op(
+            f"vv.guard {condition.ssa} "
+            f"{{kind = {ir.mlir_string(kind)}, failure = {ir.mlir_string(failure)}}} {loc.mlir()}"
+        )
+
+    def _assert_statement(self, node: ast.Assert, next_statement: ast.stmt | None) -> None:
+        loc = ir.loc_of(self.module.display, node)
+        if self.contract is None:
+            # A guard is evidence for a declared clause.  Without a contract
+            # there is nothing it could establish, and reading ordinary
+            # control flow as a guard would put a claim-shaped op where no
+            # claim exists.
+            self.statement_gap("assert statement", loc)
+            return
+        if self.optimize:
+            # `python -O` removes the assertion.  Honouring the contract would
+            # mean claiming protection the running code does not have, so the
+            # path is recorded as a gap instead.
+            self.gap_value(
+                "assert removed by the asserts-disabled configuration",
+                loc,
+                ir.UNKNOWN,
+                "statement",
+            )
+            return
+        condition = self._guard_condition(node.test, loc)
+        if isinstance(next_statement, ast.Return):
+            self._pending_exit_guard = (condition, loc, "raise")
+        else:
+            self._emit_guard(condition, "entry", "raise", loc)
+
+    def _guard_statement(self, node: ast.If, next_statement: ast.stmt | None) -> bool:
+        """Lower `if <bad>: <refusal>` / logging checks as `vv.guard`.
+
+        The test is read as the *bad* condition, which is the documented
+        refusal idiom (`if cost < 0: raise`).  Returns False for every other
+        `if`, which keeps normal branching a gap instead of inventing a guard.
+        """
+        if self.contract is None:
+            return False
+        if node.orelse or len(node.body) != 1:
+            return False
+        body = node.body[0]
+        if isinstance(body, ast.Raise):
+            failure = "raise"
+        elif isinstance(body, ast.Return):
+            failure = "reject"
+        elif isinstance(body, ast.Expr) and _is_logging_call(body.value):
+            # A check that only logs protects nothing; it is recorded as a log
+            # guard so the analysis can say "logs and continues".
+            failure = "log"
+        else:
+            return False
+        loc = ir.loc_of(self.module.display, node)
+        condition = self._guard_condition(self._negate(node.test), loc)
+        if isinstance(next_statement, ast.Return) and failure in ("raise", "log"):
+            self._pending_exit_guard = (condition, loc, failure)
+        else:
+            self._emit_guard(condition, "entry", failure, loc)
+        return True
+
+    def _guard_condition(self, node: ast.expr, loc: ir.Loc) -> Value:
+        """A guard condition as conjunctions/disjunctions of pure atoms.
+
+        The analysis flattens `arith.andi` chains and compares atoms by SSA
+        identity, so a guard written as `P and Q` can confirm clauses `P` and
+        `Q` separately.
+        """
+        if isinstance(node, ast.BoolOp):
+            atoms = [self._guard_condition(value, loc) for value in node.values]
+            operation = "arith.andi" if isinstance(node.op, ast.And) else "arith.ori"
+            result = atoms[0]
+            for atom in atoms[1:]:
+                ssa = self.emitter.emit_ssa(
+                    f"{operation} {result.ssa}, {atom.ssa} : i1 {loc.mlir()}"
+                )
+                result = Value(ssa, ir.BOOL)
+            return result
+        return self.as_bool(self.expr_cached(node), loc)
+
+    def _negate(self, node: ast.expr) -> ast.expr:
+        """Structural negation: `not (a < 0)` becomes the atom `a >= 0`.
+
+        Clauses are compared by identity, so the guard has to name the same
+        condition the contract does; normalising the negation keeps
+        `if x < 0: raise` matching `require x >= 0` without a solver.
+        """
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return node.operand
+        if isinstance(node, ast.BoolOp):
+            inverted = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+            return ast.copy_location(
+                ast.BoolOp(op=inverted, values=[self._negate(value) for value in node.values]),
+                node,
+            )
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            flipped = {
+                ast.Lt: ast.GtE,
+                ast.LtE: ast.Gt,
+                ast.Gt: ast.LtE,
+                ast.GtE: ast.Lt,
+                ast.Eq: ast.NotEq,
+                ast.NotEq: ast.Eq,
+                ast.Is: ast.IsNot,
+                ast.IsNot: ast.Is,
+            }.get(type(node.ops[0]))
+            if flipped is not None:
+                return ast.copy_location(
+                    ast.Compare(
+                        left=node.left,
+                        ops=[flipped()],
+                        comparators=list(node.comparators),
+                    ),
+                    node,
+                )
+        return ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=node), node)
+
+    def expr_cached(self, node: ast.expr) -> Value:
+        """Lower an expression, reusing a previous identical lowering.
+
+        Only pure expressions are memoised.  The key is the AST with names
+        replaced by their current SSA value, so a rebinding produces a new key
+        instead of a stale hit.
+        """
+        key = self._cache_key(node)
+        if key is None:
+            return self.expr(node)
+        cached = self._expression_cache.get(key)
+        if cached is not None:
+            return cached
+        value = self.expr(node)
+        self._expression_cache[key] = value
+        return value
+
+    def _cache_key(self, node: ast.expr) -> str | None:
+        if not _pure_expression(node):
+            return None
+        environment = self.env
+
+        class Substitute(ast.NodeTransformer):
+            def visit_Name(self, inner: ast.Name) -> ast.expr:
+                binding = environment.get(inner.id)
+                if binding is None or binding.ssa is None:
+                    return inner
+                return ast.copy_location(ast.Name(id=binding.ssa, ctx=ast.Load()), inner)
+
+        return ast.dump(Substitute().visit(copy.deepcopy(node)))
 
     #===-------------------------------------------------------------------===#
     # Gaps
@@ -1144,6 +1385,40 @@ class Lowerer:
                 return self.project.record_type(symbol)
             return ir.UNKNOWN
         return ir.UNKNOWN
+
+
+def _pure_expression(node: ast.expr) -> bool:
+    """True for expressions the memo table may share without changing effects."""
+    for inner in ast.walk(node):
+        if isinstance(
+            inner,
+            (
+                ast.Call,
+                ast.Lambda,
+                ast.Await,
+                ast.Yield,
+                ast.YieldFrom,
+                ast.NamedExpr,
+                ast.ListComp,
+                ast.SetComp,
+                ast.DictComp,
+                ast.GeneratorExp,
+            ),
+        ):
+            return False
+    return True
+
+
+def _is_logging_call(node: ast.expr) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Attribute):
+        if node.func.attr in ("warning", "warn", "error", "info", "debug", "exception", "critical"):
+            return True
+        return False
+    if isinstance(node.func, ast.Name):
+        return node.func.id in ("log", "warn", "print")
+    return False
 
 
 def _describe(node: ast.AST) -> str:

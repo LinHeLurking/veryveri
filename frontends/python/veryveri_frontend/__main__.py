@@ -76,7 +76,7 @@ def _print_gaps(extraction: Extraction) -> None:
 
 def cmd_extract(args: argparse.Namespace) -> int:
     try:
-        extraction = extract(args.file)
+        extraction = extract(args.file, optimize=args.optimize)
     except ExtractionError as error:
         sys.stderr.write(f"veryveri-frontend: {error}\n")
         return 2
@@ -134,6 +134,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--check",
         action="store_true",
         help="run the C++ driver on the module and propagate its exit code",
+    )
+    optimize = extract_parser.add_mutually_exclusive_group()
+    optimize.add_argument(
+        "--optimize",
+        dest="optimize",
+        action="store_true",
+        default=None,
+        help="analyse the asserts-disabled configuration (python -O); asserts become gaps",
+    )
+    optimize.add_argument(
+        "--no-optimize",
+        dest="optimize",
+        action="store_false",
+        help="analyse the default configuration, where asserts run",
     )
     extract_parser.add_argument(
         "--driver",
