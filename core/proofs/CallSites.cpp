@@ -7,6 +7,8 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/SymbolTable.h"
 
 #include <llvm/ADT/DenseMap.h>
@@ -55,6 +57,9 @@ struct Atom {
   Value lhs;
   Value rhs;
   bool bare = false;
+  /// Set when the fact is the *negation* of the condition: the else-edge of a
+  /// two-way branch establishes exactly that.
+  bool negated = false;
 };
 
 Atom toAtom(Value condition, const llvm::DenseMap<Value, Value> &substitution) {
@@ -75,7 +80,7 @@ Atom toAtom(Value condition, const llvm::DenseMap<Value, Value> &substitution) {
 }
 
 bool sameAtom(const Atom &left, const Atom &right) {
-  if (left.bare != right.bare)
+  if (left.bare != right.bare || left.negated != right.negated)
     return false;
   if (left.bare)
     return sameValue(left.lhs, right.lhs);
@@ -154,6 +159,46 @@ std::vector<CallSiteFact> veryveri::proofs::analyzeCallSites(FuncOp caller) {
       fact.column = file.getColumn();
     }
 
+    // Facts the path to this call establishes: the caller's own clauses plus
+    // the branch conditions of every two-way edge whose taken side dominates
+    // the call.  A condition is only a fact when exactly one side can reach
+    // the call; otherwise the path is not determined.
+    SmallVector<Atom> pathAtoms(callerAtoms.begin(), callerAtoms.end());
+    {
+      DominanceInfo dominance(caller);
+      Block *callBlock = call->getBlock();
+      SmallVector<Block *> blocks;
+      for (Block &block : caller.getBody())
+        blocks.push_back(&block);
+      for (Block *block : blocks) {
+        if (!dominance.dominates(block, callBlock))
+          continue;
+        for (Operation &operation : *block) {
+          if (auto require = dyn_cast<RequireOp>(&operation)) {
+            if (require->getAttrOfType<StringAttr>("vv.kind") ==
+                StringAttr::get(caller.getContext(), "domain"))
+              continue;
+            SmallVector<Value> conjuncts;
+            collectConjuncts(require.getCondition(), conjuncts);
+            for (Value conjunct : conjuncts)
+              pathAtoms.push_back(toAtom(conjunct, {}));
+            continue;
+          }
+          auto branch = dyn_cast<cf::CondBranchOp>(&operation);
+          if (!branch)
+            continue;
+          bool thenReaches = dominance.dominates(branch.getTrueDest(), callBlock);
+          bool elseReaches =
+              dominance.dominates(branch.getFalseDest(), callBlock);
+          if (thenReaches == elseReaches)
+            continue; // both or neither: the edge does not decide the path
+          Atom atom = toAtom(branch.getCondition(), {});
+          atom.negated = elseReaches;
+          pathAtoms.push_back(atom);
+        }
+      }
+    }
+
     bool allEstablished = true;
     for (Operation &operation : calleeEntry) {
       auto require = dyn_cast<RequireOp>(&operation);
@@ -169,7 +214,7 @@ std::vector<CallSiteFact> veryveri::proofs::analyzeCallSites(FuncOp caller) {
       for (Value atom : clauseAtoms) {
         Atom wanted = toAtom(atom, substitution);
         bool found = false;
-        for (const Atom &candidate : callerAtoms)
+        for (const Atom &candidate : pathAtoms)
           if (sameAtom(wanted, candidate)) {
             found = true;
             break;

@@ -104,4 +104,54 @@ assert byCallee["check"]["guarantees"] == ["result >= 0"], byCallee["check"]
 assert byCallee["check"]["established"] is False, byCallee["check"]
 CHECK
 
+# A branch condition that decides the edge to the call is a fact, and its
+# negation is a different fact: the then-edge establishes `amount >= 0`, the
+# else-edge establishes only `not (amount >= 0)`.
+cat > "$work/branched.mlir" <<'MLIR'
+func.func @priced(%amount: !vv.int) -> !vv.int {
+  %zero = vv.int.const 0
+  %ok = vv.cmp %amount, %zero {predicate = "sge"} : !vv.int, !vv.int
+  vv.require %ok {vv.reason = "amount >= 0"} loc("p.py":3:5)
+  return %amount : !vv.int
+}
+
+func.func @then_edge(%amount: !vv.int) {
+  %zero = vv.int.const 0
+  %nonneg = vv.cmp %amount, %zero {predicate = "sge"} : !vv.int, !vv.int
+  cf.cond_br %nonneg, ^charged, ^skipped
+^charged:
+  %r = vv.call @priced(%amount) : (!vv.int) -> !vv.int loc("p.py":12:13)
+  vv.ensure %nonneg result %r : !vv.int loc("p.py":13:5)
+  return
+^skipped:
+  return
+}
+
+func.func @else_edge(%amount: !vv.int) {
+  %zero = vv.int.const 0
+  %nonneg = vv.cmp %amount, %zero {predicate = "sge"} : !vv.int, !vv.int
+  cf.cond_br %nonneg, ^skipped, ^charged
+^charged:
+  %r = vv.call @priced(%amount) : (!vv.int) -> !vv.int loc("p.py":24:13)
+  vv.ensure %nonneg result %r : !vv.int loc("p.py":25:5)
+  return
+^skipped:
+  return
+}
+MLIR
+
+"$driver" "$work/branched.mlir" --out "$work/branched-report" --backend /bin/true > /dev/null 2>&1 || true
+
+python3 - "$work/branched-report/report.json" <<'CHECK'
+import json, pathlib, sys
+
+claims = {claim["claim_id"]: claim for claim in
+          json.loads(pathlib.Path(sys.argv[1]).read_text())["claims"]}
+then = claims["then_edge#ensure1"]["call_sites"]
+else_ = claims["else_edge#ensure1"]["call_sites"]
+assert len(then) == 1 and then[0]["established"] is True, then
+assert len(else_) == 1 and else_[0]["established"] is False, else_
+assert "does not establish" in else_[0]["reason"], else_
+CHECK
+
 echo "call site checks passed"
