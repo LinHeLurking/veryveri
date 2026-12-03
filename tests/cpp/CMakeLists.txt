@@ -63,12 +63,16 @@ endif()
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/compile_commands.json.in"
   "${CMAKE_CURRENT_BINARY_DIR}/compile_commands.json" @ONLY)
+# The same translation unit with `-DNDEBUG`: the assert guards are gone.
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/compile_commands_ndebug.json.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/compile_commands_ndebug.json" @ONLY)
 
 if(NOT TARGET veryveri-cpp-tests)
   add_custom_target(veryveri-cpp-tests)
 endif()
 
-foreach(case withdraw composition unsupported overflow contracts switch separate fallback)
+foreach(case withdraw composition unsupported overflow contracts switch separate guards fallback)
   add_test(NAME vv-cpp-${case}
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/checks.py" ${case}
       --cc $<TARGET_FILE:veryveri-cc>
@@ -76,7 +80,8 @@ foreach(case withdraw composition unsupported overflow contracts switch separate
       --verify "${VERYVERI_VERIFY_EXECUTABLE}"
       --fixtures "${VERYVERI_CPP_FIXTURES}"
       --work "${CMAKE_CURRENT_BINARY_DIR}/${case}"
-      --db "${CMAKE_CURRENT_BINARY_DIR}/compile_commands.json")
+      --db "${CMAKE_CURRENT_BINARY_DIR}/compile_commands.json"
+      --db-ndebug "${CMAKE_CURRENT_BINARY_DIR}/compile_commands_ndebug.json")
   set_tests_properties(vv-cpp-${case} PROPERTIES LABELS frontend-cpp)
   add_dependencies(veryveri-cpp-tests veryveri-cc)
 endforeach()

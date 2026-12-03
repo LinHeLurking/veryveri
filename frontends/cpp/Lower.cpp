@@ -207,7 +207,9 @@ public:
       : module_(module), context_(context),
         sources_(context.getSourceManager()), types_(types),
         function_(function), symbol_(std::move(symbol)),
-        isProperty_(isProperty) {}
+        isProperty_(isProperty) {
+    cseScopes_.push_back(std::make_unique<CseScope>());
+  }
 
   std::string lower();
 
@@ -340,10 +342,58 @@ private:
            std::to_string(type.maxValue()) + "]";
   }
 
+  /// Reuses a pure operation when the same operation on the same operands was
+  /// already emitted.  Clause/guard implication in the core is by value
+  /// identity (`core/analysis/Guards.cpp`), so a guard that checks the same
+  /// condition an `ensure` states has to *be* the same SSA value.
+  bool cached(llvm::StringRef key, Value *out) {
+    for (auto scope = cseScopes_.rbegin(); scope != cseScopes_.rend(); ++scope) {
+      auto found = (*scope)->values.find(key);
+      if (found == (*scope)->values.end())
+        continue;
+      *out = found->getValue();
+      return true;
+    }
+    return false;
+  }
+  void remember(llvm::StringRef key, const Value &value) {
+    cseScopes_.back()->values[key] = value;
+  }
+  /// Enters a branch or a region: values defined inside it are not visible to
+  /// the code that follows, so reuse stops at the boundary.
+  void pushScope() { cseScopes_.push_back(std::make_unique<CseScope>()); }
+  void popScope() {
+    if (cseScopes_.size() > 1)
+      cseScopes_.pop_back();
+  }
+
+  /// An integer literal.  It carries no width of its own: the C++ type of the
+  /// *operation* decides the domain bounds, so `x + 1` and `result >= 0` see
+  /// the same constant value no matter where it was written.
+  Value integerConstant(llvm::StringRef text, Loc loc) {
+    const std::string key = "int " + text.str();
+    Value hit;
+    if (cached(key, &hit))
+      return hit;
+    std::string name =
+        emitter_->ssa("vv.int.const " + text.str() + " " + loc.mlir());
+    Value result{name, VVType::intType(/*bits=*/0, /*isSigned=*/true)};
+    remember(key, result);
+    return result;
+  }
+
   Value intConstant(long long value, Loc loc) {
-    std::string name = emitter_->ssa("vv.int.const " + std::to_string(value) +
-                                     " " + loc.mlir());
-    return Value{name, VVType::intType(/*bits=*/64, /*isSigned=*/true)};
+    return integerConstant(std::to_string(value), loc);
+  }
+
+  /// The C++ type an operation is performed in.  A literal has no width, so the
+  /// other operand supplies the bounds of the domain obligation.
+  VVType arithmeticType(const Value &left, const Value &right) {
+    if (left.type.isInt() && left.type.bits != 0)
+      return left.type;
+    if (right.type.isInt() && right.type.bits != 0)
+      return right.type;
+    return left.type.isInt() ? left.type : right.type;
   }
 
   Value stringConstant(llvm::StringRef value, Loc loc) {
@@ -361,11 +411,19 @@ private:
 
   Value compareValues(Value left, Value right, llvm::StringRef predicate,
                       Loc loc) {
+    const std::string key = "cmp " + left.ssa + " " + right.ssa + " " +
+                            predicate.str() + " " + left.type.text + " " +
+                            right.type.text;
+    Value hit;
+    if (cached(key, &hit))
+      return hit;
     std::string name = emitter_->ssa(
         "vv.cmp " + left.ssa + ", " + right.ssa + " {predicate = " +
         mlirString(predicate) + "} : " + left.type.text + ", " + right.type.text +
         " " + loc.mlir());
-    return Value{name, VVType::boolType()};
+    Value value{name, VVType::boolType()};
+    remember(key, value);
+    return value;
   }
 
   Value integerBinary(llvm::StringRef mnemonic, Value left, Value right,
@@ -377,22 +435,40 @@ private:
   }
 
   Value boolAnd(Value left, Value right, Loc loc) {
+    const std::string key = "arith.andi " + left.ssa + " " + right.ssa;
+    Value hit;
+    if (cached(key, &hit))
+      return hit;
     std::string name = emitter_->ssa("arith.andi " + left.ssa + ", " + right.ssa +
                                      " : i1 " + loc.mlir());
-    return Value{name, VVType::boolType()};
+    Value value{name, VVType::boolType()};
+    remember(key, value);
+    return value;
   }
 
   Value boolOr(Value left, Value right, Loc loc) {
+    const std::string key = "arith.ori " + left.ssa + " " + right.ssa;
+    Value hit;
+    if (cached(key, &hit))
+      return hit;
     std::string name = emitter_->ssa("arith.ori " + left.ssa + ", " + right.ssa +
                                      " : i1 " + loc.mlir());
-    return Value{name, VVType::boolType()};
+    Value value{name, VVType::boolType()};
+    remember(key, value);
+    return value;
   }
 
   Value boolNot(Value value, Loc loc) {
+    const std::string key = "not " + value.ssa;
+    Value hit;
+    if (cached(key, &hit))
+      return hit;
     Value truth = boolConstant(true, loc);
     std::string name = emitter_->ssa("arith.xori " + value.ssa + ", " +
                                      truth.ssa + " : i1 " + loc.mlir());
-    return Value{name, VVType::boolType()};
+    Value result{name, VVType::boolType()};
+    remember(key, result);
+    return result;
   }
 
   /// The domain obligation of a C++ integer operation: `x + 1` at `INT_MAX`
@@ -557,6 +633,34 @@ private:
   // Calls
   //===--------------------------------------------------------------------===//
 
+  /// A source check the developer wrote, in the shape the guard analysis
+  /// expects: the condition under which execution continues, what happens when
+  /// it does not hold, and where the check is.
+  struct GuardCheck {
+    bool recognised = false;
+    Value condition;
+    std::string failure;
+    Loc loc;
+  };
+
+  GuardCheck classifyAssert(clang::Stmt *statement);
+  GuardCheck classifyRefusalIf(IfStmt *statement);
+  GuardCheck negationOf(Expr *checked, Loc loc, llvm::StringRef context);
+  void emitEntryGuard(const GuardCheck &guard);
+  /// One guard per clause, at the clause's location: the analysis matches a
+  /// clause to its guard by position, so the exit guard carries the clause's
+  /// location and records where the check itself runs.
+  void emitExitGuards(const GuardCheck &guard);
+  bool spelledInAssertHeader(clang::Stmt *statement);
+  /// An `ensure` clause already emitted in this function: the exit guard for a
+  /// check must be observable at the clause's own position.
+  struct EnsureSite {
+    Loc loc;
+  };
+  void noteEnsureSite(const EnsureSite &site);
+  std::vector<EnsureSite> ensureSites_;
+  std::optional<GuardCheck> pendingExitGuard_;
+
   bool isDSL(const FunctionDecl *function, llvm::StringRef name) const;
   /// `llvm_unreachable`/`__builtin_unreachable`: the source says this path
   /// cannot happen.  It becomes an explicit assumption, never a silent drop.
@@ -601,6 +705,13 @@ private:
   Contract contract_;
   Value currentResult_;
   llvm::StringMap<Value> oldValues_;
+  /// Pure operations already emitted, keyed by their printed form without the
+  /// result name.  One scope per control-flow context: a value defined inside a
+  /// branch must not be reused in a sibling branch or after a join.
+  struct CseScope {
+    llvm::StringMap<Value> values;
+  };
+  std::vector<std::unique_ptr<CseScope>> cseScopes_;
   llvm::DenseMap<const VarDecl *, PendingRecord> pending_;
   std::vector<std::string> domainNotes_;
   std::vector<std::string> dependencies_;
@@ -656,9 +767,42 @@ void Lowerer::statement(Stmt *current) {
 }
 
 void Lowerer::lowerCompound(CompoundStmt *compound) {
-  for (Stmt *child : compound->body()) {
+  std::vector<Stmt *> statements(compound->body().begin(),
+                                 compound->body().end());
+  for (size_t index = 0; index < statements.size(); ++index) {
+    Stmt *child = statements[index];
     if (emitter_->terminated())
       return; // statements after a `return` are unreachable
+
+    // A source check that refuses: `assert(P)`, `if (!P) throw`, `if (!P)
+    // return reject`, `if (!P) log()`.
+    GuardCheck guard = classifyAssert(child);
+    if (!guard.recognised)
+      if (auto *branch = dyn_cast<IfStmt>(child))
+        guard = classifyRefusalIf(branch);
+    if (guard.recognised) {
+      Stmt *next = index + 1 < statements.size() ? statements[index + 1] : nullptr;
+      if (guard.failure == "raise" && isa_and_nonnull<ReturnStmt>(next)) {
+        // The check protects the value the return hands back; the guard is
+        // emitted immediately before that return.
+        pendingExitGuard_ = guard;
+      } else {
+        emitEntryGuard(guard);
+      }
+      continue;
+    }
+
+    // `-DNDEBUG` removes the assert from the program: no guard is invented, and
+    // the path it used to protect is a recorded gap.
+    if (isa<Expr>(child) && spelledInAssertHeader(child)) {
+      Loc loc = locOfStmt(child);
+      recordGap(loc, "`assert(...)` is compiled out by NDEBUG: this path has no "
+                     "guard");
+      emitter_->ssa("vv.unsupported {what = \"assert(...) is compiled out by "
+                    "NDEBUG, so this path has no guard\"} : !vv.unknown " +
+                    loc.mlir());
+      continue;
+    }
     statement(child);
   }
 }
@@ -716,6 +860,10 @@ void Lowerer::lowerReturn(ReturnStmt *returned) {
                    "return value");
   }
   emitContractEnsures(value, loc);
+  if (pendingExitGuard_) {
+    emitExitGuards(*pendingExitGuard_);
+    pendingExitGuard_.reset();
+  }
   if (value.valid())
     emitter_->op("return " + value.ssa + " : " + value.type.text + " " + loc.mlir());
   else
@@ -804,15 +952,19 @@ void Lowerer::lowerIf(IfStmt *branch) {
   llvm::DenseMap<const VarDecl *, Value> entry = env_;
 
   emitter_->beginBlock(thenLabel, {});
+  pushScope();
   if (branch->getThen())
     statement(branch->getThen());
+  popScope();
   if (!emitter_->terminated())
     emitBranchTo(joinLabel, merged, loc);
 
   env_ = entry;
   emitter_->beginBlock(elseLabel, {});
+  pushScope();
   if (branch->getElse())
     statement(branch->getElse());
+  popScope();
   if (!emitter_->terminated())
     emitBranchTo(joinLabel, merged, loc);
 
@@ -891,6 +1043,215 @@ Value Lowerer::materialise(const VarDecl *variable, Loc loc) {
   Value record{name, base.type};
   bind(variable, record);
   return record;
+}
+
+
+bool Lowerer::spelledInAssertHeader(clang::Stmt *statement) {
+  if (!statement)
+    return false;
+  std::vector<clang::Stmt *> pending{statement};
+  while (!pending.empty()) {
+    clang::Stmt *current = pending.back();
+    pending.pop_back();
+    SourceLocation location = current->getBeginLoc();
+    if (location.isValid()) {
+      SourceLocation spelling = sources_.getSpellingLoc(location);
+      PresumedLoc presumed = sources_.getPresumedLoc(spelling);
+      if (!presumed.isInvalid() &&
+          llvm::StringRef(presumed.getFilename()).ends_with("assert.h"))
+        return true;
+    }
+    for (clang::Stmt *child : current->children())
+      if (child)
+        pending.push_back(child);
+  }
+  return false;
+}
+
+/// `assert(P)` as the preprocessor leaves it: `P ? (void)0 : __assert_fail(...)`.
+/// With `-DNDEBUG` that expansion is gone, and the caller records the hole.
+Lowerer::GuardCheck Lowerer::classifyAssert(clang::Stmt *statement) {
+  GuardCheck guard;
+  auto *expressionStatement = dyn_cast_or_null<Expr>(statement);
+  if (!expressionStatement)
+    return guard;
+  Expr *condition = nullptr;
+  Expr *failing = nullptr;
+  if (auto *conditional = dyn_cast<ConditionalOperator>(peel(expressionStatement))) {
+    condition = conditional->getCond();
+    failing = conditional->getFalseExpr();
+  }
+  if (!condition || !failing)
+    return guard;
+  // The failing branch must be the assert runtime, so a ternary a developer
+  // wrote is not mistaken for a guard.
+  const FunctionDecl *callee = nullptr;
+  if (auto *call = dyn_cast_or_null<CallExpr>(peel(failing)))
+    callee = call->getDirectCallee();
+  if (!callee || !callee->getName().contains("assert"))
+    return guard;
+  if (!spelledInAssertHeader(failing))
+    return guard;
+
+  guard.recognised = true;
+  guard.failure = "raise";
+  guard.loc = locOfExpr(condition);
+  // `assert` refuses by raising: the condition it requires is the one it names.
+  guard.condition = asBool(expression(condition), guard.loc, "`assert` condition");
+  return guard;
+}
+
+/// `if (!P) <refusal>`: the condition under which execution continues is `P`.
+Lowerer::GuardCheck Lowerer::classifyRefusalIf(IfStmt *statement) {
+  GuardCheck guard;
+  if (!statement || statement->getElse() || statement->getInit() ||
+      statement->getConditionVariableDeclStmt() || !statement->getCond() ||
+      !statement->getThen())
+    return guard;
+
+  // `if (!P)` is the shape the design writes its guards in.
+  bool negatedForm = false;
+  if (auto *unary = dyn_cast_or_null<UnaryOperator>(peel(statement->getCond())))
+    negatedForm = unary->getOpcode() == UO_LNot;
+
+  // What running the branch means for the caller.
+  std::string failure;
+  std::vector<clang::Stmt *> body;
+  if (auto *compound = dyn_cast<CompoundStmt>(statement->getThen())) {
+    for (clang::Stmt *child : compound->body())
+      if (!isa<NullStmt>(child))
+        body.push_back(child);
+  } else {
+    body.push_back(statement->getThen());
+  }
+  if (body.empty())
+    return guard;
+
+  bool hasThrow = false;
+  bool hasReturn = false;
+  bool hasCall = false;
+  bool hasOther = false;
+  for (clang::Stmt *child : body) {
+    clang::Stmt *inner = child;
+    while (auto *cleanups = dyn_cast<ExprWithCleanups>(inner))
+      inner = cleanups->getSubExpr();
+    if (isa<CXXThrowExpr>(inner)) {
+      hasThrow = true;
+      continue;
+    }
+    if (isa<ReturnStmt>(child)) {
+      hasReturn = true;
+      continue;
+    }
+    if (auto *expressionStatement = dyn_cast<Expr>(inner)) {
+      if (isa<CallExpr>(expressionStatement) ||
+          isa<CXXOperatorCallExpr>(expressionStatement) ||
+          isa<CXXConstructExpr>(expressionStatement)) {
+        hasCall = true;
+        continue;
+      }
+    }
+    hasOther = true;
+  }
+  if (hasThrow)
+    failure = "raise";
+  else if (hasReturn && negatedForm)
+    // `if (!P) return <rejection>` refuses; `if (Q) return <value>` is ordinary
+    // control flow, not a guard, and must keep being lowered as one.
+    failure = "reject";
+  else if (hasReturn)
+    return guard;
+  else if (hasCall && !hasOther)
+    // It runs only when the condition fails and it does not refuse: the source
+    // records the bad value and carries on, which the analysis must see.
+    failure = "log";
+  else
+    return guard; // a branch that does real work is control flow, not a guard
+
+  guard.recognised = true;
+  guard.failure = failure;
+  guard.loc = locOf(statement->getIfLoc());
+  GuardCheck continuation =
+      negationOf(statement->getCond(), guard.loc, "guard");
+  guard.condition = continuation.condition;
+  return guard;
+}
+
+/// The condition under which execution continues past `if (<checked>) <refuse>`.
+Lowerer::GuardCheck Lowerer::negationOf(Expr *checked, Loc loc,
+                                        llvm::StringRef context) {
+  GuardCheck guard;
+  guard.recognised = true;
+  guard.loc = loc;
+  Expr *inner = peel(checked);
+  // `if (!P)` continues when `P` holds: use `P` itself, so a clause written as
+  // `P` and the guard share one SSA value.
+  if (auto *unary = dyn_cast_or_null<UnaryOperator>(inner))
+    if (unary->getOpcode() == UO_LNot) {
+      guard.condition = asBool(expression(unary->getSubExpr()),
+                               locOfExpr(unary->getSubExpr()),
+                               context.str() + " condition");
+      return guard;
+    }
+  // `if (P)` continues when `P` fails.  A comparison is complemented rather
+  // than negated, so `if (x < 0)` and a clause `x >= 0` agree by construction.
+  if (auto *binary = dyn_cast_or_null<BinaryOperator>(inner)) {
+    BinaryOperator::Opcode complement = BO_Comma;
+    switch (binary->getOpcode()) {
+    case BO_LT:
+      complement = BO_GE;
+      break;
+    case BO_LE:
+      complement = BO_GT;
+      break;
+    case BO_GT:
+      complement = BO_LE;
+      break;
+    case BO_GE:
+      complement = BO_LT;
+      break;
+    case BO_EQ:
+      complement = BO_NE;
+      break;
+    case BO_NE:
+      complement = BO_EQ;
+      break;
+    default:
+      break;
+    }
+    if (complement != BO_Comma) {
+      guard.condition = comparison(complement, binary->getLHS(),
+                                   binary->getRHS(), locOf(binary->getOperatorLoc()));
+      return guard;
+    }
+  }
+  Value value = asBool(expression(checked), loc, context.str() + " condition");
+  guard.condition = boolNot(value, loc);
+  return guard;
+}
+
+void Lowerer::emitEntryGuard(const GuardCheck &guard) {
+  emitter_->op("vv.guard " + guard.condition.ssa +
+               " {kind = \"entry\", failure = " + mlirString(guard.failure) + "} " +
+               guard.loc.mlir());
+}
+
+void Lowerer::emitExitGuards(const GuardCheck &guard) {
+  // One guard per clause, at the clause's own observation point: the analysis
+  // credits a clause with the guard that is reported at its position.
+  for (const EnsureSite &site : ensureSites_)
+    emitter_->op("vv.guard " + guard.condition.ssa +
+                 " {kind = \"exit\", failure = " + mlirString(guard.failure) +
+                 ", vv.checked_at = " + mlirString(guard.loc.shortText()) + "} " +
+                 site.loc.mlir());
+}
+
+void Lowerer::noteEnsureSite(const EnsureSite &site) {
+  for (const EnsureSite &existing : ensureSites_)
+    if (existing.loc.file == site.loc.file && existing.loc.line == site.loc.line &&
+        existing.loc.column == site.loc.column)
+      return;
+  ensureSites_.push_back(site);
 }
 
 void Lowerer::lowerBreak(BreakStmt *statement) {
@@ -1034,6 +1395,8 @@ void Lowerer::lowerSwitch(SwitchStmt *statement) {
       if (last)
         break;
       emitter_->beginBlock(next, nextArguments);
+      popScope();
+      pushScope();
       bindMerged(nextArguments);
     }
   }
@@ -1043,6 +1406,7 @@ void Lowerer::lowerSwitch(SwitchStmt *statement) {
   for (size_t index = 0; index < groups.size(); ++index) {
     auto arguments = mergedArguments(merged, entry);
     emitter_->beginBlock(groupLabels[index], arguments);
+    pushScope();
     bindMerged(arguments);
     breakTargets_.push_back(BreakTarget{joinLabel, merged});
     for (Stmt *groupStatement : groups[index].statements) {
@@ -1051,6 +1415,7 @@ void Lowerer::lowerSwitch(SwitchStmt *statement) {
       this->statement(groupStatement);
     }
     breakTargets_.pop_back();
+    popScope();
     if (!emitter_->terminated()) {
       std::string target = index + 1 < groups.size() ? groupLabels[index + 1]
                                                      : joinLabel;
@@ -1105,15 +1470,10 @@ Value Lowerer::expression(Expr *current) {
   if (auto *integer = dyn_cast<IntegerLiteral>(current)) {
     llvm::SmallString<32> text;
     integer->getValue().toString(text, /*Radix=*/10, /*Signed=*/true);
-    std::string name = emitter_->ssa("vv.int.const " + text.str().str() + " " +
-                                     loc.mlir());
-    return Value{name, types_.map(current->getType()).type};
+    return integerConstant(text.str(), loc);
   }
-  if (auto *character = dyn_cast<CharacterLiteral>(current)) {
-    std::string name = emitter_->ssa(
-        "vv.int.const " + std::to_string(character->getValue()) + " " + loc.mlir());
-    return Value{name, types_.map(current->getType()).type};
-  }
+  if (auto *character = dyn_cast<CharacterLiteral>(current))
+    return integerConstant(std::to_string(character->getValue()), loc);
   if (auto *boolean = dyn_cast<CXXBoolLiteralExpr>(current))
     return boolConstant(boolean->getValue(), loc);
   if (auto *string = dyn_cast<StringLiteral>(current))
@@ -1272,11 +1632,18 @@ Value Lowerer::memberReference(MemberExpr *member, Loc loc) {
                     "field `" + field->getNameAsString() + "` is not part of " +
                         base.type.text);
   }
+  const std::string key =
+      "field " + base.ssa + " " + field->getNameAsString() + " " + fieldType->text;
+  Value hit;
+  if (cached(key, &hit))
+    return hit;
   std::string name = emitter_->ssa("vv.field " + base.ssa + " {field = " +
                                    mlirString(field->getName()) + "} : " +
                                    base.type.text + " -> " + fieldType->text + " " +
                                    loc.mlir());
-  return Value{name, *fieldType};
+  Value value{name, *fieldType};
+  remember(key, value);
+  return value;
 }
 
 Value Lowerer::binary(BinaryOperator *expression_, Loc loc) {
@@ -1381,7 +1748,8 @@ Value Lowerer::arithmetic(BinaryOperator::Opcode opcode, Expr *lhs, Expr *rhs,
 
   const std::string expression = sourceTextOf(SourceRange(
       lhs->getBeginLoc(), rhs->getEndLoc()));
-  const std::string bounds = describeBounds(left.type);
+  const VVType operationType = arithmeticType(left, right);
+  const std::string bounds = describeBounds(operationType);
   if (opcode == BO_Mul) {
     // Multiplication's overflow domain is not expressed by the core yet; the
     // gap keeps the analyser from silently assuming it away.
@@ -1391,13 +1759,14 @@ Value Lowerer::arithmetic(BinaryOperator::Opcode opcode, Expr *lhs, Expr *rhs,
                   "multiplication is not modelled\"} : !vv.unknown " +
                   loc.mlir());
   } else if (opcode == BO_Div || opcode == BO_Rem) {
-    emitDomainObligation(divisionCondition(left, right, left.type, loc), loc,
-                         "`" + expression + "` needs a non-zero divisor and a "
-                         "quotient within " + bounds);
-  } else {
-    emitDomainObligation(overflowCondition(opcode, left, right, left.type, loc),
-                         loc,
-                         "`" + expression + "` stays within " + bounds);
+    if (operationType.bits != 0)
+      emitDomainObligation(divisionCondition(left, right, operationType, loc), loc,
+                           "`" + expression + "` needs a non-zero divisor and a "
+                           "quotient within " + bounds);
+  } else if (operationType.bits != 0) {
+    emitDomainObligation(
+        overflowCondition(opcode, left, right, operationType, loc), loc,
+        "`" + expression + "` stays within " + bounds);
   }
 
   const char *mnemonic = opcode == BO_Add   ? "add"
@@ -1460,12 +1829,16 @@ Value Lowerer::logical(BinaryOperator *expression_, Loc loc) {
   std::string result = emitter_->openValueRegion(
       "scf.if " + left.ssa + " -> (i1)");
   {
+    pushScope();
     Value right = asBool(this->expression(expression_->getRHS()),
                          locOfExpr(expression_->getRHS()), "right operand");
+    popScope();
     emitter_->op("scf.yield " + right.ssa + " : i1 " + loc.mlir());
     emitter_->openElse();
+    pushScope();
     Value constant = boolConstant(!isAnd, loc);
     emitter_->op("scf.yield " + constant.ssa + " : i1 " + loc.mlir());
+    popScope();
     emitter_->closeRegion(loc);
   }
   return Value{result, VVType::boolType()};
@@ -1492,8 +1865,9 @@ Value Lowerer::unary(UnaryOperator *expression_, Loc loc) {
     }
     if (!operand.type.isInt())
       return gapValue(operand.type, operatorLoc, "negation of " + operand.type.text);
-    emitDomainObligation(negationCondition(operand, operand.type, operatorLoc),
-                         operatorLoc,
+    if (operand.type.bits != 0)
+      emitDomainObligation(negationCondition(operand, operand.type, operatorLoc),
+                           operatorLoc,
                          "`-" + sourceTextOf(expression_->getSubExpr()->getSourceRange()) +
                              "` stays within " + describeBounds(operand.type));
     Value zero = intConstant(0, operatorLoc);
@@ -1516,13 +1890,17 @@ Value Lowerer::conditional(ConditionalOperator *conditionalExpression, Loc loc) 
   std::string result = emitter_->openValueRegion(
       "scf.if " + condition.ssa + " -> (" + mapped.type.text + ")");
   {
+    pushScope();
     Value whenTrue = coerce(expression(conditionalExpression->getTrueExpr()),
                             mapped.type, loc, "`?:` branch");
+    popScope();
     emitter_->op("scf.yield " + whenTrue.ssa + " : " + mapped.type.text + " " +
                  loc.mlir());
     emitter_->openElse();
+    pushScope();
     Value whenFalse = coerce(expression(conditionalExpression->getFalseExpr()),
                              mapped.type, loc, "`?:` branch");
+    popScope();
     emitter_->op("scf.yield " + whenFalse.ssa + " : " + mapped.type.text + " " +
                  loc.mlir());
     emitter_->closeRegion(loc);
@@ -1838,6 +2216,8 @@ Value Lowerer::dslEnsure(CallExpr *call, Loc loc, bool onReject) {
     attributes += ", on = \"reject\"";
   attributes += "}";
   emitter_->op(payload + " " + attributes + " " + loc.mlir());
+  if (!onReject)
+    noteEnsureSite(EnsureSite{loc});
   return Value();
 }
 
@@ -2064,6 +2444,10 @@ void Lowerer::emitContractEnsures(Value result, Loc loc) {
     Value condition = asBool(lowerCondition(clause.condition, clauseLoc),
                              clauseLoc, "contract postcondition");
     currentResult_ = previous;
+    const Value clauseValue = condition;
+    if (clause.on != "reject" && !clause.onReject)
+      noteEnsureSite(EnsureSite{clauseLoc});
+    (void)clauseValue;
     std::string payload = "vv.ensure " + condition.ssa;
     if (result.valid() && !result.type.isVoid())
       payload += " result " + result.ssa + " : " + result.type.text;
@@ -2239,6 +2623,10 @@ std::string Lowerer::lower() {
   if (!emitter_->terminated()) {
     if (!isProperty_)
       emitContractEnsures(Value(), locOfStmt(function_->getBody()));
+    if (pendingExitGuard_) {
+      emitExitGuards(*pendingExitGuard_);
+      pendingExitGuard_.reset();
+    }
     if (returnsVoid_) {
       emitter_->op("return " + locOfStmt(function_->getBody()).mlir());
     } else {

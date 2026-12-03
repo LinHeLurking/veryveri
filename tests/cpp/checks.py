@@ -58,6 +58,7 @@ class Frontend:
     """The tools under test, with the paths ctest gives us."""
 
     def __init__(self, arguments: argparse.Namespace) -> None:
+        self.db_ndebug = arguments.db_ndebug
         self.cc = arguments.cc
         self.opt = arguments.opt
         self.verify = arguments.verify
@@ -486,6 +487,103 @@ def check_separate(frontend: Frontend) -> list[str]:
 
 
 #===-----------------------------------------------------------------------===#
+# Case: source guards (`runtime_checked`)
+#===-----------------------------------------------------------------------===#
+
+
+def verdict(frontend: Frontend, module_path: str, claim_id: str) -> dict:
+    """The driver's report for one claim; no backend is configured."""
+    report_dir = os.path.join(frontend.work, "report-" + claim_id.replace("#", "-"))
+    os.makedirs(report_dir, exist_ok=True)
+    result = run([frontend.verify, module_path, "--out", report_dir])
+    require(result.returncode in (0, 1, 2), f"veryveri-verify failed: {result.stderr}")
+    path = os.path.join(report_dir, "report.json")
+    require(os.path.exists(path), "veryveri-verify wrote no report.json")
+    with open(path, encoding="utf-8") as handle:
+        claims = json.load(handle)["claims"]
+    for claim in claims:
+        if claim["claim_id"] == claim_id:
+            return claim
+    raise CheckError(f"report has no claim {claim_id}: "
+                     f"{[claim['claim_id'] for claim in claims]}")
+
+
+def check_guards(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+
+    # (1) entry and exit guards: the driver confirms both clauses from the source.
+    module, stderr = frontend.compile("guards/guarded.cpp")
+    body = function_body(module, "clamped")
+    require_in('vv.guard', body, "the guards")
+    require_in('{kind = "entry", failure = "raise"}', body, "the entry guard")
+    require_in('{kind = "exit", failure = "raise"', body, "the exit guard")
+    require('vv.target = "runtime_checked"' in body,
+            "the contract's target level is not on the function")
+    require_locations(module)
+    claim = verdict(frontend, frontend.last_module_path, "clamped#ensure1")
+    require(claim["policy_result"] == "satisfied",
+            f"guarded claim is {claim['policy_result']}: {claim['obligations']}")
+    require(claim["effective_level"] == "runtime_checked",
+            f"effective level is {claim['effective_level']}")
+    notes.append("guarded: satisfied, effective runtime_checked")
+
+    # (2) no exit check: the returned value is unprotected.
+    module, _ = frontend.compile("guards/missing-exit.cpp")
+    require("vv.guard" in module, "the entry guard should still be emitted")
+    claim = verdict(frontend, frontend.last_module_path, "unchecked_result#ensure1")
+    require(claim["policy_result"] == "unknown", claim["policy_result"])
+    text = " ".join(claim["obligations"])
+    require("no exit guard exists" in text, text)
+    notes.append("missing exit: " + text[:80])
+
+    # (3) a check that only logs refuses nothing.
+    module, _ = frontend.compile("guards/logging.cpp")
+    require_in('failure = "log"', module, "the logging guard")
+    claim = verdict(frontend, frontend.last_module_path, "noted#ensure1")
+    require(claim["policy_result"] == "unknown", claim["policy_result"])
+    text = " ".join(claim["obligations"])
+    require("logs and continues" in text, text)
+    notes.append("logging: " + text[:80])
+
+    # (4) arithmetic: the signed-overflow bound is a premise of the operation,
+    # not an interface clause, so a guarded function still earns the level and
+    # the report states the premise with its location.
+    module, _ = frontend.compile("guards/arithmetic.cpp")
+    body = function_body(module, "credited")
+    require_in('vv.kind = "domain"', body, "the overflow domain obligation")
+    claim = verdict(frontend, frontend.last_module_path, "credited#ensure1")
+    require(claim["policy_result"] == "satisfied",
+            f"guarded arithmetic claim is {claim['policy_result']}: {claim['obligations']}")
+    require(claim["effective_level"] == "runtime_checked",
+            f"effective level is {claim['effective_level']}")
+    premises = " ".join(claim["assumptions"])
+    require("signed 32-bit range" in premises,
+            f"the overflow premise is missing from the report: {premises}")
+    require("guards/arithmetic.cpp:16" in premises,
+            f"the premise has no source location: {premises}")
+    notes.append("guarded arithmetic: satisfied, premise: " + premises[:70])
+
+    # (5) `assert` guards the clauses in a build with assertions...
+    frontend.compile("guards/assertions.cpp")
+    claim = verdict(frontend, frontend.last_module_path, "asserted#ensure1")
+    require(claim["policy_result"] == "satisfied",
+            f"assert-guarded claim is {claim['policy_result']}: {claim['obligations']}")
+    # ...and with `-DNDEBUG` the macro is gone: a gap, never invented protection.
+    module, stderr = frontend.compile("guards/assertions.cpp", db=frontend.db_ndebug,
+                                     out=os.path.join(frontend.work, "ndebug.mlir"))
+    require("vv.guard" not in module, "no guard may be invented for a compiled-out assert")
+    require_in("compiled out by NDEBUG", module, "the recorded hole")
+    frontend.opt_module(os.path.join(frontend.work, "ndebug.mlir"))
+    claim = verdict(frontend, os.path.join(frontend.work, "ndebug.mlir"),
+                    "asserted#ensure1")
+    require(claim["policy_result"] == "unknown", claim["policy_result"])
+    gaps = " ".join(claim["coverage_gaps"])
+    require("compiled out by NDEBUG" in gaps, gaps)
+    notes.append("ndebug: " + gaps[:80])
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
 # Case: compilation database fallback
 #===-----------------------------------------------------------------------===#
 
@@ -508,6 +606,7 @@ CHECKS = {
     "withdraw": check_withdraw,
     "switch": check_switch,
     "separate": check_separate,
+    "guards": check_guards,
     "composition": check_composition,
     "unsupported": check_unsupported,
     "overflow": check_overflow,
@@ -525,6 +624,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--fixtures", required=True)
     parser.add_argument("--work", required=True)
     parser.add_argument("--db", required=True)
+    parser.add_argument("--db-ndebug", dest="db_ndebug", default=None)
     arguments = parser.parse_args(argv)
 
     frontend = Frontend(arguments)

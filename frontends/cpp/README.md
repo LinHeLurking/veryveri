@@ -62,6 +62,30 @@ long credit(long amount) { return amount + 1; }
 `require`/`ensure` line becomes an operation at the clause's own location
 (`else reject` / `on reject` set `on_reject` / `on = "reject"`).
 
+### Source guards (`runtime_checked`)
+
+A function whose contract says `verify: runtime_checked` is checked by reading
+the checks its code actually executes, so the frontend lowers them to
+`vv.guard`:
+
+| source | emitted |
+| --- | --- |
+| `if (!P) throw ...` | `vv.guard %P {kind = "entry", failure = "raise"}` |
+| `if (P) throw ...` | the same, with the condition complemented (`x < 0` → `x >= 0`) |
+| `if (!P) return <rejection>` | `failure = "reject"` (only the `!P` form; `if (Q) return <value>` is ordinary control flow) |
+| `if (!P) log(...)` with no `throw`/`return` | `failure = "log"` — it refuses nothing, and the analysis must see that |
+| `assert(P)` | `failure = "raise"` on the assertion's condition |
+| `assert(P)` under `-DNDEBUG` | nothing is invented: `vv.unsupported` + a located gap |
+| a `throw` check immediately before `return` | `kind = "exit"`, reported at the clause's position; `vv.checked_at` keeps the check's own line |
+
+A guard's condition is *the same SSA value* the clause states, because the guard
+analysis credits a clause by value identity: pure operations already emitted
+(`vv.cmp`, `vv.field`, `vv.int.const`, `arith.andi`/`ori`/`xori`) are reused
+within a control-flow scope, so `if (x < 0) throw` produces `x >= 0` and matches
+`require x >= 0`. A definedness condition (signed overflow, zero divisor) is
+emitted as `vv.require {vv.kind = "domain"}` at the operation and reported as a
+premise of the claim, not as a clause a guard must establish.
+
 ## The analysed slice
 
 | C++ | shared IR |

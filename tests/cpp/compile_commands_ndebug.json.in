@@ -1,0 +1,7 @@
+[
+  {
+    "directory": "@VERYVERI_CPP_FIXTURES@/guards",
+    "file": "@VERYVERI_CPP_FIXTURES@/guards/assertions.cpp",
+    "command": "@VERYVERI_CPP_CLANGXX@ -std=c++17 -DNDEBUG -I@VERYVERI_CPP_INCLUDE_DIR@ -c @VERYVERI_CPP_FIXTURES@/guards/assertions.cpp"
+  }
+]
