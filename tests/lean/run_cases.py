@@ -311,6 +311,49 @@ CASES_LIST = [
         },
     },
     {
+        "name": "cfg-block-then",
+        "module": "cfg-blocks.mlir",
+        "task": task("branches#ensure1", "b.cpp", 8, 5, function="branches",
+                     entry_conditions=["require@6"]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "scope_contains": "then-edge of `cf.cond_br`",
+            "premises_contain": ["require@6"],
+        },
+    },
+    {
+        "name": "cfg-block-else",
+        "module": "cfg-blocks.mlir",
+        "task": task("branches#ensure2", "b.cpp", 10, 5, function="branches",
+                     entry_conditions=["require@6"]),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "scope_contains": "else-edge of `cf.cond_br`",
+        },
+    },
+    {
+        "name": "cfg-block-violated",
+        "module": "cfg-blocks-bug.mlir",
+        "task": task("branches#ensure2", "b.cpp", 10, 5, function="branches",
+                     entry_conditions=["require@6"]),
+        "expect": {
+            "kind": "violated",
+            "level": "none",
+            "trace_contains": ["x0 = -1", "predicate false at b.cpp:10:5"],
+        },
+    },
+    {
+        "name": "cfg-join-merged",
+        "module": "cfg-join.mlir",
+        "task": task("after_join#ensure1", "j.c", 7, 5, function="after_join"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+        },
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),

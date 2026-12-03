@@ -69,7 +69,7 @@ Operations:
 | `vv.snapshot` / `vv.old` | the captured value |
 | `vv.field` / `vv.construct` | structure projection / construction |
 | `vv.call`, `func.call` | the callee's body is inlined recursively (a checked per-function theorem is not published by the core yet) |
-| `cf.cond_br` / `cf.br`, block arguments | the callee CFG is walked path by path; block arguments are replaced by the incoming values on each edge and a join becomes nested `if`s |
+| `cf.cond_br` / `cf.br`, block arguments | callee CFGs are walked path by path (block arguments become the incoming values, a join becomes nested `if`s); a claim *inside* a CFG block is analysed on the path that reaches it, with each branch condition (or its negation) as a hypothesis, and a join before the observation merges block arguments into `if cond then value else value` |
 | `scf.if` | `if-then-else` when its value is used; an `ensure` *inside* a branch is its own claim whose hypotheses include that branch's condition (or its negation) |
 | `func.return` without a value | void exit; the claim ends at the observation point, and a void function gets no value definition |
 | `arith.addi/subi/muli` | machine arithmetic + a no-overflow obligation at the operation |
@@ -158,7 +158,8 @@ Pinned checker: Lean 4.36.0 (`/root/.local/bin/lean`).
   is excluded.  An observation inside an `scf.if` branch is analysed on the
   path that reaches it, with the branch condition (or its negation) as an
   explicit hypothesis; the four-branch acceptance row is covered by
-  `tests/lean/cases/four-branch.mlir`.
+  `tests/lean/cases/four-branch.mlir` (region form) and
+  `tests/lean/cases/cfg-blocks.mlir` (CFG form).
 * Containers, maps, strings beyond equality, and floats are gaps.
 * `vv.cmp` float predicates, `vv.quantify`, `vv.range`, `vv.index` and `vv.len`
   are gaps.

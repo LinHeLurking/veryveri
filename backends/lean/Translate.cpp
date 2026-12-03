@@ -2064,18 +2064,15 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     } else if (parent->getNumRegions() > 0) {
       state.gap(ensure.getLoc(),
                 "observation point inside '" + detail::opName(parent) +
-                    "' is not modelled (only `scf.if` regions carry a path "
-                    "condition today)");
+                    "' is not modelled (only `scf.if` and control-flow blocks "
+                    "carry a path condition today)");
       break;
     }
   }
   std::reverse(regionPath.begin(), regionPath.end());
 
   // The dependency slice: only operations the observed predicate, its result
-  // and the path conditions actually depend on are translated.  An unmodelled
-  // operation earlier in the execution prefix therefore does not poison a
-  // claim that does not read it, which is exactly the per-assertion slice the
-  // design asks for.
+  // and the path conditions actually depend on are translated.
   llvm::DenseSet<Operation *> claimSlice;
   detail::collectSlice(ensure.getCondition(), claimSlice);
   if (auto result = ensure.getResult())
@@ -2088,29 +2085,289 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       detail::collectSlice(require.getCondition(), claimSlice);
     else if (auto assume = dyn_cast<AssumeOp>(op))
       detail::collectSlice(assume.getCondition(), claimSlice);
+    // Branch conditions and block-argument operands are part of the prefix
+    // of every path through the function.
+    if (op->hasTrait<OpTrait::IsTerminator>())
+      for (Value operand : op->getOperands())
+        detail::collectSlice(operand, claimSlice);
   });
-  compiler.slice = &claimSlice;
 
   struct PathClause {
     Value condition;
+    detail::Term term;
     std::string text;
     uint32_t line = 0;
   };
-  std::vector<PathClause> pathClauses;
-  std::string branchScope;
+  struct Incoming {
+    llvm::DenseMap<Value, detail::Term> env;
+    std::vector<detail::Term> parts;
+    std::vector<std::string> partTexts;
+    std::vector<PathClause> clauses;
+  };
 
-  // Walks the operations that execute before the observation point, entering
-  // the region that contains it and recording the branch condition.
-  std::function<bool(Block &, unsigned)> walk =
-      [&](Block &block, unsigned depth) -> bool {
+  Block *entryBlock = &entry;
+  Block *observationBlock = regionPath.empty()
+                                ? ensure->getBlock()
+                                : regionPath.front()->getBlock();
+
+  /// Successors of a top-level block, or false when the terminator is not a
+  /// modelled control-flow operation.
+  auto successorsOf = [&](Block *block,
+                          llvm::SmallVectorImpl<Block *> &out) -> bool {
+    Operation *terminator = block->getTerminator();
+    if (!terminator)
+      return false;
+    if (isa<func::ReturnOp>(terminator))
+      return true;
+    if (auto branch = dyn_cast<cf::BranchOp>(terminator)) {
+      out.push_back(branch.getDest());
+      return true;
+    }
+    if (auto conditional = dyn_cast<cf::CondBranchOp>(terminator)) {
+      out.push_back(conditional.getTrueDest());
+      out.push_back(conditional.getFalseDest());
+      return true;
+    }
+    return false;
+  };
+
+  llvm::SmallVector<Block *> allBlocks;
+  for (Block &block : function.getBody())
+    allBlocks.push_back(&block);
+
+  // Predecessors and the blocks that can still reach the observation.
+  llvm::DenseMap<Block *, llvm::SmallVector<Block *, 2>> predecessors;
+  for (Block *block : allBlocks) {
+    llvm::SmallVector<Block *, 2> successors;
+    successorsOf(block, successors);
+    for (Block *next : successors)
+      predecessors[next].push_back(block);
+  }
+  llvm::DenseSet<Block *> canReachObservation;
+  llvm::SmallVector<Block *> worklist{observationBlock};
+  canReachObservation.insert(observationBlock);
+  while (!worklist.empty()) {
+    Block *block = worklist.pop_back_val();
+    for (Block *predecessor : predecessors[block])
+      if (canReachObservation.insert(predecessor).second)
+        worklist.push_back(predecessor);
+  }
+
+  // Blocks reachable from the entry that can still reach the observation, in
+  // topological order.  A block outside this set lies on a path that ends
+  // before the observation and is not part of the claim's prefix.
+  llvm::DenseSet<Block *> fromEntry;
+  worklist.assign(1, entryBlock);
+  fromEntry.insert(entryBlock);
+  while (!worklist.empty()) {
+    Block *block = worklist.pop_back_val();
+    llvm::SmallVector<Block *, 2> successors;
+    if (!successorsOf(block, successors))
+      continue;
+    for (Block *next : successors)
+      if (canReachObservation.contains(next) &&
+          fromEntry.insert(next).second)
+        worklist.push_back(next);
+  }
+  llvm::DenseSet<Block *> relevant;
+  for (Block *block : allBlocks)
+    if (fromEntry.contains(block) && canReachObservation.contains(block))
+      relevant.insert(block);
+
+  llvm::DenseMap<Block *, unsigned> indegree;
+  for (Block *block : relevant)
+    indegree[block] = 0;
+  for (Block *block : relevant) {
+    llvm::SmallVector<Block *, 2> successors;
+    if (!successorsOf(block, successors)) {
+      state.gap(block->getTerminator() ? block->getTerminator()->getLoc() : ensure.getLoc(),
+                "control-flow terminator '" +
+                    (block->getTerminator() ? detail::opName(block->getTerminator())
+                                            : std::string("<none>")) +
+                    "' is not modelled by the Lean backend");
+      continue;
+    }
+    for (Block *next : successors)
+      if (relevant.contains(next))
+        ++indegree[next];
+  }
+  llvm::SmallVector<Block *> blockOrder;
+  for (Block *block : allBlocks)
+    if (relevant.contains(block) && indegree[block] == 0)
+      blockOrder.push_back(block);
+  for (size_t index = 0; index < blockOrder.size(); ++index) {
+    llvm::SmallVector<Block *, 2> successors;
+    if (!successorsOf(blockOrder[index], successors))
+      continue;
+    for (Block *next : successors)
+      if (relevant.contains(next) && --indegree[next] == 0)
+        blockOrder.push_back(next);
+  }
+  if (blockOrder.size() != relevant.size()) {
+    state.gap(ensure.getLoc(),
+              "the observation point is guarded by a control-flow loop; loops "
+              "are not modelled (they need a loop invariant)");
+    relevant.clear();
+    blockOrder.clear();
+  }
+
+  auto trueTerm = [&]() {
+    return detail::makeTerm(state.boolType(), "true", "True",
+                            std::make_shared<detail::BoolNode>(true));
+  };
+  auto complementary = [&](const detail::Term &left, const detail::Term &right) {
+    std::string leftProp = detail::propOf(left);
+    std::string rightProp = detail::propOf(right);
+    return leftProp == "¬ (" + rightProp + ")" ||
+           rightProp == "¬ (" + leftProp + ")";
+  };
+  auto conjunctionOf = [&](const std::vector<detail::Term> &parts) {
+    return parts.empty() ? trueTerm() : compiler.conjoin(parts);
+  };
+  auto disjunctionOf = [&](const std::vector<detail::Term> &terms) {
+    std::string prop;
+    std::shared_ptr<detail::EvalNode> eval;
+    for (const detail::Term &term : terms) {
+      if (!prop.empty())
+        prop += " ∨ ";
+      prop += "(" + detail::propOf(term) + ")";
+      eval = eval ? std::make_shared<detail::LogicNode>(/*isAnd=*/false, eval,
+                                                       term.eval)
+                  : term.eval;
+    }
+    return detail::makeTerm(state.boolType(), "", prop, eval);
+  };
+
+  // Joins merge each block argument into `if cond then value else ...` over
+  // the incoming paths; the joined condition is the disjunction of the
+  // incoming path conditions (dropped when the split was exhaustive).
+  auto mergeStates = [&](std::vector<Incoming> &states,
+                         Block *block) -> std::optional<Incoming> {
+    if (states.empty())
+      return std::nullopt;
+    if (states.size() == 1)
+      return states.front();
+    Incoming merged;
+    for (const auto &entry : states.front().env) {
+      bool same = true;
+      for (size_t index = 1; index < states.size(); ++index) {
+        auto other = states[index].env.find(entry.first);
+        if (other == states[index].env.end() ||
+            other->second.expr != entry.second.expr) {
+          same = false;
+          break;
+        }
+      }
+      if (same)
+        merged.env.insert(entry);
+    }
+    for (Value argument : block->getArguments()) {
+      struct Edge {
+        detail::Term condition;
+        detail::Term value;
+        bool conditioned;
+      };
+      std::vector<Edge> edges;
+      for (Incoming &state : states) {
+        auto value = state.env.find(argument);
+        if (value == state.env.end())
+          return std::nullopt;
+        bool conditioned = !state.parts.empty();
+        edges.push_back({conditioned ? compiler.conjoin(state.parts)
+                                     : trueTerm(),
+                         value->second, conditioned});
+      }
+      std::stable_sort(edges.begin(), edges.end(),
+                       [](const Edge &left, const Edge &right) {
+                         return left.conditioned && !right.conditioned;
+                       });
+      detail::Term value = edges.back().value;
+      for (size_t index = edges.size() - 1; index-- > 0;) {
+        if (!edges[index].conditioned)
+          return std::nullopt;
+        auto eval = std::make_shared<detail::IteNode>(
+            edges[index].condition.eval, edges[index].value.eval, value.eval);
+        value = detail::makeTerm(
+            value.type,
+            "(if (" + detail::propOf(edges[index].condition) + ") then (" +
+                edges[index].value.expr + ") else (" + value.expr + "))",
+            "", eval);
+      }
+      merged.env[argument] = value;
+    }
+    bool unconditional = false;
+    for (Incoming &state : states)
+      if (state.parts.empty())
+        unconditional = true;
+    if (unconditional) {
+      // The block is reachable without a condition on this path set.
+    } else if (states.size() == 2 && states[0].parts.size() == 1 &&
+               states[1].parts.size() == 1 &&
+               complementary(states[0].parts[0], states[1].parts[0])) {
+      // Exhaustive two-way split: no hypothesis needed at the join.
+    } else {
+      std::vector<detail::Term> disjuncts;
+      for (Incoming &state : states)
+        disjuncts.push_back(compiler.conjoin(state.parts));
+      merged.parts.push_back(disjunctionOf(disjuncts));
+      merged.partTexts.push_back(
+          "merged paths reaching " +
+          detail::sourceLocOf(block->getParentOp()->getLoc()).str());
+    }
+    // A clause is a hypothesis only if every path to this point executes it.
+    for (const PathClause &clause : states.front().clauses) {
+      bool everywhere = true;
+      for (size_t index = 1; index < states.size() && everywhere; ++index) {
+        bool present = false;
+        for (const PathClause &other : states[index].clauses)
+          if (other.line == clause.line && other.text == clause.text) {
+            present = true;
+            break;
+          }
+        everywhere = present;
+      }
+      if (everywhere)
+        merged.clauses.push_back(clause);
+    }
+    return merged;
+  };
+
+  std::vector<detail::Term> foundParts;
+  std::vector<std::string> foundPartTexts;
+  std::vector<PathClause> foundClauses;
+  bool found = false;
+
+  // Walks one block's operations, descending into the `scf.if` regions that
+  // contain the observation.  Returns false only on a translation gap.
+  std::function<bool(Block &, unsigned, detail::Compiler &,
+                     std::vector<detail::Term> &, std::vector<std::string> &,
+                     std::vector<PathClause> &, Operation *&)>
+      processBlock = [&](Block &block, unsigned depth, detail::Compiler &comp,
+                         std::vector<detail::Term> &parts,
+                         std::vector<std::string> &partTexts,
+                         std::vector<PathClause> &clauses,
+                         Operation *&terminator) -> bool {
     for (Operation &op : block) {
-      if (&op == ensure.getOperation())
+      if (&op == ensure.getOperation()) {
+        detail::Term predicate;
+        if (!comp.termFor(ensure.getCondition(), &predicate))
+          return false;
+        if (predicate.type->kind != TypeKind::Bool) {
+          state.gap(op.getLoc(), "the observation predicate is not a boolean");
+          return false;
+        }
+        model.state->claim = predicate;
+        foundParts = parts;
+        foundPartTexts = partTexts;
+        foundClauses = clauses;
+        found = true;
         return true;
+      }
 
       if (depth < regionPath.size() && &op == regionPath[depth]) {
         auto ifOp = cast<scf::IfOp>(&op);
         detail::Term condition;
-        if (!compiler.termFor(ifOp.getCondition(), &condition))
+        if (!comp.termFor(ifOp.getCondition(), &condition))
           return false;
         Operation *next = depth + 1 < regionPath.size()
                               ? regionPath[depth + 1]
@@ -2130,34 +2387,32 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
           return false;
         }
         detail::Term branchCondition =
-            thenBranch ? condition : compiler.negate(condition);
-        model.state->conditions.push_back(branchCondition);
-        std::string text = std::string(thenBranch ? "then" : "else") +
-                           "-branch of `scf.if` at " +
-                           detail::sourceLocOf(op.getLoc()).str();
-        model.condTexts.push_back(text);
-        branchScope += (branchScope.empty() ? "" : "; ") + text + " — " +
-                       detail::propOf(branchCondition);
+            thenBranch ? condition : comp.negate(condition);
+        parts.push_back(branchCondition);
+        partTexts.push_back(std::string(thenBranch ? "then" : "else") +
+                            "-branch of `scf.if` at " +
+                            detail::sourceLocOf(op.getLoc()).str());
         if (!chosen->hasOneBlock()) {
           state.gap(op.getLoc(), "`scf.if` region with several blocks is not "
                                  "modelled");
           return false;
         }
-        return walk(chosen->front(), depth + 1);
+        return processBlock(chosen->front(), depth + 1, comp, parts, partTexts,
+                            clauses, terminator);
       }
 
       if (auto require = dyn_cast<RequireOp>(&op)) {
         detail::Term condition;
-        if (!compiler.termFor(require.getCondition(), &condition))
+        if (!comp.termFor(require.getCondition(), &condition))
           return false;
         SourceLoc where = detail::sourceLocOf(op.getLoc());
-        pathClauses.push_back(
-            {require.getCondition(), "require at " + where.str(), where.line});
+        clauses.push_back({require.getCondition(), condition,
+                           "require at " + where.str(), where.line});
         continue;
       }
       if (auto assume = dyn_cast<AssumeOp>(&op)) {
         detail::Term condition;
-        if (!compiler.termFor(assume.getCondition(), &condition))
+        if (!comp.termFor(assume.getCondition(), &condition))
           return false;
         std::optional<bool> constant =
             condition.eval ? condition.eval->constantBool() : std::nullopt;
@@ -2168,22 +2423,20 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
           return false;
         }
         SourceLoc where = detail::sourceLocOf(op.getLoc());
-        pathClauses.push_back(
-            {assume.getCondition(),
-             "assume at " + where.str() + ": " + assume.getReason().str(),
-             where.line});
+        clauses.push_back({assume.getCondition(), condition,
+                           "assume at " + where.str() + ": " +
+                               assume.getReason().str(),
+                           where.line});
         continue;
       }
 
       if (op.hasTrait<OpTrait::IsTerminator>()) {
-        state.gap(op.getLoc(),
-                  "the observation point is not reachable on the modelled path "
-                  "(control flow ends before it)");
-        return false;
+        terminator = &op;
+        return true;
       }
-      if (compiler.skipped(&op))
+      if (comp.skipped(&op))
         continue;
-      if (!compiler.compileOp(&op))
+      if (!comp.compileOp(&op))
         return false;
     }
     state.gap(block.getParentOp()->getLoc(),
@@ -2191,54 +2444,152 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     return false;
   };
 
+  llvm::DenseMap<Block *, std::vector<Incoming>> incomingStates;
+  Incoming start;
+  start.env = compiler.env; // formal parameters
+  incomingStates[entryBlock].push_back(std::move(start));
+
   // The claim's own function is on the stack too: a call back to it is
   // recursion and must not expand forever.
   state.callStack.push_back(function.getSymName().str());
-  bool found = walk(entry, 0);
-  state.callStack.pop_back();
+  for (Block *block : blockOrder) {
+    auto statesIt = incomingStates.find(block);
+    if (statesIt == incomingStates.end())
+      continue; // not reachable from the entry on a path to the observation
+    std::optional<Incoming> merged = mergeStates(statesIt->second, block);
+    if (!merged) {
+      state.gap(block->getParentOp()->getLoc(),
+                "control-flow paths with different values cannot be merged for "
+                "this observation");
+      break;
+    }
+    detail::Compiler blockCompiler(state,
+                                   detail::Compiler::Mode::ClaimPrefix);
+    blockCompiler.slice = &claimSlice;
+    blockCompiler.env = std::move(merged->env);
+    std::vector<detail::Term> parts = std::move(merged->parts);
+    std::vector<std::string> partTexts = std::move(merged->partTexts);
+    std::vector<PathClause> clauses = std::move(merged->clauses);
+    Operation *terminator = nullptr;
+    if (!processBlock(*block, 0, blockCompiler, parts, partTexts, clauses,
+                      terminator))
+      break;
+    if (found)
+      break;
 
-  if (found) {
-    detail::Term predicate;
-    if (!compiler.termFor(ensure.getCondition(), &predicate)) {
-      found = false;
-    } else if (predicate.type->kind != TypeKind::Bool) {
-      state.gap(ensure.getLoc(), "the observation predicate is not a boolean");
-      found = false;
-    } else {
-      model.state->claim = predicate;
+    auto enqueue = [&](Block *destination, ValueRange operands,
+                       std::vector<detail::Term> newParts,
+                       std::vector<std::string> newTexts,
+                       std::vector<PathClause> newClauses) -> bool {
+      if (!relevant.contains(destination))
+        return true; // this path ends before the observation
+      detail::Compiler binder(state, detail::Compiler::Mode::ClaimPrefix);
+      binder.slice = &claimSlice;
+      binder.env = blockCompiler.env;
+      if (!binder.bindBlockArguments(destination, operands, binder.env,
+                                     terminator->getLoc()))
+        return false;
+      incomingStates[destination].push_back(
+          {std::move(binder.env), std::move(newParts), std::move(newTexts),
+           std::move(newClauses)});
+      return true;
+    };
+
+    if (auto branch = dyn_cast_or_null<cf::BranchOp>(terminator)) {
+      if (!enqueue(branch.getDest(), branch.getDestOperands(), parts, partTexts,
+                   clauses))
+        break;
+    } else if (auto conditional =
+                   dyn_cast_or_null<cf::CondBranchOp>(terminator)) {
+      detail::Term condition;
+      if (!blockCompiler.termFor(conditional.getCondition(), &condition))
+        break;
+      std::string where = detail::sourceLocOf(conditional.getLoc()).str();
+      std::vector<detail::Term> trueParts = parts;
+      std::vector<std::string> trueTexts = partTexts;
+      trueParts.push_back(condition);
+      trueTexts.push_back("then-edge of `cf.cond_br` at " + where);
+      std::vector<detail::Term> falseParts = parts;
+      std::vector<std::string> falseTexts = partTexts;
+      falseParts.push_back(blockCompiler.negate(condition));
+      falseTexts.push_back("else-edge of `cf.cond_br` at " + where);
+      if (!enqueue(conditional.getTrueDest(),
+                   conditional.getTrueDestOperands(), std::move(trueParts),
+                   std::move(trueTexts), clauses))
+        break;
+      if (!enqueue(conditional.getFalseDest(),
+                   conditional.getFalseDestOperands(), std::move(falseParts),
+                   std::move(falseTexts), clauses))
+        break;
+    } else if (isa_and_nonnull<func::ReturnOp>(terminator)) {
+      // This path ends before the observation: not a path to this claim.
+    } else if (terminator) {
+      state.gap(terminator->getLoc(),
+                "control-flow operation '" + detail::opName(terminator) +
+                    "' is not modelled by the Lean backend");
+      break;
     }
   }
+  state.callStack.pop_back();
 
   if (!found && state.gaps.empty())
     state.gap(ensure.getLoc(),
               "the observation point is not reachable in the modelled control "
               "flow");
 
-  // Resolve explicitly listed entry conditions by their source location.
+  // Path conditions are hypotheses of the claim.
+  std::string branchScope;
+  for (size_t index = 0; index < foundParts.size(); ++index) {
+    model.state->conditions.push_back(foundParts[index]);
+    std::string text = index < foundPartTexts.size()
+                           ? foundPartTexts[index]
+                           : "path condition " + std::to_string(index + 1);
+    // `condTexts` holds the label only; the materialisation below appends the
+    // condition itself so the two can never drift.
+    model.condTexts.push_back(text);
+    branchScope += (branchScope.empty() ? "" : "; ") + text + " — " +
+                   detail::propOf(foundParts[index]);
+  }
+  if (!branchScope.empty())
+    model.scope += "; path conditions: " + branchScope;
+
+
+  // Resolve explicitly listed entry conditions by their source location.  The
+  // condition value comes from the path walk, which compiled the clause in the
+  // block that executes it.
   std::vector<uint32_t> explicitLines;
   if (explicitConditions) {
     for (const std::string &text : explicitTexts) {
       std::optional<detail::ClauseRef> reference =
           detail::referencedClause(text);
       bool isAssume = llvm::StringRef(text).starts_with("assume@");
-      Operation *clause =
-          reference ? detail::findClause(function, *reference, !isAssume)
-                    : nullptr;
-      if (!clause) {
+      if (!reference) {
         state.gap(ensure.getLoc(),
                   "entry condition '" + text +
-                      "' does not name a clause in the module (expected "
-                      "`require@<line>` or `require@<line>:<column>`)");
+                      "' is not a `require@<line>` / `assume@<line>` reference");
         continue;
       }
-      if (reference)
-        explicitLines.push_back(reference->line);
-      detail::Term condition;
-      Value value = isAssume ? llvm::cast<AssumeOp>(clause).getCondition()
-                             : llvm::cast<RequireOp>(clause).getCondition();
-      if (!compiler.termFor(value, &condition))
+      explicitLines.push_back(reference->line);
+      const PathClause *foundClause = nullptr;
+      for (const PathClause &clause : foundClauses)
+        if (clause.line == reference->line) {
+          foundClause = &clause;
+          break;
+        }
+      if (!foundClause) {
+        Operation *clause =
+            detail::findClause(function, *reference, !isAssume);
+        state.gap(ensure.getLoc(),
+                  clause
+                      ? "entry condition '" + text +
+                            "' is not on the execution path that reaches the "
+                            "observation"
+                      : "entry condition '" + text +
+                            "' does not name a clause in the module (expected "
+                            "`require@<line>` or `require@<line>:<column>`)");
         continue;
-      model.state->conditions.push_back(condition);
+      }
+      model.state->conditions.push_back(foundClause->term);
       model.condTexts.push_back(text);
     }
   }
@@ -2246,19 +2597,13 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   // Clauses on the path that the task did not list are still hypotheses: the
   // core's entry-prefix derivation only walks the entry block, so a `require`
   // inside a branch would otherwise be dropped.
-  for (const PathClause &clause : pathClauses) {
+  for (const PathClause &clause : foundClauses) {
     if (std::find(explicitLines.begin(), explicitLines.end(), clause.line) !=
         explicitLines.end())
       continue;
-    detail::Term condition;
-    if (!compiler.termFor(clause.condition, &condition))
-      continue;
-    model.state->conditions.push_back(condition);
+    model.state->conditions.push_back(clause.term);
     model.condTexts.push_back(clause.text);
   }
-
-  if (!branchScope.empty())
-    model.scope += "; path conditions: " + branchScope;
 
   // Domain text is reported but not translated: the generated theorem is stated
   // over the full parameter domains, which is stronger than the declared
@@ -2509,8 +2854,14 @@ std::string introNamesFor(const ClaimModel &model, bool includeObligations) {
 std::string renderConcrete(const LeanType &type, const ConcreteValue &value) {
   switch (type.kind) {
   case TypeKind::Int:
-  case TypeKind::MachineInt:
-    return detail::int128ToString(value.i);
+  case TypeKind::MachineInt: {
+    // A negative literal must be parenthesised: `f -1` is subtraction, not an
+    // application of `f` to `-1`.
+    std::string literal = detail::int128ToString(value.i);
+    if (!literal.empty() && literal.front() == '-')
+      return "(" + literal + ")";
+    return literal;
+  }
   case TypeKind::Bool:
     return value.b ? "true" : "false";
   case TypeKind::String:
