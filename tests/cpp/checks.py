@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -663,6 +664,8 @@ def lean_claims(frontend, module_path, tag):
     # Runs the driver with the Lean backend and returns the claims by id.
     require(frontend.lean and frontend.lean != '-', 'veryveri-lean was not found: pass --lean')
     report_dir = os.path.join(frontend.work, 'report-' + tag)
+    # A report left by an earlier run must never be read as this run's verdict.
+    shutil.rmtree(report_dir, ignore_errors=True)
     os.makedirs(report_dir, exist_ok=True)
     result = run([frontend.verify, module_path, '--out', report_dir,
                   '--logic-backend', frontend.lean, '--target', 'proved'])
@@ -689,8 +692,8 @@ def check_reject(frontend) -> list[str]:
     require_locations(module)
     frontend.opt_module(frontend.last_module_path)
     claims = lean_claims(frontend, frontend.last_module_path, 'reject-ok')
-    for claim_id in ('clamp_nonneg#ensure1', 'clamp_nonneg#ensure2'):
-        require(claim_id in claims, 'report has no claim ' + claim_id)
+    require(len(claims) == 2, 'expected two claims, found ' + str(len(claims)))
+    for claim_id in sorted(claims):
         claim = claims[claim_id]
         require(claim['policy_result'] == 'satisfied',
                 claim_id + ' is ' + claim['policy_result'] + ': ' + str(claim['obligations']))
@@ -702,9 +705,20 @@ def check_reject(frontend) -> list[str]:
     module, _ = frontend.compile('reject/clamp-wrong-reject.cpp')
     frontend.opt_module(frontend.last_module_path)
     claims = lean_claims(frontend, frontend.last_module_path, 'reject-wrong')
-    require(claims['clamp_nonneg#ensure1']['policy_result'] == 'satisfied',
-            'the normal-return claim should still hold')
-    wrong = claims['clamp_nonneg#ensure2']
+    # Clause numbering follows module order, and a rejection clause is emitted
+    # at the refusing guard, so pick the clauses by what they state.
+    normal = [claim for claim in claims.values()
+              if claim['judgment'] == 'result >= 0']
+    require(len(normal) == 1, 'expected one normal-return clause: '
+            + str([c['claim_id'] for c in claims.values()]))
+    require(normal[0]['policy_result'] == 'satisfied',
+            'the normal-return claim should still hold: '
+            + normal[0]['policy_result'])
+    wrong = [claim for claim in claims.values()
+             if claim['judgment'] == 'x > 0']
+    require(len(wrong) == 1, 'expected one reject clause: '
+            + str([c['claim_id'] for c in claims.values()]))
+    wrong = wrong[0]
     require(wrong['policy_result'] == 'violated',
             'wrong reject clause is ' + wrong['policy_result'])
     require(wrong['counterexample'], 'the violated reject claim has no witness')
@@ -715,7 +729,11 @@ def check_reject(frontend) -> list[str]:
     require('failure = "reject"' not in module, 'no reject guard may be invented')
     frontend.opt_module(frontend.last_module_path)
     claims = lean_claims(frontend, frontend.last_module_path, 'reject-none')
-    missing = claims['clamp_nonneg#ensure2']
+    missing = [claim for claim in claims.values()
+               if claim['judgment'] == 'x < 0']
+    require(len(missing) == 1, 'the reject clause disappeared: '
+            + str([c['claim_id'] for c in claims.values()]))
+    missing = missing[0]
     require(missing['policy_result'] == 'unknown',
             'unguarded reject clause is ' + missing['policy_result'])
     text = ' '.join(missing['obligations'] + missing['coverage_gaps'])
@@ -853,12 +871,111 @@ def check_shortcircuit(frontend) -> list[str]:
     return notes
 
 
+def defining_value(body: str, name: str) -> str:
+    """The operation text that defines one SSA name in a function body."""
+    pattern = re.compile(r'^\s*' + re.escape(name) + r'\s*=\s*(.+)$', re.MULTILINE)
+    match = pattern.search(body)
+    require(match is not None, 'no definition for ' + name + ' in the body')
+    return match.group(1)
+
+
+def clause_of(claims: dict, prefix: str, judgment: str) -> dict:
+    found = [claim for claim in claims.values()
+             if claim['claim_id'].startswith(prefix + '#')
+             and claim['judgment'] == judgment]
+    require(len(found) == 1, 'expected one clause `' + judgment + '`, found '
+            + str([c['judgment'] for c in claims.values()]))
+    return found[0]
+
+
+def check_reject_state(frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile('reject-state/state.cpp')
+
+    # The shape: snapshot at entry, `vv.old` in the clause, one rejection clause
+    # observed at the refusing guard, and its operand rebuilt by the body.
+    body = function_body(module, 'close_bad')
+    require_in('vv.snapshot', body, 'the entry capture')
+    require_in('vv.old ', body, 'the read-back in the clause')
+    require(body.count('on = "reject"') == 1,
+            'expected exactly one rejection clause, found '
+            + str(body.count('on = "reject"')))
+    ensure_line = [line for line in lines_of(body) if 'on = "reject"' in line][0]
+    require_in('loc', ensure_line, 'the clause location')
+    # The clause's condition is compared against `vv.old`, and the current side
+    # is a field of the record the body rebuilt.
+    condition = re.search(r'vv\.ensure (%\d+)', ensure_line).group(1)
+    comparison = defining_value(body, condition)
+    operands = re.findall(r'(%\d+)', comparison)
+    require(len(operands) >= 2, 'unexpected comparison: ' + comparison)
+    current, previous = operands[0], operands[1]
+    require('vv.old' in defining_value(body, previous),
+            'the clause does not compare against the entry-time value: '
+            + defining_value(body, previous))
+    field = defining_value(body, current)
+    require('vv.field' in field, 'the current side is not a field read: ' + field)
+    rebuilt = re.search(r'vv\.field (%\d+)', field).group(1)
+    require('vv.construct' in defining_value(body, rebuilt),
+            'the clause reads the parameter, not the rebuilt record: '
+            + defining_value(body, rebuilt))
+    # The rejection clause is emitted at the guard, before the normal clause.
+    guard_at = body.index('failure = "reject"')
+    reject_at = body.index('on = "reject"')
+    require(guard_at < reject_at, 'the rejection clause must follow the guard')
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+    notes.append('snapshot at entry, vv.old in the clause, clause reads the rebuilt record')
+
+    claims = lean_claims(frontend, frontend.last_module_path, 'reject-state')
+
+    # Debit before refusing: the state changed, so the clause is violated, and
+    # the witness is the debited account.
+    bad = clause_of(claims, 'close_bad', 'account.balance == old(account.balance)')
+    require(bad['policy_result'] == 'violated',
+            'debit-then-refuse is ' + bad['policy_result'])
+    require('balance' in bad['counterexample'],
+            'the witness does not show the balance: ' + bad['counterexample'])
+    require('active = false' in bad['counterexample'],
+            'the witness does not show the refusal: ' + bad['counterexample'])
+    # ...and not returning normally when inactive still holds.
+    bad_normal = clause_of(claims, 'close_bad', 'result == 0')
+    require(bad_normal['policy_result'] == 'satisfied',
+            'the normal-return obligation does not hold: ' + bad_normal['policy_result'])
+    require(bad_normal['effective_level'] == 'proved',
+            'the normal-return obligation is ' + str(bad_normal['effective_level']))
+
+    good = [claim for claim in claims.values()
+            if claim['claim_id'].startswith('close_good')]
+    require(len(good) == 2, 'expected two claims for close_good')
+    for claim in good:
+        require(claim['policy_result'] == 'satisfied',
+                claim['claim_id'] + ' is ' + claim['policy_result'])
+        require(claim['effective_level'] == 'proved',
+                claim['claim_id'] + ' is ' + str(claim['effective_level']))
+
+    # A mutable reference gives no entry value: the clause is not credited.
+    unknown = [claim for claim in claims.values()
+               if claim['claim_id'].startswith('close_by_reference')]
+    require(len(unknown) == 2, 'expected two claims for close_by_reference')
+    for claim in unknown:
+        require(claim['policy_result'] != 'satisfied',
+                'a reference parameter must not be credited: ' + claim['claim_id'])
+    text = ' '.join(sum((claim['obligations'] + claim['coverage_gaps']
+                         for claim in unknown), []))
+    require('opaque' in text or 'reference' in text,
+            'the refusal does not say why: ' + text)
+    require('reference' in stderr, 'the frontend recorded no reference gap')
+    notes.append('debit-before-refuse violated; check-before-debit proved; reference unknown')
+    return notes
+
+
 CHECKS = {
     "withdraw": check_withdraw,
     "reject": check_reject,
     "sequences": check_sequences,
     "strings": check_strings,
     "shortcircuit": check_shortcircuit,
+    "reject-state": check_reject_state,
     "switch": check_switch,
     "separate": check_separate,
     "guards": check_guards,

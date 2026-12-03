@@ -716,6 +716,8 @@ private:
   void noteEnsureSite(const EnsureSite &site);
   std::vector<EnsureSite> ensureSites_;
   std::optional<GuardCheck> pendingExitGuard_;
+  /// Set once an `on reject` clause was emitted at a refusing guard.
+  bool rejectClausesEmitted_ = false;
 
   /// Member calls on a vector or string value: length queries and appends.
   Value memberCall(CXXMemberCallExpr *callExpression, Loc loc);
@@ -745,6 +747,11 @@ private:
   bool trustedContract() const { return contract_.isUnsafe(); }
   void captureOldValues();
   void emitContractEnsures(Value result, Loc loc);
+  /// One postcondition at one observation point.
+  void emitEnsureClause(const ContractClause &clause, Value result, Loc loc);
+  /// The `on reject` postconditions, at the refusing guard: they describe the
+  /// state at refusal, so they must not be observed on a normal return.
+  void emitRejectClauses(Loc loc);
   Value lowerCondition(const ConditionExpr &condition, Loc loc);
 
   //===--------------------------------------------------------------------===//
@@ -861,6 +868,10 @@ void Lowerer::lowerCompound(CompoundStmt *compound) {
         pendingExitGuard_ = guard;
       } else {
         emitEntryGuard(guard);
+        // A refusing guard is the observation point for `on reject` clauses:
+        // the code before it has run, the code after it has not.
+        if (guard.failure == "reject")
+          emitRejectClauses(locOfStmt(child));
       }
       continue;
     }
@@ -2804,10 +2815,9 @@ void Lowerer::captureOldValues() {
         continue;
       std::string snapshot = emitter_->ssa("vv.snapshot " + value.ssa + " : " +
                                            value.type.text + " " + entry.mlir());
-      std::string old = emitter_->ssa("vv.old " + snapshot + " : " +
-                                      VVType::snapshotType(value.type).text + " " +
-                                      entry.mlir());
-      oldValues_[key] = Value{old, value.type};
+      // Only the capture happens at entry; the read-back belongs to the clause
+      // and is emitted there, so the module shows where the value is observed.
+      oldValues_[key] = Value{snapshot, value.type};
     }
   }
 }
@@ -2860,45 +2870,77 @@ void Lowerer::emitContractRequires() {
   }
 }
 
+void Lowerer::emitEnsureClause(const ContractClause &clause, Value result,
+                               Loc loc) {
+  Loc clauseLoc{contractFile_, clause.line, clause.column};
+  if (!clause.error.empty()) {
+    Value gap = gapValue(VVType::boolType(), clauseLoc,
+                         "contract clause `" + clause.text + "`: " + clause.error);
+    if (trustedContract())
+      openTrustScope(clauseLoc);
+    emitter_->op("vv.ensure " + gap.ssa + " {vv.predicate = " +
+                 mlirString(clause.text) + "} " + clauseLoc.mlir());
+    if (trustedContract())
+      closeTrustScope(clauseLoc);
+    return;
+  }
+  Value previous = currentResult_;
+  currentResult_ = result;
+  Value condition = asBool(lowerCondition(clause.condition, clauseLoc),
+                           clauseLoc, "contract postcondition");
+  currentResult_ = previous;
+  if (clause.on != "reject" && !clause.onReject)
+    noteEnsureSite(EnsureSite{clauseLoc});
+  std::string payload = "vv.ensure " + condition.ssa;
+  if (result.valid() && !result.type.isVoid())
+    payload += " result " + result.ssa + " : " + result.type.text;
+  std::string attributes = "{vv.predicate = " + mlirString(clause.text);
+  if (clause.onReject)
+    attributes += ", on = \"reject\"";
+  attributes += "}";
+  if (trustedContract())
+    openTrustScope(clauseLoc);
+  emitter_->op(payload + " " + attributes + " " + clauseLoc.mlir());
+  if (trustedContract())
+    closeTrustScope(clauseLoc);
+  (void)loc;
+}
+
 void Lowerer::emitContractEnsures(Value result, Loc loc) {
   for (const ContractClause &clause : contract_.clauses) {
     if (clause.kind != ContractClause::Kind::Ensure)
       continue;
-    Loc clauseLoc{contractFile_, clause.line, clause.column};
-    if (!clause.error.empty()) {
-      Value gap = gapValue(VVType::boolType(), clauseLoc,
-                           "contract clause `" + clause.text + "`: " + clause.error);
-      if (trustedContract())
-        openTrustScope(clauseLoc);
-      emitter_->op("vv.ensure " + gap.ssa + " {vv.predicate = " +
-                   mlirString(clause.text) + "} " + clauseLoc.mlir());
-      if (trustedContract())
-        closeTrustScope(clauseLoc);
+    // A rejection postcondition describes the state at refusal; it is observed
+    // at the refusing guard, never on a normal return.
+    if (clause.on == "reject" || clause.onReject)
       continue;
+    emitEnsureClause(clause, result, loc);
+  }
+  // The function has a rejection postcondition but no refusing branch: the
+  // clause is still part of the claim, and the driver reports the missing
+  // rejection path rather than the clause disappearing.
+  if (!rejectClausesEmitted_) {
+    for (const ContractClause &clause : contract_.clauses) {
+      if (clause.kind != ContractClause::Kind::Ensure)
+        continue;
+      if (clause.on != "reject" && !clause.onReject)
+        continue;
+      emitEnsureClause(clause, Value(), loc);
+      rejectClausesEmitted_ = true;
     }
-    Value previous = currentResult_;
-    currentResult_ = result;
-    Value condition = asBool(lowerCondition(clause.condition, clauseLoc),
-                             clauseLoc, "contract postcondition");
-    currentResult_ = previous;
-    const Value clauseValue = condition;
-    if (clause.on != "reject" && !clause.onReject)
-      noteEnsureSite(EnsureSite{clauseLoc});
-    (void)clauseValue;
-    std::string payload = "vv.ensure " + condition.ssa;
-    if (result.valid() && !result.type.isVoid())
-      payload += " result " + result.ssa + " : " + result.type.text;
-    std::string attributes = "{vv.predicate = " + mlirString(clause.text);
-    if (clause.onReject)
-      attributes += ", on = \"reject\"";
-    attributes += "}";
-    if (trustedContract())
-      openTrustScope(clauseLoc);
-    emitter_->op(payload + " " + attributes + " " + clauseLoc.mlir());
-    if (trustedContract())
-      closeTrustScope(clauseLoc);
   }
   (void)loc; // the clause locations are the observation points, not the exit's
+}
+
+void Lowerer::emitRejectClauses(Loc loc) {
+  for (const ContractClause &clause : contract_.clauses) {
+    if (clause.kind != ContractClause::Kind::Ensure)
+      continue;
+    if (clause.on != "reject" && !clause.onReject)
+      continue;
+    emitEnsureClause(clause, Value(), loc);
+    rejectClausesEmitted_ = true;
+  }
 }
 
 Value Lowerer::lowerCondition(const ConditionExpr &condition, Loc loc) {
@@ -2958,7 +3000,11 @@ Value Lowerer::lowerCondition(const ConditionExpr &condition, Loc loc) {
     if (found == oldValues_.end())
       return gapValue(VVType::unknownType(), loc,
                       "`" + condition.sourceText() + "` was not captured");
-    return found->getValue();
+    const Value &snapshot = found->getValue();
+    std::string old = emitter_->ssa("vv.old " + snapshot.ssa + " : " +
+                                    VVType::snapshotType(snapshot.type).text + " " +
+                                    loc.mlir());
+    return Value{old, snapshot.type};
   }
   case ConditionExpr::Kind::Unary: {
     Value operand = lowerCondition(condition.children.front(), loc);
@@ -3068,6 +3114,11 @@ std::string Lowerer::lower() {
       emitExitGuards(*pendingExitGuard_);
       pendingExitGuard_.reset();
     }
+    // A function with no refusing branch still declares a rejection
+    // postcondition: keep the claim, so the missing path is reported rather
+    // than the clause silently disappearing.
+    if (!rejectClausesEmitted_)
+      emitRejectClauses(locOfStmt(function_->getBody()));
     if (returnsVoid_) {
       emitter_->op("return " + locOfStmt(function_->getBody()).mlir());
     } else {

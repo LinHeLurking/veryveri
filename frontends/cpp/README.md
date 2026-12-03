@@ -62,6 +62,15 @@ long credit(long amount) { return amount + 1; }
 `require`/`ensure` line becomes an operation at the clause's own location
 (`else reject` / `on reject` set `on_reject` / `on = "reject"`).
 
+`old(expr)` in an `ensure` is the entry-time value: `vv.snapshot` is emitted at
+the function's entry, before the body can change anything, and `vv.old` at the
+clause itself.  An `ensure … on reject` clause is observed at the refusing
+`vv.guard {failure = "reject"}`, after the code that ran before the refusal — so
+`account.balance == old(account.balance) on reject` is violated by a function
+that debits and then refuses, and holds for one that checks first.  A function
+with no refusing branch still emits the clause (at the return), so the missing
+rejection path is reported instead of the clause disappearing.
+
 ### Source guards (`runtime_checked`)
 
 A function whose contract says `verify: runtime_checked` is checked by reading
