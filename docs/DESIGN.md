@@ -6,7 +6,7 @@
 
 ## 1. 文档定位
 
-本文定义开发者写下的性质意味着什么、验证器怎样使用源码与人工声明，以及结果在什么条件下适用于生产实现。原生核心的目录、MLIR 降低过程和交付顺序见[原生核心与 MLIR 设计](mlir-migration.md)。文中 TypeScript、旧注释 DSL、SMT 与 Quint 示例记录早期设计，第 12、13 节保留历史快照的实现与验收口径。[快照使用说明](native-properties.md)
+本文定义开发者声明的性质、调用方可使用的证据，以及结果适用于生产实现的条件。原生核心的职责、MLIR 降低过程和交付顺序见[原生核心与 MLIR 设计](mlir-migration.md)。
 
 验证路径是 **测试与生产源码 → 共享 IR → 逐断言证明义务或有限状态模型 → Lean 或 TLC → 测试报告**。每条 `ensure` 在其源码位置验证，执行前缀截至该处。Lean 检查路径子证明、调用点前提和覆盖义务。报告分别列出声明域、已证条件及剩余缺口。对于状态机，开发者在运行验证前指定操作，TLC 在这些操作构成的有限模型上检查性质。
 
@@ -25,12 +25,12 @@
 
 ### 2.2 非目标
 
-1. 不形式化完整 Python 或 TypeScript 语言语义。
+1. 首版验证 Python 和 C++ 各自受支持的语言子集。
 2. 不要求所有函数、文件和第三方库都具有契约。
 3. 不自动穿透第三方包、C 扩展、原生 Addon 或外部服务实现。
 4. 不保证任意函数都能自动翻译或自动证明。
 5. 不以消除所有未知行为为前提，也不将未分析代码默认视为可信。
-6. 不在源码中维护自动生成的 IR、TLA+、Lean4 或 SMT 文件。
+6. 生成的 MLIR、TLA+ 模型和 Lean 定理随报告归档。
 7. 不把模型反例的自动重放作为核心能力或 `violated` 判定前提。
 
 ## 3. 核心设计原则
@@ -57,7 +57,7 @@
 
 ## 4. 开发者使用模型
 
-### 4.1 Python：从类型和局部契约开始
+### 4.1 Python 性质测试
 
 ```python
 from dataclasses import dataclass, replace
@@ -70,50 +70,27 @@ class Account:
 
 
 def withdraw(account: Account, amount: int) -> Account:
-    """
-    @contract
-    verify: bounded_proved
-
-    require account.status == "active"
-    require 0 <= amount <= account.balance
-    ensure result.balance == account.balance - amount
-    ensure result.status == account.status
-    """
     return replace(account, balance=account.balance - amount)
 ```
 
-开发者没有声明 IR 类型。工具自动将 `Account` 提取为记录，将 `status` 提取为有限构造子，将 Python `int` 提取为数学整数。
+验证文件从生产模块导入 `withdraw` 和 `Account`。pytest 插件静态收集以下性质，每条 `v.ensure` 都有独立的源码位置和执行前缀。
 
-`verify: bounded_proved` 表示希望由 TLC 对从源码生成的 TLA+ 有限状态模型检查相应性质，范围包括初态、转移关系、状态域和环境假设。
+```python
+from ledger import Account, withdraw
+from veryveri import v
 
-### 4.2 TypeScript：使用现有类型表达相同意图
-
-```typescript
-type Account = Readonly<{
-  balance: bigint;
-  status: "active" | "closed";
-}>;
-
-/**
- * @contract
- * verify: bounded_proved
- *
- * require account.status === "active"
- * require 0n <= amount && amount <= account.balance
- * ensure result.balance === account.balance - amount
- * ensure result.status === account.status
- */
-function withdraw(account: Account, amount: bigint): Account {
-  return {
-    ...account,
-    balance: account.balance - amount,
-  };
-}
+@v.property("withdraw preserves account status and debits the amount")
+def withdraw_spec(account: Account, amount: int):
+    v.require(account.status == "active")
+    v.require(0 <= amount <= account.balance)
+    result = withdraw(account, amount)
+    v.ensure(result.balance == account.balance - amount)
+    v.ensure(result.status == account.status)
 ```
 
-这里使用 `bigint`，使余额和金额可以自然映射到 IR 的数学整数。TypeScript `number` 具有 IEEE 754 语义，第一版不应直接映射为数学整数或实数。
+### 4.2 C++ 验证测试
 
-Python docstring 与 TypeScript 块注释使用相同的契约概念和后端无关语义，只有表达式词法遵循各自宿主语言的可支持子集。
+C++ 项目将验证测试、生产库和 VeryVeri 测试库链接为测试程序。前端按该目标的编译参数解析生产符号、字段和算术操作。例如，同一条提款性质在 C++ 中按余额字段的实际整数类型检查，报告给出相关运算的定义域。测试程序可直接执行或注册到 CTest。
 
 ### 4.3 运行时检查：静态确认源码守护
 
@@ -140,30 +117,6 @@ def legacy_quote(cost: int, rate: int) -> int:
     return result
 ```
 
-TypeScript 示例：
-
-```typescript
-/**
- * @contract
- * verify: runtime_checked
- *
- * require cost >= 0n
- * require rate >= 0n
- * ensure result >= 0n
- */
-function legacyQuote(cost: bigint, rate: bigint): bigint {
-  if (cost < 0n || rate < 0n) {
-    throw new RangeError("require failed");
-  }
-
-  const result = (cost * rate) / 100n;
-  if (result < 0n) {
-    throw new Error("ensure failed");
-  }
-  return result;
-}
-```
-
 对每条约束，先选定适用的入口或出口，再检查对应的覆盖、语义和共同的失败行为要求：
 
 1. **入口覆盖**：在参数进入主体计算或产生可观察副作用之前，每条受支持路径都必须经过前置条件守护；
@@ -174,7 +127,7 @@ function legacyQuote(cost: bigint, rate: bigint): bigint {
 6. **检查纯度与相邻性**：检查表达式必须无副作用，后置条件检查到实际返回之间不能再发生影响契约的修改；
 7. **路径完整性**：无法分析的分支、动态跳转、异常出口或其他绕过方式必须形成覆盖缺口，不能因发现一个 `assert` 就授予 `runtime_checked`。
 
-因此实现上是“**AST 识别＋控制流路径检查＋契约条件匹配**”，而不是单纯的语法模式搜索。条件匹配可以先做语法归一化，必要时使用类型推导或 SMT 证明蕴含；无法确认时保持未知。
+分析器沿控制流确认守护的执行位置和覆盖范围，归一化守护表达式与契约条件。需要证明逻辑蕴含时，将义务交给 Lean；未完成时列出剩余条件。
 
 该等级证明的是**守护存在、位置正确且覆盖受支持路径**，不是函数体天然满足契约。通过已分析入口的执行若违反前置条件或正常返回后置条件，应被拒绝或安全处理；它仍不证明函数一定成功返回，也不默认保证异常路径、终止性或未纳入范围的动态调用。
 
@@ -200,14 +153,9 @@ ensure account.balance == old(account.balance) on reject
 
 ### 5.1 统一派生规则
 
-Python 类型标注和 C++ 类型使用同一套归一化规则：标量、容器、Option、Union／Literal 等映射到 Core IR 的对应类型，dataclass、interface 和对象类型映射为 Record 或 ADT。浮点、可变性和只读标注保留宿主语义；无法确定的动态类型保留为 `Unknown`／`Opaque`，不强行精确化。
+前端从 Python 类型标注和 C++ 声明提取标量、记录和受支持的容器。例如，§4.1 的 `Account` 映射为含余额和状态字段的记录，`Literal["active", "closed"]` 提供两个有限构造子。无法确定的动态类型保留为 `Unknown` 或 `Opaque`。
 
-```text
-TypeScript：{ balance: bigint; status: "active" | "closed" }
-Core IR：  Record { balance: Int, status: Active | Closed }
-```
-
-参数标注定义分析的输入域，报告保留该前提；调用处须确认实参类型或使用已检查的入口守护。Python 浮点与 TypeScript `number` 保留浮点语义。只有操作数和所有相关中间运算都能证明整数精确性时才使用数学整数编码；单个 `Number.isSafeInteger(x)` 守护不足以保证后续加法精确。
+参数类型限定分析的输入域，调用点须确认实参属于该域。Python `int` 采用数学整数语义。C++ 按目标编译配置保留整型提升、位宽和符号，无符号运算按模计算，默认语义下的有符号溢出产生定义域义务。两种语言的浮点比较均按目标环境处理 NaN 等特殊值。
 
 ### 5.2 派生失败时的默认行为
 
@@ -216,7 +164,7 @@ Core IR：  Record { balance: Int, status: Active | Closed }
 3. 能继续分析的切片继续分析；
 4. 不能继续的部分记录覆盖缺口；
 5. 不强迫开发者立即补类型或契约；
-6. 只有关键函数的严格门控可以要求消除这些缺口。
+6. 按缺口影响的性质判定。例如，无法推断断言之后某个局部变量的类型时，该断言仍按自身的执行前缀检查。如果类型缺口使断言无法判定，结果为 `unknown`，测试失败。
 
 ### 5.3 纯性与副作用分流
 
@@ -224,10 +172,10 @@ Core IR：  Record { balance: Int, status: Active | Closed }
 
 | 代码特征 | 默认验证路径 |
 | --- | --- |
-| 纯函数、无逃逸局部修改 | 值语义 Function IR，优先 SMT 或 Lean4 |
+| 纯函数、无逃逸局部修改 | 值语义 Function IR，由 Lean 检查逻辑性质 |
 | 有局部状态或顺序副作用 | 状态化 Function IR、前置后置条件与帧条件 |
 | 含网络、数据库、时钟等 IO | Module IR／Machine IR，显式建模操作和环境动作 |
-| 多节点协议、重试、故障与交错 | Machine IR，优先 Quint／TLA+ |
+| 多节点协议、重试、故障与交错 | Machine IR，生成 TLA+ 有限模型交 TLC 检查 |
 | 未知原生调用 | `OpaqueCall`，使用局部契约或 unsafe 信任边界 |
 
 第一版可以使用以下内部分类：
@@ -253,7 +201,7 @@ unknown
 - 是否通过返回值、回调或共享对象泄露局部修改；
 - 是否存在未受支持的元编程和运行时代码替换。
 
-Python 中的属性访问、运算符重载、迭代和比较都可能执行用户代码；TypeScript 中也存在 getter、Proxy、闭包副作用和运行时类型擦除。因此纯函数值语义路径采用保守白名单，普通 Lint 可以提供较宽松的提示。无法确定时标为 `unknown`，并据此限制值语义翻译或转向显式效果模型，而不是默认纯。
+Python 的属性访问和比较、C++ 的重载操作和析构都可能执行用户代码。前端检查实际解析到的实现及其效果。无法确定效果时标为 `unknown`，并在受影响的性质上记录缺口。
 
 ## 6. 验证等级与降级门控
 
@@ -267,7 +215,7 @@ proved > bounded_proved > runtime_checked
 
 各等级含义如下：
 
-- **proved**：对自动提取的模型完成一般性证明；
+- **proved**：Lean 内核接受了在所列前提和输入域上证明目标性质的证明项；
 - **bounded_proved**：由 TLC 对从源码生成的 TLA+ 有限状态模型完成相应性质的检查；
 - **runtime_checked**：通过 AST、控制流和条件匹配，静态确认源码在受支持的入口与正常出口路径上具有合格的 `require`／`ensure` 守护；运行时失败会拒绝或进入安全处理。
 
@@ -283,7 +231,7 @@ unsafe_proved 与 bounded_proved 不可比较
 
 DSL 只提供 AST。验证器从中提取生产守护、生成 TLA+ 有限状态模型或生成 Lean 4 定理。证据与反例均来自相应后端。
 
-完整的显式信任声明在策略允许时记为 `policy_result: unsafe`，其 `own_level` 和 `effective_level` 均为 `null`。使用该声明的调用方保留自己的后端结果和指向声明的依赖路径。`unknown` 表示缺少契约、证据或分析覆盖。
+完整的显式信任声明在策略允许时记为 `policy_result: unsafe`，其 `own_level` 和 `effective_level` 均为 `null`。使用该声明的调用方保留自己的后端结果和指向声明的依赖路径。调用处缺少可用契约时，验证器继续分析实现；若仍有决定性质真假的条件无法判定，则报告 `unknown`。
 
 ### 6.2 最小配置
 
@@ -349,13 +297,26 @@ A：proved，允许降级 1
 - `satisfied`：实际证据满足目标，没有使用降级；
 - `accepted_with_downgrade`：实际证据低于目标，但在允许预算内；
 - `unsafe` 表示当前信任策略允许调用方把该声明用作假设，声明本身没有验证等级。
-- `unmet`：没有足够证据满足允许范围或当前策略拒绝使用必需的信任声明；
-- `violated`：模型给出了违反目标性质的具体反例；无需人工确认或自动重放即可获得该状态；
+- `violated`：已确认某项要求被违反。对程序性质，报告指出被证否的断言及其证据；对证据等级或信任要求，核心根据实际等级、降级预算和实际使用的依赖判定 `policy_result: violated`，报告指出违反的策略条款，并保留后端结论及其适用前提。
 - `unknown`：分析无法形成有效结论。
 
-`violated` 也用于已经确认的契约错误，报告给出原因及相应证据：矛盾的前提、显式正常后置条件与已证 `Never` 冲突、调用点所需保证在被调用方显式或推导契约中缺失。最后一种应同时列出所需和可提供的保证；只有得到具体坏状态才附运行路径反例。求解超时或不支持的理论记录为未知，证据等级不足记录为 `unmet`。
+已证矛盾的入口前提，以及已证 `Never` 与显式正常后置条件的冲突，也记为 `violated`，并关联冲突条款。
 
-工具报告当前源码每条约束的实际证据及策略判定。跨提交比较、baseline、ratchet 和 CI 阻断决策归报告消费者。
+调用点缺少适用于当前实参的定理时，验证器继续分析被调函数。仍无法证明的路径记为 `unknown`，保留其他路径的证明。若可达调用违反了显式前置条件，或返回值证否了调用方的断言，相应义务记为 `violated`。逐路径判定与验收以[组合证明示例](mlir-migration.md#a-调用-bcd-的逐路径报告)为准。
+
+### pytest 与 CTest 的测试判定
+
+`verify` 和 `max_downgrade` 指定可接受的证据等级。无论是否显式设置这两项，性质的最终结果为 `unknown` 或 `violated` 时，测试一律失败。
+
+| 核心返回的结果 | 两个测试入口的行为 |
+| --- | --- |
+| `satisfied` 或 `accepted_with_downgrade` | 通过，展示实际有效等级与范围。 |
+| 获准的 `unsafe` 声明 | 声明的信任检查通过，报告列出假设。使用它的性质另行判定。 |
+| `unknown` | 失败。列出无法证明的条件、所在路径和原因，例如检查超时或调用效果未知。 |
+| `violated` | 失败。程序性质被证否时列出源码位置和反例或契约冲突。门控要求被违反时列出目标与实际等级、降级预算，或被拒绝的信任依赖。 |
+| 检查器执行错误 | 失败，列出工具和执行错误。 |
+
+共享核心逐性质返回判定。只要有失败项，C++ 测试程序返回非零，pytest 将本次测试运行判为失败。同一性质既有反例又有未决路径时，整体结果为 `violated`，详情保留其余路径的已证条件和缺口。
 
 ### 6.6 unsafe：显式的局部信任边界
 
@@ -444,35 +405,19 @@ VerificationUnit =
 
 ### 7.2 文件级规约示例
 
-Python 文件可以在模块 docstring 中直接声明：
+下面的 Python 验证文件声明账本的初态、可调度操作及要保持的不变量。`transfer` 在源账户有余额时将一个单位转入目标账户。
 
 ```python
-"""
-@module ledger
-verify: bounded_proved
+from ledger import Balances, read_balance, transfer
+from veryveri import v
 
-invariant NonNegativeBalance:
-    forall a: Account, a.balance >= 0
-
-operations: deposit, withdraw, transfer
-"""
+with v.model(initial=Balances(debit=1, credit=0)):
+    v.operation(transfer)
+    v.operation(read_balance)
+    v.invariant(lambda s: s.debit + s.credit == 1)
 ```
 
-TypeScript 文件可以在文件头部声明：
-
-```typescript
-/**
- * @module ledger
- * verify: bounded_proved
- *
- * invariant NonNegativeBalance:
- *   forall a: Account, a.balance >= 0n
- *
- * operations: deposit, withdraw, transfer
- */
-```
-
-该规约生成模块级验证目标，而不是给三个函数分别追加一条后置条件。工具还需要检查：
+该性质约束整个模型的可达状态。工具需要检查以下条件：
 
 - 初始状态是否满足不变量；
 - 每个已绑定操作是否保持该不变量；
@@ -484,7 +429,7 @@ TypeScript 文件可以在文件头部声明：
 
 ### 7.2.1 操作与原子性前提
 
-开发者在运行 VeryVeri 前用 `v.operation(f)` 声明模型中的一个原子操作。一次调用对应一次状态转移，不变量在初态和每次转移完成后检查。分析器读取 `f` 及相关被调函数的实现，以计算这个操作对模型状态的整体更新。内部的分支、赋值和调用决定更新的结果；只有开发者声明的操作才成为可调度的步骤。无法确定相关状态更新时，在对应源码位置报告缺口，受影响的性质为 `unknown`。
+开发者在运行 VeryVeri 前用 `v.operation(f)` 声明模型中的一个原子操作。一次调用对应一次状态转移，不变量在初态和每次转移完成后检查。分析器读取 `f` 及相关被调函数的实现，以计算这个操作对模型状态的整体更新。内部的分支、赋值和调用决定更新的结果；只有开发者声明的操作才成为可调度的步骤。无法确定相关状态更新时，在对应源码位置记录该转移的缺口。若仍有路径无法判定且尚无反例，性质为 `unknown`；其他已建模路径上的反例仍使该性质为 `violated`。
 
 **适用于生产实现的前提是，模型中的各操作在实际执行时相对于彼此具有原子性。** 对这些操作可观察的状态来说，并发执行的效果必须与模型允许的某个逐个执行顺序一致。开发者负责通过事务、同步或执行环境维护该前提。首版将它记录为建模假设，原子性分析不在首版范围内。
 
@@ -525,7 +470,7 @@ environment:
 
 需要区分“系统不会进入无合法进展的死锁状态”和“写操作最终完成”：前者通常是可达状态上的进展条件，后者是更强的活性性质。二者都可能依赖公平性、重试上限、故障频率和节点恢复等假设。
 
-调度默认对每个持续就绪的任务采用弱公平性，允许项目配置覆盖或关闭，无需在源码声明。编译到 Machine IR 的公平性作用于具体任务的调度动作；报告记录来源、任务范围、故障与环境假设。任务是否入队、获得执行后是否完成仍是独立待验证性质。
+调度默认对每个持续就绪的任务采用弱公平性，项目可覆盖或关闭。报告给出公平性作用的调度动作及环境前提。例如，`finish` 已得到调度并正常返回，却只将请求出队，遗漏了设置 `done` 的步骤。此后队列已空，即使调度公平，请求仍可一直处于未完成状态。TLC 应在这个公平模型上给出循环轨迹。若源码中的等待依赖外部响应，模型可表达等待与响应动作，或把活性结论所依赖的响应条件列为环境前提。
 
 ### 7.4 AST 提取、人工抽象与操作绑定
 
@@ -552,7 +497,7 @@ operations:
     WriteService.complete
 ```
 
-Quint／TLA+ 后端可以对这些名字做语法转义，但源码位置、符号身份和生成动作之间的对应由工具自动保存，不需要开发者维护命名映射表。
+生成 TLA+ 动作时可以转义符号名。工具保存源码、符号与动作的对应关系，用于还原反例轨迹。
 
 完成操作声明后，以下情况还需要补充源码到模型的映射：
 
@@ -595,12 +540,6 @@ Python 调用点示意：
 
 ```python
 value = native_normalize(data)  # @verify assume: valid_normalized(value); pure
-```
-
-TypeScript 调用点示意：
-
-```typescript
-const value = nativeNormalize(data); // @verify assume: validNormalized(value); pure
 ```
 
 这些语法仅表示设计意图，最终词法可以调整。标注被归一化为仅作用于当前调用的 `OpaqueCall`，并进入证据的假设集合。重复出现相同假设时，Lint 可以建议提取包装器，但不强制。
@@ -714,7 +653,7 @@ Module =
 
 它不另造一套程序语义，而是将操作绑定、状态抽象和环境假设降解为 Machine IR，将不变量、时序和精化要求降解为 Judgment IR。每条性质保留独立的 Evidence，由其所属验证单元索引。
 
-Machine IR 是 Quint／TLA+ 与 Lean4 协议分析的共同桥梁：
+Machine IR 表达 TLC 有限状态任务所需的行为语义：
 
 ```text
 Machine =
@@ -785,127 +724,17 @@ Evidence =
 
 ## 9. 后端映射
 
-SMT、Quint／TLA+ 和 Lean4 是并列后端，Quint 不是其他后端的中间表示。共享的是 Core IR 的类型与表达式、Judgment IR 的验证目标以及 Evidence IR 的结果协议：
+共享核心按性质生成任务，报告绑定当次输入、源码位置、检查器版本和实际使用的依赖。
 
-```text
-                         ┌─ Function IR → 验证条件生成 → SMT-LIB／Why3 → SMT 求解器
-Core IR + Judgment IR ───┼─ Machine IR ─────────────────→ Quint → Apalache／TLC
-                         └─ Function／Machine IR → Lean 语义嵌入与定理 → Lean4
-                                                        ↓
-                                      统一转换为 Evidence IR、源码映射和诊断
-```
+| 目标 | 检查方式 | 成功时取得的证据 |
+| --- | --- | --- |
+| 测试中的 `ensure`、生产函数的正常返回契约、调用点前提与路径覆盖 | 将共享 MLIR 中相关操作翻译为 Lean 定义及定理，交 Lean 4 内核检查 | `proved`，附定理的适用条件和证明依赖 |
+| 有限状态模型的不变量和时序性质 | 从初态、声明的原子操作、环境动作及公平性生成 TLA+ 规约和配置，交 TLC 检查 | `bounded_proved`，附完成探索的模型范围与假设 |
+| 生产源码的入口或出口守护 | 在实际编译或运行配置下按 §4.3 检查控制流覆盖、守护条件与失败行为 | `runtime_checked`，附守护位置和生效路径 |
 
-后端翻译器可以使用各自最自然的语义，不要求函数验证先编码成协议状态机，也不要求 Lean4 复用 SMT 或 Quint 的产物。共享 IR 只保证验证目标、源码身份和证据口径一致，不追求用一种编码适配所有工具。
+Lean 后端按源语言语义翻译算术、分支和调用。递归或循环所需的归纳步骤、调用点所用定理的前提、各分支对声明域的覆盖都要经过检查。未完成的证明保留为未决义务；显式信任的前提进入依赖记录。
 
-### 9.1 TLA+ 与 Quint
-
-Quint 是优先评估的工程化协议后端。Machine IR 的 State、Init、Step 和 EnvironmentActions 可以映射为 Quint 的状态变量与动作，Judgment IR 的不变量和时序目标映射为相应 Quint 性质。这样可以复用其类型检查、效果系统、模拟器、IDE、反例轨迹和模型检查器集成，而不必自行实现协议开发环境。
-
-推荐主路径为：
-
-```text
-Python／TypeScript AST 与集中模块规约
-    → Module IR／Machine IR
-    → Quint
-    → Apalache／TLC
-    → 带源码映射的 Evidence IR 与 violated 反例
-```
-
-Quint 与本文设计的重叠主要在协议规约、状态动作、类型与效果、模拟和模型检查。它不替代源码分析、抽象单元选择、源码操作绑定、证据降级预算、unsafe 信任门控和多后端分派；这些仍是本项目的核心工作。
-
-Quint 验证的是规约模型，不负责建立自动提取模型与 Python／TypeScript 实现之间的一致性。Quint 反例进入本项目后直接形成 `violated`，同时保留源码映射和模型假设。若反例来自提取错误或不可能路径，开发者必须显式调整 unsafe 信任边界或封装函数的 `runtime_checked` 契约；项目不提供“人工确认后才算 violation”的状态。
-
-Quint 的能力限制也必须进入后端选择：模拟器不支持时序性质，Apalache 对时序性质只有部分支持，完整时序检查应优先选择其 TLC 路径。需要一般性交互证明时仍选择 Lean4 或其他证明后端；Quint 本身不替代 TLAPS 或 Lean4。
-
-直接 TLA+ 后端仍予保留，用于已有规约、TLAPS 或 Quint 表达能力不足的场景。
-
-- Core IR 的 Record、Seq、Set、Map 映射为相应 TLA+ 数据结构；
-- 纯函数可映射为数学运算符；
-- 操作内部的顺序控制流用于计算该次转移的结果；
-- Machine IR 映射为 `Init`、`Next`、完整规约和公平性；
-- `Invariant` 与 `Temporal` 映射为对应性质；
-- TLC 只接受可有限枚举的实例，并返回明确边界；
-- TLAPS 可对部分模型给出一般性证明，但不能自动消除所有证明工作。
-
-### 9.2 历史 SMT 设计
-
-SMT 后端直接消费 Function IR，不经过 Quint。推荐链路为：
-
-```text
-Function IR
-    → 验证条件生成器（VCG）
-    → SMT-LIB，或 Why3 等多求解器分派层
-    → Z3、cvc5 等求解器
-    → 证明状态或带源码映射的反例
-```
-
-Core IR 的 Bool、Int、固定位宽整数和代数数据类型映射为求解器相应理论；Record、Option、Union 和有限构造子优先使用 SMT-LIB datatype 编码。Seq、Set、Map 是否使用原生理论或公理化编码由能力层决定。Float64、动态对象和未知调用不能静默翻译成数学整数或纯函数。
-
-对于顺序程序，验证条件生成器基于 `require`、函数体、`ensure`、`modifies` 和循环标注产生判断。部分正确性的核心形式为：
-
-```text
-require(args) ⇒ wp(body, ensure(args, result))
-```
-
-其中 `wp` 是最弱前置条件。无循环切片可直接符号化；循环需要工具生成或开发者提供不变量，终止性需要单独的度量与验证条件。被内联的调用进入函数体，按契约组合的调用则同时检查调用点前置条件，并只使用被声明的后置条件和修改范围。OpaqueCall 的未验证契约必须进入假设集合。
-
-实现时把“后置条件可能失败”编码为求解查询：
-
-```text
-assert(require(args) ∧ ¬wp(body, ensure(args, result)))
-```
-
-- `unsat`：在提取模型和已声明假设下，没有违反该验证条件的输入；所有必要验证条件都成立时，可形成模型上的 `proved` 证据；
-- `sat`：求解器模型经 Core IR 和源码映射还原为具体输入与路径，直接标记为 `violated`；
-- `unknown`、超时或不支持理论：只形成 `unknown` 或门控 `unmet`，不能当作通过。
-
-SMT 不等于有界测试。若验证条件覆盖完整声明输入域并被证明有效，证据可以是模型上的一般性 `proved`；由配置裁剪输入域后得到的局部 SMT 结果记录范围和查询；`bounded_proved` 仅由 TLA+/TLC 有限状态检查产生。非线性算术、复杂量词、堆和递归定义可能导致求解失败，此时可尝试 Lean4，但不自动降低证据目标。
-
-### 9.3 Lean4
-
-Lean4 后端同样直接消费 Core IR、Function IR 或 Machine IR，不经过 Quint。对于纯函数，编译器生成 Lean 定义，把 `Hoare(pre, function, post)` 翻译成定理；对于顺序或状态化程序，则生成状态关系、单子（monadic）执行语义或归纳定义，再表达对应定理。
-
-- Core ADT 映射为 `inductive`、`structure` 和相关定义；
-- 纯 Function IR 映射为函数定义和定理；
-- 递归定义需要终止性依据，不能将任意部分函数直接当作普通逻辑定义；
-- Machine IR 可映射为 `State`、`Step` 和归纳定义的 `Reachable`；
-- 状态机不变量可表示为关于所有可达状态的定理，通常通过对可达性归纳证明；
-- 时序性质可表示为合法状态轨迹上的命题。
-
-工具可以自动尝试简化、算术、有限判定和归纳等策略，也可以接受局部引理与证明提示；最终只有 Lean 内核接受的证明项才形成 `proved` 证据。搜索失败、超时和未完成定理分别形成未知或保障不足，不能把 `sorry` 或人工声明当作机器证明。局部 unsafe 契约可以作为公理式信任输入，但必须出现在 Evidence IR 的 trusted_scopes 中。
-
-Lean4 证明的是生成定义和定理所表达的模型。源码到 Lean 的提取器、宿主语言未建模语义以及人工抽象不会因为证明项通过内核检查而自动变得可信。第一版无需为所有后端统一证明格式，只需统一验证目标、证据范围、源码映射和门控结果。
-
-### 9.4 按验证目标自动选择后端
-
-后端选择由 Judgment IR、验证目标和后端能力共同决定，不要求开发者在源码契约中指定证明语言。默认策略为：
-
-| 验证目标 | 优先后端 |
-| --- | --- |
-| 简单函数契约、算术与局部控制流 | SMT |
-| SMT 理论可支持的一般性输入域契约 | SMT；成功时可形成 `proved`，不局限于有界检查 |
-| 状态机、跨模块不变量、合法操作序列 | Quint／TLA+ |
-| 有界时序或模拟检查 | Quint，按具体性质和检查器能力分派 |
-| 完整时序性质，例如一般性的 `leads_to` | 优先 TLC 路径；必要时 Lean4 |
-| 严格算法证明、复杂归纳或复杂数学 | Lean4 |
-| 源码已有可执行契约守护 | AST／控制流守护检查，形成 `runtime_checked` |
-
-选择器同时考虑类型支持、递归与终止性、状态是否可有限枚举、公平性和资源预算。首选后端不支持时，可以尝试其他语义兼容的后端；这属于求解路径选择，不改变开发者声明的证据目标，也不等同于允许证据降级。
-
-源码中不写 `backend: tla` 或 `backend: lean`。后端名称只出现在诊断详情和证据产物中，便于定位与复现。
-
-### 9.5 后端能力检查
-
-后端按能力接受 IR，不要求所有后端覆盖全部判断：
-
-- Quint 提供协议规约、类型与效果检查、模拟和模型检查器集成；具体结论范围仍由所选模拟器或检查器决定；
-- Apalache 与 TLC 的输入、状态空间和时序性质支持不同，选择器不能只按“Quint 后端”统一宣称能力；
-- TLC 强调有限模型自动检查；
-- SMT 后端消费 Function IR 的验证条件，通过 SMT-LIB 或 Why3 调用具体求解器，并按理论、量词和数据类型支持度选择编码；
-- TLAPS 和 Lean4 可以表达一般性证明，但自动化程度和证明成本不同；Lean4 证据必须由内核接受；
-- `runtime_checked` 后端只确认源码中可执行、无副作用且路径覆盖合格的守护；不执行函数体证明，也不要求为了获得该等级而自动插入检查器。
-
-翻译器需要保留数值、定义域、失败和副作用语义。无法保持时应放弃该切片，而不是以看似成功的弱模型代替。
+TLC 后端保留初态、原子转移、停顿和公平性。反例映射到源码操作及相应状态；活性反例保留循环部分。达到时间、状态数或深度预算时，报告实际探索范围和停止原因。两条验证路径均在无法保留源语义时报告受影响的位置和条件。
 
 ## 10. Lint 诊断与反例交付
 
@@ -914,7 +743,7 @@ Lean4 证明的是生成定义和定理所表达的模型。源码到 Lean 的�
 1. **契约违反（`violated`）**：模型给出具体反例后立即报告，不等待人工确认或自动重放；
 2. **保障信息**：在特定范围内未发现反例，或提取模型上完成一般性证明；
 3. **覆盖不足**：存在未翻译语句、未知调用或未检查契约；
-4. **门控不足**：实际证据低于目标且超出降级预算。
+4. **门控违反（`violated`）**：降级超出预算，或证明使用了策略禁止的信任依赖。
 
 “未发现反例”不能展示为“实现正确”。示例输出：
 
@@ -936,21 +765,7 @@ IR 节点和反例状态保留源码映射。工具默认报告：
 
 模型反例不经过人工确认中间状态。自动反例重放依赖代码可测试性、外部依赖隔离、输入构造和副作用控制，可以作为独立增强，但不是 `violated` 的判定前提。
 
-TypeScript 诊断示意：
-
-```text
-legacyQuote 调用点：违反 require cost >= 0n
-
-反例：
-  cost = -1n
-  rate = 100n
-
-路径：
-  quoteService.ts:42 调用 legacyQuote
-
-状态：
-  violated
-```
+例如，调用 `legacy_quote(-1, 100)` 违反显式前置条件 `cost >= 0`。报告标明调用点、实参 `cost = -1` 及前置条件的声明位置。
 
 ### 10.3 抽象错误导致的 violation
 
@@ -1003,7 +818,7 @@ legacyQuote 调用点：违反 require cost >= 0n
 
 - 只为真正存在全局不变量或协议性质的模块增加规约；
 - 引入 Module IR、Machine IR、状态映射和必要的局部证明提示；
-- 优先通过 Quint／Apalache／TLC 检查协议模型，使用 Lean4 处理需要归纳或复杂数学的部分。
+- 用 TLC 检查有限协议模型，用 Lean 检查函数契约及调用点证明。
 
 ### 阶段四：关键路径严格门控
 
@@ -1012,27 +827,9 @@ legacyQuote 调用点：违反 require cost >= 0n
 - 查看每条关键性质及必要依赖的实际等级与信任来源；
 - 不以全代码库达到 `proved` 为项目成功标准。
 
-## 12. 历史 v0.1-snapshot 实施与交付
+<a id="13-snapshot-验收用例"></a>
 
-### 12.1 工程边界
-
-TypeScript 实现 CLI、共享 IR、路径与证据分析、报告以及后端适配。Python 前端读取 Python AST，TypeScript 前端读取编译器的类型和符号；两者输出带版本、源码区间和类型语义的 IR。后端只消费 IR。函数链路为 Function IR → 验证条件 → SMT-LIB → 求解器。状态机优先评估 Machine IR → Quint → 模型检查器；保留直接生成 TLA+ 并用 TLC 检查有限状态模型和活性的路径。模拟或有限轨迹前缀不能单独证明一般活性。Lean4、完整堆、通用异常分析、复杂并发、Rust 性能优化和自动反例重放属于后续工作。单次运行可以报告局部不支持。
-
-`veryveri check` 是本地入口，从当前源码生成同一批证据的终端摘要、可展开的逐约束详情和带版本的 JSON 产物。按次保存实际送检的 SMT-LIB 或规约及模型配置、检查器版本、结果和源码映射；证据按产物引用定位到具体查询或性质。审阅历史报告时使用当次报告绑定的源版本与摘要。配置提供有限域默认值，单个目标可覆盖。报告区分配置的输入域、初态与步数边界、实际探索统计、停止原因以及检查是否完整。后端未提供的统计量留空。
-
-### 12.2 实施顺序
-
-每个里程碑交付一条可从 CLI 运行的链路。完成所有里程碑并通过 §13 的验收才交付 snapshot。
-
-| 里程碑 | 交付物与前置依赖 | 完成判据 |
-| --- | --- | --- |
-| M1 函数反例 | Python 整数和布尔切片、分支、源码映射、SMT-LIB、最小报告；同时在本仓库运行 CLI | 无契约整数除零有具体输入；修复后该反例消失。报告区分不支持路径和成功路径 |
-| M2 双语言与出口 | 复用 M1 的 Core IR；接入 TS、ADT、有界域、显式与隐式契约、守护及出口分类 | 双语提款示例、有界检查、快照和断言三种目标情形通过独立样例 |
-| M3 证据组合与自举 | 逐约束和路径报告、跨函数匹配、OpaqueCall、unsafe 审计、降级预算、产物追踪 | 工具检查本仓库的降级计算和信任传播真实实现；向测试副本注入边界比较或传播错误，可定位到被破坏的性质 |
-| M4 模块与时序 | 绑定初态和更新、操作边界事件、Machine IR、状态机后端、逐任务公平性、状态映射 | 从源码绑定到模型再还原零步、两步及活性循环反例；同一模型可切换公平性 |
-| M5 发布验收 | 汇总两个前端、两个后端和仓库自举的当前运行产物 | 模拟项目及 veryveri 自身均能从终端查看各项证据并打开对应产物；完整通过 §13。交付后由使用者接入生产项目并反馈 |
-
-## 13. Snapshot 验收用例
+## 12. 语义验收用例
 
 预期结果由独立样例给出，避免提取器和被验证代码共享同一个错误。有限小域可逐个执行并核对预期。每项都核对约束身份、实际范围、源码映射及相应查询或模型。
 
@@ -1047,52 +844,6 @@ TypeScript 实现 CLI、共享 IR、路径与证据分析、报告以及后端�
 | 有界依赖只覆盖金额 0..100；另一约束依赖未经审计的第三方调用 | 金额 101 不继承该有界证明；仅依赖该调用的性质展示 unsafe 路径、理由和审计状态。修改受信任区域使旧审计失效 |
 | 自举：目标 `proved`、实际 `runtime_checked`、预算 1；必要依赖间接使用 unsafe | 前者报告不足；后者可沿依赖定位到原始声明。修改比较边界或丢弃间接依赖，可由独立样例和对真实实现的检查发现 |
 | 账本初始余额为负；合法初态后先关闭再提款成功 | 第一例为零步不变量反例。第二例对禁止成功提款的模块行为性质给出两步轨迹；若只声明调用方前提，则定位其调用点义务 |
-| 转账分两步，转入前总额临时下降 | 默认全状态性质给出中间反例；操作出入口性质可以保持。人工合并为原子步骤时，报告展示对应假设 |
+| 初始余额为 `(1, 0)`，检查余额总和 | 注册 `debit`、`credit` 两个操作时，扣款后有中间反例；注册完整 `transfer` 时，在原子操作边界上守恒。报告列出相应操作和原子性前提 |
 | 有限模型中，请求持续就绪，执行一步即可完成 | 默认公平模型完成活性检查并报告范围；关闭公平性后展示可无限跳过该请求的循环轨迹 |
 | 保留默认公平性但漏掉入队 | 请求永远无法就绪，仍应产生未完成的活性反例。仅模拟或超时不得给出全有限模型的检查完成结论 |
-
-## 14. 现有工具与复用建议
-
-检索时间：2026-11-27。以下结论关注可复用能力，不将研究原型等同于成熟生产工具。
-
-### 14.1 直接相关的工具
-
-| 工具 | 已具备的相关能力 | 与本设计的主要差距 |
-| --- | --- | --- |
-| [Quint](https://quint-lang.org/) | 基于 TLA 的工程化规约语言，具有类型与效果系统、模块、状态动作、REPL、模拟、模型检查器集成和反例轨迹；Quint Connect 支持模型驱动测试 | 与 Module IR／Machine IR 后半段高度重叠，适合作为首选协议后端；不负责 Python／TypeScript AST 提取、抽象单元选择、模型与实现的一致性、证据降级及 unsafe 信任门控 |
-| [VeriPy](https://github.com/astrio-labs/veripy) | Typed Python、源码旁注释、Dafny 与 Lean 双后端、CrossHair 反例搜索、运行时 Guard、差分执行、显式依赖和假设、版本兼容性检查 | 最接近整体设想的研究原型；但公开论文明确说明 Dafny 与 Lean 使用独立 AST 编码器，没有后端中立 IR；不覆盖 TypeScript、TLA+ 协议后端及本文的降级预算 |
-| [Nagini](https://github.com/marcoeilers/nagini) | 静态类型 Python、源码契约、循环不变量、基于 Viper 的模块化演绎验证 | 更偏完整静态验证器；不提供本项目的双语言、多证据门控及 TLA+/Lean4 双目标 |
-| [CrossHair](https://crosshair.readthedocs.io/en/latest/related_work.html) | 对 Python 契约做符号／具体混合执行，使用 SMT 搜索反例，使用方式接近尽力型 Lint | 擅长找反例，通常不能一般性证明；不承担模块协议、统一 IR 和证据策略 |
-| [PastaLean](https://arxiv.org/abs/2610.34205) | 从 Python AST 确定性生成 Lean，支持源码内契约、类型推断和尽力证明 | 是 Python→Lean 研究路线；不覆盖 TypeScript、TLA+ 和统一降级策略 |
-| [coq-of-ts](https://github.com/formal-land/coq-of-ts) / [TypeScript verification](https://formal.land/docs/verification/typescript) | 使用 TypeScript 编译器 API，将纯函数式 TypeScript 子集翻译为 Rocq | 官方仍标为开发中，并允许翻译近似；不是可直接承载本项目的成熟双语言基础设施 |
-| [Strata](https://github.com/strata-org/Strata) | Lean4 上的可扩展分析平台，具有 Laurel 中间验证语言和 Python 前端 | 值得优先评估作为 Function IR 或验证基础设施；本身不等于本设计的 TypeScript 前端、Machine IR、证据门控与 Lint 工作流 |
-
-### 14.2 可借鉴的基础设施与工程路线
-
-- [Viper](https://viper.ethz.ch/tutorial/) 提供面向权限、堆和并发的中间验证语言及两类 SMT 后端；Nagini 是其 Python 前端之一。若后续重点是可变堆和权限，优先评估复用 Viper，而不是自行实现一套堆逻辑。
-- [Why3／Boogie 系列](https://arxiv.org/abs/1601.00516) 证明中间验证语言和多后端分派是成熟路线。Why3 尤其适合复用多求解器与交互式证明器分派，但协议状态机、TLA+ 时序和本文的模块证据仍需单独设计。
-- [SPARK 的证明与测试组合](https://docs.adacore.com/hilite-docs/html/ug/gnattest.html) 展示了在部分代码上证明、在其他部分测试，并用运行时检查验证证明假设的工程方式。其分级采用思路值得借鉴，但 Ada 工具链不能直接复用到 Python／TypeScript。
-
-### 14.3 复用结论
-
-如果先做单点原型，可以按需求优先试用现有工具：
-
-1. 希望以低噪音方式寻找契约反例：先试 CrossHair；
-2. 希望做模块化静态验证：评估 Nagini；
-3. 希望保留 Python 源码、接入 Dafny／Lean、Guard 和假设报告：优先评估 VeriPy；
-4. 希望研究 Python 到 Lean 的确定性翻译：评估 PastaLean；
-5. 希望复用可扩展 IR 和 Python 分析基础：评估 Strata；
-6. 希望检查模块状态机、协议、不变量和交错行为：优先评估 Quint，并按性质选择 Apalache 或 TLC。
-
-如果目标是本文完整组合——Python 与 TypeScript 双前端、函数与模块双验证单元、SMT／Quint／TLA+／Lean4 多后端、统一降级预算和 Lint 式反例交付——目前没有检索到可直接替代的现成工具。
-
-因此，更合理的实现策略不是从零编写所有验证器，而是：
-
-- 复用现有前端、SMT、Quint／TLA+、Lean4 和运行时检查能力；
-- 协议验证优先复用 Quint 的规约工具链、模拟与模型检查器集成，不重写一套类似开发环境；
-- 优先评估 VeriPy 的假设报告与 Guard、Strata 的 IR、CrossHair 的反例搜索；
-- 自己实现的部分集中在统一类型派生、源码到 Module IR／Machine IR 的提取与绑定、证据门控、源码映射和多语言 Lint 交互上。
-
-## 15. 总结
-
-默认交付单位是可操作的反例和边界清楚的保障，而不是证明数量。函数契约、文件级不变量、模块状态机和系统时序性质都是按需加入的入口；统一类型派生、IR、后端分派和证据组合始终由工具负责。
