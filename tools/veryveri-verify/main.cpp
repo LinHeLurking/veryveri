@@ -827,11 +827,16 @@ int run() {
     BackendResult result =
         declaration     ? *declaration
         : contradiction ? *contradiction
-                        : (claim.target == Level::RuntimeChecked
-                               // `runtime_checked` is evidence from the source
-                               // itself, not from a solver.
-                               ? analyzeRuntimeGuards(*module, claim)
-                               : runBackend(claim, inputModule, outputPath));
+                        : (claim.target == Level::RuntimeChecked ||
+                   // With no checker configured the guards are the only
+                   // evidence there is; producing them is better than
+                   // reporting that no backend was asked.  The gate still
+                   // compares the level reached with the level wanted.
+                   backendFor(claim).empty()
+               // `runtime_checked` is evidence from the source itself, not
+               // from a solver.
+               ? analyzeRuntimeGuards(*module, claim)
+               : runBackend(claim, inputModule, outputPath));
     outcomes.push_back({claim, std::move(result)});
   }
 

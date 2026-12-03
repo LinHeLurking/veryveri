@@ -100,6 +100,10 @@ add_test(NAME vv-guards COMMAND vv-guards-test)
 add_test(NAME vv-runtime-checked
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
 
+# Target proved, evidence runtime_checked, and a declaration in the chain.
+add_test(NAME vv-downgrade-trust
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/downgrade-trust-check.sh $<TARGET_FILE:veryveri-verify>)
+
 # The acceptance map must point at checks that exist.
 add_test(NAME vv-acceptance-map
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/acceptance-map.sh)
