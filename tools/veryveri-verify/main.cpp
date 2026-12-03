@@ -121,12 +121,10 @@ SourceRange rangeOf(Location location) {
 std::string claimIdFor(FuncOp function, EnsureOp ensure, unsigned index) {
   if (auto explicitId = ensure->getAttrOfType<StringAttr>("claim"))
     return explicitId.getValue().str();
-  std::string id = function.getSymName().str() + "#ensure" + std::to_string(index);
-  SourceRange range = rangeOf(ensure.getLoc());
-  if (!range.file.empty())
-    id += "@" + sys::path::filename(range.file).str() + ":" +
-          std::to_string(range.startLine);
-  return id;
+  // The identity is the function plus the clause's position in it; the source
+  // location travels in the origin field, so moving a line does not rename the
+  // claim and invalidate every reference to it.
+  return function.getSymName().str() + "#ensure" + std::to_string(index);
 }
 
 Level levelAttr(Operation *op, StringRef name, Level fallback) {
@@ -157,6 +155,10 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
   std::vector<Claim> claims;
 
   module.walk([&](FuncOp function) {
+    // Declarations have no body to analyse; they still give `vv.call` its
+    // symbol, which is why they stay in the module.
+    if (function.isExternal())
+      return;
     unsigned index = 0;
     for (Operation &op : function.getBody().front()) {
       auto ensure = dyn_cast<EnsureOp>(&op);
@@ -334,6 +336,8 @@ Evidence toEvidence(const Claim &claim, const BackendResult &result,
     evidence.counterexample = trace;
   }
   evidence.checker = result.checker.name + " " + result.checker.version;
+  for (const std::string &error : result.errors)
+    evidence.obligations.push_back("checker: " + error);
   for (const std::string &reason : gateOutcome.reasons)
     evidence.assumptions.push_back(reason);
   return evidence;
@@ -438,6 +442,14 @@ int run() {
                                           : TrustPolicy::Allow;
   int maxDowngrade = defaultMaxDowngrade;
 
+  // The report directory holds task and result files while backends run, so it
+  // has to exist before the first task is handed out.
+  if (std::error_code dirEc = sys::fs::create_directories(outputPath)) {
+    errs() << "veryveri-verify: cannot create " << outputPath << ": "
+           << dirEc.message() << "\n";
+    return 2;
+  }
+
   std::vector<Claim> claims =
       deriveClaims(*module, moduleDigest, sourceDigest, target, maxDowngrade,
                    /*domainDefault=*/"");
@@ -464,11 +476,6 @@ int run() {
     outcomes.push_back({claim, std::move(result)});
   }
 
-  if (std::error_code dirEc = sys::fs::create_directories(outputPath)) {
-    errs() << "veryveri-verify: cannot create " << outputPath << ": "
-           << dirEc.message() << "\n";
-    return 2;
-  }
   SmallString<128> reportPath(outputPath);
   sys::path::append(reportPath, "report.json");
   {

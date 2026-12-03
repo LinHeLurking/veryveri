@@ -22,3 +22,8 @@ add_test(NAME vv-evidence COMMAND vv-evidence-test)
 add_executable(vv-library-test unit/library-test.cpp)
 target_link_libraries(vv-library-test PRIVATE VeryVeriTestLib)
 add_test(NAME vv-library COMMAND vv-library-test)
+
+# End-to-end driver check with a scripted backend: task derivation, per-claim
+# results, evidence composition and exit codes.
+add_test(NAME vv-driver-e2e
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/driver-check.sh $<TARGET_FILE:veryveri-verify>)
