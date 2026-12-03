@@ -828,16 +828,86 @@ int run() {
         declaration     ? *declaration
         : contradiction ? *contradiction
                         : (claim.target == Level::RuntimeChecked ||
-                   // With no checker configured the guards are the only
-                   // evidence there is; producing them is better than
-                   // reporting that no backend was asked.  The gate still
-                   // compares the level reached with the level wanted.
-                   backendFor(claim).empty()
+                   // With no checker configured, source guards are the only
+                   // evidence there is — but only when they confirm something.
+                   // A function with no confirmed guard leaves the task with
+                   // the configuration error: "no checker was asked" is a
+                   // defect in the run, not an inconclusive verdict.
+                   (backendFor(claim).empty() &&
+                    analyzeRuntimeGuards(*module, claim).kind ==
+                        ResultKind::RuntimeChecked)
                // `runtime_checked` is evidence from the source itself, not
                // from a solver.
                ? analyzeRuntimeGuards(*module, claim)
                : runBackend(claim, inputModule, outputPath));
     outcomes.push_back({claim, std::move(result)});
+  }
+
+  // Retry: a claim left open because a function it calls was not proved may be
+  // decided once that function's summary is published.  Only accepted results
+  // become summaries, and only a claim that actually calls the function is
+  // offered one.
+  {
+    struct Summary {
+      std::string claimId;
+      std::string function;
+      std::string precondition;
+      std::string postcondition;
+    };
+    std::map<std::string, Summary> summaries;
+    for (const ClaimOutcome &outcome : outcomes) {
+      if (outcome.result.kind != ResultKind::Proved &&
+          outcome.result.kind != ResultKind::BoundedProved &&
+          outcome.result.kind != ResultKind::RuntimeChecked)
+        continue;
+      Summary summary;
+      summary.claimId = outcome.claim.id;
+      summary.function = outcome.claim.function;
+      summary.postcondition = outcome.claim.predicate;
+      auto function = module->lookupSymbol<FuncOp>(outcome.claim.function);
+      if (function && !function.isExternal())
+        for (Operation &operation : function.getBody().front())
+          if (auto require = dyn_cast<RequireOp>(&operation)) {
+            if (require->getAttrOfType<StringAttr>("vv.kind"))
+              continue;
+            if (!summary.precondition.empty())
+              summary.precondition += " and ";
+            if (auto reason = require->getAttrOfType<StringAttr>("vv.reason"))
+              summary.precondition += reason.getValue().str();
+            else
+              summary.precondition += "an entry clause";
+          }
+      summaries[outcome.claim.id] = std::move(summary);
+    }
+
+    if (!summaries.empty())
+      for (ClaimOutcome &outcome : outcomes) {
+        if (outcome.result.kind != ResultKind::Unknown)
+          continue;
+        if (backendFor(outcome.claim).empty() ||
+            outcome.claim.target == Level::RuntimeChecked)
+          continue;
+        bool hinted = false;
+        for (const std::string &dependency :
+             outcome.claim.task.header.dependencies)
+          for (const auto &[id, summary] : summaries) {
+            if (summary.function != dependency)
+              continue;
+            TheoremHint hint;
+            hint.claimId = id;
+            hint.function = summary.function;
+            hint.precondition = summary.precondition;
+            hint.postcondition = summary.postcondition;
+            outcome.claim.task.logic->theorems.push_back(std::move(hint));
+            hinted = true;
+          }
+        if (!hinted)
+          continue;
+        BackendResult retried =
+            runBackend(outcome.claim, inputModule, outputPath);
+        if (retried.kind != ResultKind::Unknown)
+          outcome.result = std::move(retried);
+      }
   }
 
   // Second pass: resolve the dependencies each claim actually used, so a

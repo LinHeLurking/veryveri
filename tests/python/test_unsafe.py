@@ -138,11 +138,11 @@ def test_ordinary_property_is_unaffected_by_the_trust_policy():
     for arguments in ((), ("--trust", "deny"), ("--trust", "strict")):
         claims = _claims(_extract().module_text, *arguments)[1]
         claim = claims["ordinary_spec#ensure1"]
-        # No backend is configured for a logic claim here, so the source
-        # guards are the only evidence there is and they confirm nothing: the
-        # claim stays inconclusive.  The point of the test is that it never
-        # becomes `unsafe` and never inherits the neighbour's trust boundary.
-        assert claim["policy_result"] in {"unknown", "tool_error"}
+        # No backend is configured for a logic claim here, and its source has
+        # no confirming guard, so nothing was checked: that is a defect in the
+        # run, not a verdict.  The point of the test is that it never becomes
+        # `unsafe` and never inherits the neighbour's trust boundary.
+        assert claim["policy_result"] == "tool_error"
         assert claim["trusted_scopes"] == []
         assert claim["risk_paths"] == []
 
