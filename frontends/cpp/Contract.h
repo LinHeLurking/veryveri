@@ -82,6 +82,23 @@ struct Contract {
   std::optional<std::string> target;
   std::optional<int> maxDowngrade;
   std::vector<ContractClause> clauses;
+  /// The `require`/`ensure` lines as written, joined; the trusted declaration
+  /// states what the developer vouches for (DESIGN §6.6).
+  std::string declaredLines;
+  /// The contract's free text: why this contract exists.
+  std::string reason;
+  /// Audit marker: `audit: approved <digest>`.  A first declaration is
+  /// unaudited, so the default is `pending` with no digest.
+  std::string auditStatus = "pending";
+  std::string auditDigest;
+
+  /// `verify: unsafe_proved` / `unsafe_bounded_proved`: the declaration is a
+  /// premise, not a proof.
+  bool isUnsafe() const {
+    return target && (*target == "unsafe_proved" ||
+                      *target == "unsafe_bounded_proved" ||
+                      *target == "unsafe_bounded_proved");
+  }
 
   /// Reads and parses the comment attached to `function`, if any.
   static Contract forDecl(clang::ASTContext &context,

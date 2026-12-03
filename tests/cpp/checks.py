@@ -491,11 +491,14 @@ def check_separate(frontend: Frontend) -> list[str]:
 #===-----------------------------------------------------------------------===#
 
 
-def verdict(frontend: Frontend, module_path: str, claim_id: str) -> dict:
+def verdict(frontend: Frontend, module_path: str, claim_id: str,
+            extra: list[str] | None = None) -> dict:
     """The driver's report for one claim; no backend is configured."""
-    report_dir = os.path.join(frontend.work, "report-" + claim_id.replace("#", "-"))
+    suffix = "-" + "-".join(extra) if extra else ""
+    report_dir = os.path.join(frontend.work,
+                              "report-" + claim_id.replace("#", "-") + suffix)
     os.makedirs(report_dir, exist_ok=True)
-    result = run([frontend.verify, module_path, "--out", report_dir])
+    result = run([frontend.verify, module_path, "--out", report_dir] + (extra or []))
     require(result.returncode in (0, 1, 2), f"veryveri-verify failed: {result.stderr}")
     path = os.path.join(report_dir, "report.json")
     require(os.path.exists(path), "veryveri-verify wrote no report.json")
@@ -563,7 +566,60 @@ def check_guards(frontend: Frontend) -> list[str]:
             f"the premise has no source location: {premises}")
     notes.append("guarded arithmetic: satisfied, premise: " + premises[:70])
 
-    # (5) `assert` guards the clauses in a build with assertions...
+    # (5) a trusted declaration: the contract is a premise the developer
+    # vouches for, not something the tool checked (DESIGN §6.6).
+    module, _ = frontend.compile("guards/unsafe.cpp")
+    body = function_body(module, "legacy_quote")
+    require_in('vv.target = "unsafe_proved"', body, "the declared level")
+    require_in("vv.trust_scope attributes", body, "the trust scope")
+    require_in('contract = "require amount >= 0; ensure result >= 0"', body,
+               "the declared contract")
+    require_in('audit_status = "pending"', body, "the first declaration is unaudited")
+    require_in("rounding rule we audited by hand", body, "the contract's reason")
+    require_in('audit_digest = "sha256:6f1c2a"', module, "the recorded audit digest")
+    require_in('audit_status = "approved"', module, "the audited declaration")
+    require_locations(module)
+
+    claim = verdict(frontend, frontend.last_module_path, "legacy_quote#ensure1")
+    require(claim["policy_result"] == "unsafe",
+            f"declared claim is {claim['policy_result']}: {claim['obligations']}")
+    require(claim["own_level"] is None and claim["effective_level"] is None,
+            f"levels must be null, got {claim['own_level']}/{claim['effective_level']}")
+    risk = " ".join(claim["risk_paths"])
+    require("unsafe.cpp:17" in risk, f"risk path has no location: {risk}")
+    require("require amount >= 0; ensure result >= 0" in risk,
+            f"risk path does not state the contract: {risk}")
+    require("(audit: pending)" in risk, f"risk path has no audit state: {risk}")
+
+    denied = verdict(frontend, frontend.last_module_path, "legacy_quote#ensure1",
+                     extra=["--trust", "deny"])
+    require(denied["policy_result"] == "violated",
+            f"deny accepted the declaration: {denied['policy_result']}")
+    require("policy denies" in " ".join(denied["assumptions"]),
+            f"deny did not say it refused the declaration: {denied['assumptions']}")
+
+    strict = verdict(frontend, frontend.last_module_path, "legacy_quote#ensure1",
+                     extra=["--trust", "strict"])
+    require(strict["policy_result"] == "violated",
+            f"strict accepted an unaudited declaration: {strict['policy_result']}")
+    require("no approved audit" in " ".join(strict["assumptions"]),
+            f"strict did not name the missing approval: {strict['assumptions']}")
+
+    audited = verdict(frontend, frontend.last_module_path, "audited_quote#ensure1",
+                      extra=["--trust", "strict"])
+    require(audited["policy_result"] == "unsafe",
+            f"an approved audit should pass strict, got {audited['policy_result']}")
+    require("sha256:6f1c2a" not in " ".join(audited["assumptions"]),
+            "the digest is a precondition, not a complaint")
+
+    unaffected = verdict(frontend, frontend.last_module_path, "guarded_quote#ensure1")
+    require(unaffected["policy_result"] == "satisfied",
+            f"the guarded function was affected: {unaffected['policy_result']}")
+    require(unaffected["effective_level"] == "runtime_checked",
+            f"effective level is {unaffected['effective_level']}")
+    notes.append("unsafe: " + risk[:90])
+
+    # (6) `assert` guards the clauses in a build with assertions...
     frontend.compile("guards/assertions.cpp")
     claim = verdict(frontend, frontend.last_module_path, "asserted#ensure1")
     require(claim["policy_result"] == "satisfied",

@@ -322,6 +322,8 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
 /// contract, location and audit state, and the trust policy decides whether a
 /// consumer may rely on it.
 static std::optional<BackendResult> declaredTrust(Operation *clause) {
+  if (!clause)
+    return std::nullopt;
   TrustScopeOp scope;
   for (Operation *parent = clause->getParentOp(); parent;
        parent = parent->getParentOp())

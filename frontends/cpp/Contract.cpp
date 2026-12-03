@@ -464,6 +464,8 @@ Contract Contract::forDecl(ASTContext &context, const FunctionDecl *function) {
 
   contract.present = true;
   SourceManager &sources = context.getSourceManager();
+  std::vector<std::string> prose;
+  std::vector<std::string> declared;
   PresumedLoc begin = sources.getPresumedLoc(raw->getBeginLoc());
   unsigned line = begin.isInvalid() ? 1 : begin.getLine();
 
@@ -487,8 +489,21 @@ Contract Contract::forDecl(ASTContext &context, const FunctionDecl *function) {
         long parsed = std::strtol(value.c_str(), &end, 10);
         if (end && *end == '\0')
           contract.maxDowngrade = static_cast<int>(parsed);
+      } else if (body.starts_with("audit:")) {
+        // `audit: approved <digest>` — the audit state of a trusted
+        // declaration, bound to the content it was checked against.
+        llvm::StringRef marker = body.drop_front(6).trim();
+        size_t space = marker.find(' ');
+        llvm::StringRef status =
+            space == llvm::StringRef::npos ? marker : marker.take_front(space);
+        if (!status.empty())
+          contract.auditStatus = status.str();
+        if (space != llvm::StringRef::npos)
+          contract.auditDigest = marker.drop_front(space + 1).trim().str();
+      } else {
+        // Free text: the reason the contract exists.
+        prose.push_back(content);
       }
-      // Any other line is prose: it stays in the comment and out of the IR.
       continue;
     }
 
@@ -523,8 +538,22 @@ Contract Contract::forDecl(ASTContext &context, const FunctionDecl *function) {
       clause.condition = std::move(*parsed);
     else
       clause.error = parser.error();
+    declared.push_back(clause.text.empty()
+                           ? std::string(isRequire ? "require" : "ensure")
+                           : (std::string(isRequire ? "require " : "ensure ") +
+                              clause.text));
     contract.clauses.push_back(std::move(clause));
   }
 
+  for (const std::string &line : declared) {
+    if (!contract.declaredLines.empty())
+      contract.declaredLines += "; ";
+    contract.declaredLines += line;
+  }
+  for (const std::string &line : prose) {
+    if (!contract.reason.empty())
+      contract.reason += " ";
+    contract.reason += line;
+  }
   return contract;
 }

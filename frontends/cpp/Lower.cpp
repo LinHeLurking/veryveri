@@ -679,6 +679,11 @@ private:
 
   void emitContract();
   void emitContractRequires();
+  /// Wraps one clause in `vv.trust_scope` when the contract is a trusted
+  /// declaration (`verify: unsafe_proved`).
+  void openTrustScope(Loc loc);
+  void closeTrustScope(Loc loc);
+  bool trustedContract() const { return contract_.isUnsafe(); }
   void captureOldValues();
   void emitContractEnsures(Value result, Loc loc);
   Value lowerCondition(const ConditionExpr &condition, Loc loc);
@@ -2404,6 +2409,27 @@ void Lowerer::captureOldValues() {
   }
 }
 
+void Lowerer::openTrustScope(Loc loc) {
+  (void)loc;
+  std::string attributes =
+      "{contract = " +
+      mlirString(contract_.declaredLines.empty() ? "declared unsafe contract"
+                                                 : contract_.declaredLines) +
+      ", reason = " +
+      mlirString(contract_.reason.empty() ? "declared unsafe contract"
+                                          : contract_.reason) +
+      ", audit_status = " + mlirString(contract_.auditStatus);
+  if (!contract_.auditDigest.empty())
+    attributes += ", audit_digest = " + mlirString(contract_.auditDigest);
+  attributes += "}";
+  emitter_->openRegion("vv.trust_scope attributes " + attributes);
+}
+
+void Lowerer::closeTrustScope(Loc loc) {
+  emitter_->op("vv.yield " + loc.mlir());
+  emitter_->closeRegion(loc);
+}
+
 void Lowerer::emitContractRequires() {
   for (const ContractClause &clause : contract_.clauses) {
     if (clause.kind != ContractClause::Kind::Require)
@@ -2422,8 +2448,12 @@ void Lowerer::emitContractRequires() {
     if (clause.onReject)
       attributes += ", on_reject";
     attributes += "}";
+    if (trustedContract())
+      openTrustScope(loc);
     emitter_->op("vv.require " + condition.ssa + " " + attributes + " " +
                  loc.mlir());
+    if (trustedContract())
+      closeTrustScope(loc);
   }
 }
 
@@ -2435,8 +2465,12 @@ void Lowerer::emitContractEnsures(Value result, Loc loc) {
     if (!clause.error.empty()) {
       Value gap = gapValue(VVType::boolType(), clauseLoc,
                            "contract clause `" + clause.text + "`: " + clause.error);
+      if (trustedContract())
+        openTrustScope(clauseLoc);
       emitter_->op("vv.ensure " + gap.ssa + " {vv.predicate = " +
                    mlirString(clause.text) + "} " + clauseLoc.mlir());
+      if (trustedContract())
+        closeTrustScope(clauseLoc);
       continue;
     }
     Value previous = currentResult_;
@@ -2455,7 +2489,11 @@ void Lowerer::emitContractEnsures(Value result, Loc loc) {
     if (clause.onReject)
       attributes += ", on = \"reject\"";
     attributes += "}";
+    if (trustedContract())
+      openTrustScope(clauseLoc);
     emitter_->op(payload + " " + attributes + " " + clauseLoc.mlir());
+    if (trustedContract())
+      closeTrustScope(clauseLoc);
   }
   (void)loc; // the clause locations are the observation points, not the exit's
 }
