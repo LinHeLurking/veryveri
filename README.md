@@ -77,7 +77,7 @@ proved > bounded_proved > runtime_checked
 
 - `proved`：Lean 内核在本次运行中接受该目标的证明；
 - `bounded_proved`：TLC 在声明的有限模型上完成检查；
-- `runtime_checked`：源码在受支持路径上有生效的 `require`／`ensure` 守护。
+- `runtime_checked`：源码在受支持路径上有生效的 `require`／`ensure` 守护——由 `core/analysis` 静态确认守护存在、位置正确、条件不弱于条款、失败确实拒绝，且没有未建模路径。
 
 `unsafe` 不参与排序：它表示由人承担信任，门控分别判断强度与信任。有效等级取该断言自身结果与其实际使用依赖的最小值，降级沿依赖链累计。`unknown` 与 `violated` 一律使测试失败。
 
@@ -85,8 +85,8 @@ proved > bounded_proved > runtime_checked
 
 ## 当前覆盖
 
-已支持：整数与布尔算术、比较与短路、记录字段与构造、序列/映射/集合的长度与索引、半开区间、`all`/`any` 量化、调用（跨函数内联）、快照与 `old`、`require`/`ensure`（含 `on reject`）、显式覆盖缺口、有限状态模型的不变量与时序目标。
+已支持：整数与布尔算术、比较与短路、记录字段与构造、序列/映射/集合的长度与索引、半开区间、`all`/`any` 量化、调用（跨函数内联与跨翻译单元）、快照与 `old`、`require`/`ensure`、源码守护（`throw`、`raise`、`assert`、拒绝返回、仅日志）的 `runtime_checked` 确认、矛盾入口条款的直接 `violated`、显式覆盖缺口、有限状态模型的不变量与时序目标。
 
-未支持即显式缺口，不会静默通过：循环与归纳、可变别名与指针、浮点特殊值、模板与动态分派、跨翻译单元的调用（C++ 前端）、拒绝出口的 Lean 建模、容器类型在 Lean 后端中的翻译。
+未支持即显式缺口，不会静默通过：循环与归纳、可变别名与指针、浮点特殊值、模板与动态分派、语句内部（非入口、非出口）的断言、`try` 中被吞掉的守护、拒绝出口在 Lean 后端的建模、容器类型在 Lean 后端中的翻译、性质内嵌在分支中的逐分支结论（进行中）。
 
 自举：`tests/e2e/bootstrap-check.sh` 用本仓库自己的前端与后端检查 `core/` 的真实 C++ 代码，并要求缺口定位到具体构造；`tests/e2e/install-check.sh` 与 `tests/e2e/install-python-check.sh` 验证安装后的下游工程能跑通、且修改实现后同一测试失败。
