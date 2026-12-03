@@ -12,3 +12,6 @@ __pycache__/
 # Local verification runs. The release index and evidence archive are tracked.
 .veryveri/
 /evidence/bootstrap/
+
+# Native core build tree
+/build/

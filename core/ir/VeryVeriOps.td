@@ -1,0 +1,207 @@
+//===- VeryVeriOps.td - VeryVeri operation definitions -----*- tablegen -*-===//
+
+#ifndef VERYVERI_OPS
+#define VERYVERI_OPS
+
+include "VeryVeriDialect.td"
+include "VeryVeriTypes.td"
+include "mlir/IR/OpBase.td"
+include "mlir/Interfaces/CallInterfaces.td"
+include "mlir/Interfaces/InferTypeOpInterface.td"
+include "mlir/Interfaces/ControlFlowInterfaces.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
+
+//===----------------------------------------------------------------------===//
+// Base classes
+//===----------------------------------------------------------------------===//
+
+class VeryVeri_Op<string mnemonic, list<Trait> traits = []>
+    : Op<VeryVeri_Dialect, mnemonic, traits>;
+
+// Computation in the core IR is pure: it neither reads nor writes state the
+// source could observe.  Contract operations carry their own meaning and are
+// modelled separately.
+class VeryVeri_PureOp<string mnemonic, list<Trait> traits = []>
+    : VeryVeri_Op<mnemonic, !listconcat(traits, [Pure])>;
+
+//===----------------------------------------------------------------------===//
+// Mathematical integers
+//===----------------------------------------------------------------------===//
+
+def VeryVeri_IntConstantOp : VeryVeri_PureOp<"int.const", [ConstantLike]> {
+  let summary = "Mathematical integer constant";
+  let arguments = (ins StrAttr:$value);
+  let results = (outs VeryVeri_IntType:$result);
+  let hasCustomAssemblyFormat = 1;
+}
+
+class VeryVeri_IntBinaryOp<string mnemonic, string opSummary>
+    : VeryVeri_PureOp<mnemonic, [SameOperandsAndResultType]> {
+  let summary = opSummary;
+  let arguments = (ins VeryVeri_IntType:$lhs, VeryVeri_IntType:$rhs);
+  let results = (outs VeryVeri_IntType:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+}
+
+def VeryVeri_AddOp : VeryVeri_IntBinaryOp<"add", "Mathematical integer addition">;
+def VeryVeri_SubOp : VeryVeri_IntBinaryOp<"sub", "Mathematical integer subtraction">;
+def VeryVeri_MulOp : VeryVeri_IntBinaryOp<"mul", "Mathematical integer multiplication">;
+
+def VeryVeri_DivOp : VeryVeri_IntBinaryOp<"div",
+    "Integer division; requires a nonzero divisor"> {
+  let description = [{
+    Division of mathematical integers.  The divisor must be nonzero; the
+    analyser turns that into a domain obligation at the division's source
+    location instead of promoting it to a caller responsibility.
+  }];
+}
+
+def VeryVeri_RemOp : VeryVeri_IntBinaryOp<"rem",
+    "Integer remainder; requires a nonzero divisor">;
+
+def VeryVeri_CmpOp : VeryVeri_PureOp<"cmp", [SameTypeOperands]> {
+  let summary = "Comparison of two mathematical integers or two values";
+  let arguments = (ins AnyType:$lhs, AnyType:$rhs, I64Attr:$predicate);
+  let results = (outs I1:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs)";
+}
+
+//===----------------------------------------------------------------------===//
+// Contract and observation points
+//===----------------------------------------------------------------------===//
+
+def VeryVeri_RequireOp : VeryVeri_Op<"require", [RecursiveMemoryEffects]> {
+  let summary = "Precondition of the enclosing verification unit";
+  let description = [{
+    `vv.require` adds a precondition obligation to callers and, with
+    `on_reject`, an independent obligation on the callee: normal return is
+    forbidden when the predicate does not hold.  The analyer records the
+    clause, its source location and the clause it was derived from; the
+    condition itself is a value so that both frontends share one encoding.
+  }];
+  let arguments = (ins I1:$condition, UnitAttr:$on_reject);
+  let assemblyFormat = "$condition attr-dict";
+}
+
+def VeryVeri_EnsureOp : VeryVeri_Op<"ensure", [RecursiveMemoryEffects]> {
+  let summary = "Postcondition observed at a source location";
+  let description = [{
+    Each `vv.ensure` is its own verification target whose execution prefix
+    ends at this operation.  `on` selects the exit kind the clause observes:
+    `return` (normal return, the default), `reject` (an explicit refusal) or
+    `exit` (any exit).
+  }];
+  let arguments = (ins I1:$condition, Optional<AnyType>:$result,
+                   DefaultValuedAttr<StrAttr, "\"return\"">:$on);
+  let assemblyFormat = "$condition (`result` $result^ `:` type($result))? attr-dict";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_SnapshotOp : VeryVeri_PureOp<"snapshot"> {
+  let summary = "Capture the entry-time value of an expression";
+  let arguments = (ins AnyType:$value);
+  let results = (outs VeryVeri_SnapshotType:$snapshot);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+}
+
+def VeryVeri_OldOp : VeryVeri_PureOp<"old"> {
+  let summary = "Read back the value captured by a snapshot";
+  let arguments = (ins AnyType:$snapshot);
+  let results = (outs AnyType:$result);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+}
+
+def VeryVeri_AssumeOp : VeryVeri_Op<"assume", [RecursiveMemoryEffects]> {
+  let summary = "Assumption supplied by a local annotation";
+  let arguments = (ins I1:$condition, StrAttr:$reason);
+  let assemblyFormat = "$condition attr-dict";
+}
+
+def VeryVeri_ObserveOp : VeryVeri_Op<"observe", [RecursiveMemoryEffects]> {
+  let summary = "Observation event that orders contract checks";
+  let description = [{
+    Marks the point where an observable event happens: entry, normal return,
+    rejection or a model operation boundary.  Observation order is part of the
+    shared IR because both pytest and CTest report against it.
+  }];
+  let arguments = (ins StrAttr:$kind, Optional<AnyType>:$value);
+  let assemblyFormat = "attr-dict (`from` $value^ `:` type($value))?";
+}
+
+def VeryVeri_YieldOp : VeryVeri_Op<"yield", [Pure, ReturnLike, Terminator]> {
+  let summary = "Yield values out of a veryveri region";
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "($values^ `:` type($values))? attr-dict";
+  let builders = [OpBuilder<(ins), [{
+    // A region terminator with no yielded values.
+  }]>];
+}
+
+def VeryVeri_TrustScopeOp : VeryVeri_Op<"trust_scope", [
+    RecursiveMemoryEffects, SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "Explicit trusted declaration (unsafe)";
+  let description = [{
+    Declares a trusted scope with its own contract.  The scope is recorded as a
+    trust boundary, never as proof: consumers inherit it as an explicit
+    assumption and the evidence keeps its source location and audit digest.
+  }];
+  let arguments = (ins StrAttr:$reason, StrAttr:$audit_status,
+                   OptionalAttr<StrAttr>:$audit_digest);
+  let regions = (region SizedRegion<1>:$body);
+  let assemblyFormat = "attr-dict-with-keyword $body";
+}
+
+//===----------------------------------------------------------------------===//
+// Calls
+//===----------------------------------------------------------------------===//
+
+def VeryVeri_CallOp : VeryVeri_Op<"call", [
+    CallOpInterface, MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "Call a function whose implementation is in the analysed slice";
+  let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$operands);
+  let results = (outs Variadic<AnyType>:$results);
+  let extraClassDeclaration = [{
+    ::mlir::CallInterfaceCallable getCallableForCallee() {
+      return ::mlir::SymbolRefAttr(getCalleeAttr());
+    }
+    void setCalleeFromCallable(::mlir::CallInterfaceCallable callee) {
+      auto symbol = ::llvm::cast<::mlir::SymbolRefAttr>(callee);
+      setCalleeAttr(::mlir::FlatSymbolRefAttr::get(symbol.getLeafReference()));
+    }
+    ::mlir::Operation::operand_range getArgOperands() {
+      return getOperands();
+    }
+    ::mlir::MutableOperandRange getArgOperandsMutable() {
+      return getOperandsMutable();
+    }
+  }];
+  let assemblyFormat = "$callee `(` $operands `)` attr-dict `:` functional-type($operands, $results)";
+}
+
+def VeryVeri_OpaqueCallOp : VeryVeri_Op<"opaque_call", [MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "Call whose effects and contract are only partially known";
+  let arguments = (ins StrAttr:$symbol, Variadic<AnyType>:$operands,
+                   OptionalAttr<StrAttr>:$local_contract);
+  let results = (outs Variadic<AnyType>:$results);
+  let assemblyFormat = "$symbol `(` $operands `)` attr-dict `:` functional-type($operands, $results)";
+}
+
+//===----------------------------------------------------------------------===//
+// Gaps
+//===----------------------------------------------------------------------===//
+
+def VeryVeri_UnsupportedOp : VeryVeri_Op<"unsupported"> {
+  let summary = "Source construct outside the analysed slice";
+  let description = [{
+    An explicit coverage gap.  A gap is never silently dropped: it is attached
+    to the claims whose execution prefix runs through it, and those claims
+    report `unknown` unless another path already produced a counterexample.
+  }];
+  let arguments = (ins StrAttr:$what, Optional<AnyType>:$value);
+  let results = (outs Variadic<AnyType>:$results);
+  let assemblyFormat = "attr-dict `:` type($results) (`from` $value^ `:` type($value))?";
+}
+
+#endif // VERYVERI_OPS
