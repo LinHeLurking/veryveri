@@ -1,0 +1,218 @@
+//===- verification.cpp - C++ verification test runtime ------------------===//
+
+#include "veryveri/verification.h"
+
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
+#include "llvm/Support/raw_os_ostream.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <cstdlib>
+#include <set>
+
+using namespace llvm;
+
+namespace veryveri {
+
+Registry &Registry::instance() {
+  static Registry registry;
+  return registry;
+}
+
+void Registry::add(const PropertyRegistration &registration) {
+  registrations_.push_back(registration);
+}
+
+const std::vector<PropertyRegistration> &Registry::registrations() const {
+  return registrations_;
+}
+
+void require(bool holds, const char *text, const char *file, unsigned line) {
+  // Property bodies are analysed, not executed.  If one is called directly the
+  // clause still has to behave predictably: record it and keep going, so a
+  // raised condition is never silently treated as a passing check.
+  if (!holds)
+    errs() << "veryveri: requirement failed at " << file << ':' << line << ": "
+           << text << '\n';
+}
+
+void ensure(bool holds, const char *text, const char *file, unsigned line) {
+  if (!holds)
+    errs() << "veryveri: postcondition failed at " << file << ':' << line << ": "
+           << text << '\n';
+}
+
+void ensureOnReject(bool holds, const char *text, const char *file,
+                    unsigned line) {
+  if (!holds)
+    errs() << "veryveri: reject postcondition failed at " << file << ':'
+           << line << ": " << text << '\n';
+}
+
+static std::string environment(const char *name) {
+  if (const char *value = std::getenv(name))
+    return value;
+  return {};
+}
+
+/// Runs a command with the given arguments and reports failure to the user.
+static int runCommand(StringRef program, ArrayRef<StringRef> arguments,
+                      StringRef what, raw_ostream &errors) {
+  if (program.empty()) {
+    errors << "veryveri: no " << what << " was configured\n";
+    return 2;
+  }
+  // ExecuteAndWait takes the argv[0] first; the caller passes only the
+  // operands so both the configured path and its arguments stay explicit.
+  SmallVector<StringRef> argv;
+  argv.push_back(program);
+  argv.append(arguments.begin(), arguments.end());
+
+  std::string message;
+  int exitCode = sys::ExecuteAndWait(program, argv, std::nullopt, {}, 0, 0,
+                                     &message);
+  if (exitCode < 0) {
+    errors << "veryveri: " << what << " could not be started: " << message
+           << '\n';
+    return 2;
+  }
+  return exitCode;
+}
+
+int run(int argc, char **argv, const RunOptions &options) {
+  (void)argc;
+  (void)argv;
+
+  // A caller may capture the report; otherwise it goes to the usual streams.
+  std::unique_ptr<raw_os_ostream> captured;
+  raw_ostream *outStream = &outs();
+  if (options.out) {
+    captured = std::make_unique<raw_os_ostream>(*options.out);
+    outStream = captured.get();
+  }
+  raw_ostream &out = *outStream;
+  raw_ostream &errors = *outStream;
+
+  const std::vector<PropertyRegistration> &registrations =
+      Registry::instance().registrations();
+  if (registrations.empty()) {
+    errors << "veryveri: no verification properties were registered\n";
+    return 2;
+  }
+
+  std::string reportDir = options.reportDir;
+  sys::fs::create_directories(reportDir);
+
+  std::string modulePath = options.modulePath;
+  if (modulePath.empty())
+    modulePath = reportDir + "/module.mlir";
+
+  // 1. Lower the registered translation units to the shared IR.
+  std::string frontend = options.frontendCommand.empty()
+                             ? environment("VERYVERI_FRONTEND")
+                             : options.frontendCommand;
+  if (!frontend.empty()) {
+    std::set<std::string> files;
+    for (const PropertyRegistration &registration : registrations)
+      files.insert(registration.file);
+
+    SmallVector<std::string> storage;
+    storage.push_back("--compile-db");
+    storage.push_back(options.compileDb);
+    storage.push_back("--out");
+    storage.push_back(modulePath);
+    for (const std::string &file : files) {
+      storage.push_back("--source");
+      storage.push_back(file);
+    }
+    SmallVector<StringRef> arguments;
+    for (const std::string &argument : storage)
+      arguments.push_back(argument);
+
+    int status = runCommand(frontend, arguments, "frontend", errors);
+    if (status != 0) {
+      errors << "veryveri: the frontend did not produce the shared IR\n";
+      return 2;
+    }
+  } else if (!sys::fs::exists(modulePath)) {
+    errors << "veryveri: no frontend was configured and " << modulePath
+           << " does not exist\n";
+    return 2;
+  }
+
+  // 2. Check every claim in that IR.
+  std::string verify = options.verifyCommand.empty()
+                           ? environment("VERYVERI_VERIFY")
+                           : options.verifyCommand;
+  {
+    SmallVector<StringRef> arguments;
+    arguments.push_back(modulePath);
+    arguments.push_back("--out");
+    arguments.push_back(reportDir);
+    int status = runCommand(verify, arguments, "verification driver", errors);
+    // The driver returns 1 for failed claims and 2 for a broken run; both are
+    // reported to the caller, but only 2 means the run never happened.
+    if (status == 2)
+      return 2;
+  }
+
+  // 3. Present the report, one line per claim, in registration order.
+  std::string reportPath = reportDir + "/report.json";
+  auto buffer = MemoryBuffer::getFile(reportPath);
+  if (!buffer) {
+    errors << "veryveri: the verification driver wrote no report at "
+           << reportPath << '\n';
+    return 2;
+  }
+  auto parsed = json::parse((*buffer)->getBuffer());
+  if (!parsed) {
+    errors << "veryveri: the report is not valid JSON\n";
+    return 2;
+  }
+  auto *object = parsed->getAsObject();
+  auto *claims = object ? object->getArray("claims") : nullptr;
+  if (!claims) {
+    errors << "veryveri: the report has no claims\n";
+    return 2;
+  }
+
+  bool failed = false;
+  for (const json::Value &claim : *claims) {
+    auto *entry = claim.getAsObject();
+    if (!entry)
+      continue;
+    StringRef policy = entry->getString("policy_result").value_or("unknown");
+    bool passed = policy == "satisfied" || policy == "accepted_with_downgrade" ||
+                  policy == "unsafe";
+    failed |= !passed;
+
+    out << (passed ? "[  PASSED  ] " : "[  FAILED  ] ")
+        << entry->getString("claim_id").value_or("(unnamed claim)") << "  "
+        << policy;
+    if (auto target = entry->getString("target_level"))
+      out << "  target=" << *target;
+    if (auto effective = entry->getString("effective_level"))
+      out << "  effective=" << *effective;
+    out << '\n';
+
+    if (auto *obligations = entry->getArray("obligations"))
+      for (const json::Value &obligation : *obligations)
+        if (auto text = obligation.getAsString())
+          out << "           remaining: " << *text << '\n';
+    if (auto counterexample = entry->getString("counterexample");
+        counterexample && !counterexample->empty())
+      out << "           counterexample: " << *counterexample << '\n';
+  }
+
+  return failed ? 1 : 0;
+}
+
+int run(int argc, char **argv) { return run(argc, argv, RunOptions{}); }
+
+} // namespace veryveri

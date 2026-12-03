@@ -17,3 +17,8 @@ add_test(NAME vv-protocol COMMAND vv-protocol-test)
 add_executable(vv-evidence-test unit/evidence-test.cpp)
 target_link_libraries(vv-evidence-test PRIVATE VeryVeriEvidence)
 add_test(NAME vv-evidence COMMAND vv-evidence-test)
+
+# The C++ entry maps judgments onto a test program's exit code and streams.
+add_executable(vv-library-test unit/library-test.cpp)
+target_link_libraries(vv-library-test PRIVATE VeryVeriTestLib)
+add_test(NAME vv-library COMMAND vv-library-test)

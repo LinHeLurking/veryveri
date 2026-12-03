@@ -35,6 +35,7 @@ set(VERYVERI_LLVM_VERSION "${LLVM_PACKAGE_VERSION}")
 message(STATUS "VeryVeri: building against LLVM ${VERYVERI_LLVM_VERSION}")
 
 add_subdirectory(core)
+add_subdirectory(lib)
 add_subdirectory(tools)
 
 option(VERYVERI_BUILD_TESTS "Build VeryVeri native tests" ON)
