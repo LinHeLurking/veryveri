@@ -86,7 +86,12 @@ def _verify_report(
     goals = tuple(
         goal.claim_id for model in extraction.models for goal in model.goals
     )
-    key = (_file_key(path), properties + goals, tuple(command))
+    contracts = tuple(
+        function.claim_id(index)
+        for function in extraction.functions
+        for index in range(1, len(function.ensures) + 1)
+    )
+    key = (_file_key(path), properties + goals + contracts, tuple(command))
     cached = _report_cache.get(key)
     if cached is None:
         cached = protocol.run_verify(
@@ -220,6 +225,24 @@ class PropertyFile(pytest.File):
                     source_loc=goal.loc,
                     gaps=model_gaps,
                 )
+        # Clauses of analysed production functions (source contracts) are
+        # claims of their own: one item per `vv.ensure`, named after the
+        # function and the clause position the core uses in the claim id.
+        for function in extraction.functions:
+            function_gaps = tuple(extraction.gaps_for(function.symbol))
+            for index, site in enumerate(function.ensures, start=1):
+                name = f"{function.symbol}.ensure{index}"
+                while name in used:
+                    name += "_"
+                used.add(name)
+                yield ContractItem.from_parent(
+                    self,
+                    name=name,
+                    function_symbol=function.symbol,
+                    claim_id=function.claim_id(index),
+                    source_loc=site,
+                    gaps=function_gaps,
+                )
 
 
 class ExtractionFailure(pytest.Item):
@@ -351,6 +374,53 @@ class ModelItem(pytest.Item):
 
     def reportinfo(self):
         return self.path, max(self.source_loc.line - 1, 0), f"model goal {self.goal.name}"
+
+
+class ContractItem(pytest.Item):
+    """One `ensure` clause of an analysed production function."""
+
+    def __init__(
+        self,
+        *,
+        function_symbol: str,
+        claim_id: str,
+        source_loc: Loc,
+        gaps: tuple[Gap, ...],
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.function_symbol = function_symbol
+        self.claim_id = claim_id
+        self.source_loc = source_loc
+        self.gaps = gaps
+
+    @property
+    def subject(self) -> str:
+        return (
+            f"VeryVeri contract clause of {self.function_symbol!r} at "
+            f"{self.source_loc.file}:{self.source_loc.line}:{self.source_loc.column}; "
+            f"claim {self.claim_id}"
+        )
+
+    def runtest(self) -> None:
+        report = _run_report(self)
+        if report.tool_error:
+            pytest.fail(
+                f"VeryVeri checker did not produce a result for {self.subject}:\n"
+                f"{report.tool_error}",
+                pytrace=False,
+            )
+        verdict = report.claims.get(self.claim_id)
+        if verdict is None:
+            known = ", ".join(sorted(report.claims)) or "nothing"
+            pytest.fail(
+                f"VeryVeri checker returned no claim for {self.subject}; got: {known}",
+                pytrace=False,
+            )
+        _check_verdict(self, verdict, report, self.subject, self.gaps)
+
+    def reportinfo(self):
+        return self.path, max(self.source_loc.line - 1, 0), f"contract {self.name}"
 
 
 class PropertyItem(pytest.Item):

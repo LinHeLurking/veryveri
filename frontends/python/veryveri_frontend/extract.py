@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,10 +56,20 @@ class FunctionInfo:
     symbol: str
     display: str
     loc: ir.Loc
+    #: One location per `vv.ensure` in emission order.  The core names claim N
+    #: of a function `<symbol>#ensureN`, so the list position is the claim index.
+    ensures: list[ir.Loc] = field(default_factory=list)
+
+    def claim_id(self, index: int) -> str:
+        return f'{self.symbol}#ensure{index}'
 
     def as_json(self) -> dict[str, object]:
         payload = {"symbol": self.symbol, "source": self.display}
         payload.update(self.loc.as_json())
+        payload["claims"] = [
+            {"claim_id": self.claim_id(index), **site.as_json()}
+            for index, site in enumerate(self.ensures, start=1)
+        ]
         return payload
 
 
@@ -274,6 +285,19 @@ def resolve_optimize(optimize: bool | None = None) -> bool:
     return sys.flags.optimize > 0
 
 
+_ENSURE_LINE = re.compile(r'^\s*vv\.ensure\s.*loc\("(.+)":(\d+):(\d+)\)\s*$')
+
+
+def _ensure_sites(rendered: str) -> list[ir.Loc]:
+    """Locations of the `vv.ensure` ops of one rendered function, in walk order."""
+    sites: list[ir.Loc] = []
+    for line in rendered.splitlines():
+        match = _ENSURE_LINE.match(line)
+        if match:
+            sites.append(ir.Loc(match.group(1), int(match.group(2)), int(match.group(3))))
+    return sites
+
+
 def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction:
     """Lower one ``*.verify.py`` file into the shared ``vv`` module."""
     project = symbols.Project(verify_path)
@@ -343,8 +367,16 @@ def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction
         )
         lowerer.bind_parameters(parameters)
         lowerer.run(function.node.body)
-        module_emitter.add(emitter.render())
-        functions.append(FunctionInfo(symbol=symbol, display=function.display_name, loc=function.loc))
+        rendered = emitter.render()
+        module_emitter.add(rendered)
+        functions.append(
+            FunctionInfo(
+                symbol=symbol,
+                display=function.display_name,
+                loc=function.loc,
+                ensures=_ensure_sites(rendered),
+            )
+        )
 
     properties: list[PropertyInfo] = []
     for node in verify.tree.body:

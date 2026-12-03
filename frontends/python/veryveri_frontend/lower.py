@@ -159,6 +159,8 @@ class Lowerer:
         #: An exit guard is only an exit guard immediately before the return,
         #: but the `vv.ensure` it establishes must be emitted *before* it.
         self._pending_exit_guard: tuple[Value, ir.Loc, str] | None = None
+        #: `ensure ... on reject` clauses are emitted once, on the rejection path.
+        self._reject_emitted = False
         #: A trusted scope around the function body; the `return` stays outside
         #: the region because a function terminator cannot be nested.
         self.trust = trust
@@ -420,7 +422,8 @@ class Lowerer:
         assert self.contract is not None
         for clause in self.contract.requires:
             condition = self.as_bool(self.expr_cached(clause.expression), clause.loc)
-            self.emitter.emit_op(f"vv.require {condition.ssa} {clause.loc.mlir()}")
+            marker = " {on_reject}" if clause.on_reject else ""
+            self.emitter.emit_op(f"vv.require {condition.ssa}{marker} {clause.loc.mlir()}")
 
     def _emit_contract_ensures(
         self, value: Value, loc: ir.Loc, emit_guard: bool
@@ -434,6 +437,9 @@ class Lowerer:
         """
         assert self.contract is not None
         del loc
+        # A contract that names a rejection but whose body never rejects still
+        # gets the clause: the backend then reports "no rejection path".
+        self._emit_reject_ensures()
         pending = self._pending_exit_guard
         for clause in self.contract.ensures:
             if clause.on not in ("return", "exit"):
@@ -450,6 +456,19 @@ class Lowerer:
             self.emitter.emit_op(f"{payload} {clause_loc.mlir()}")
         if emit_guard:
             self._flush_exit_guard()
+
+    def _emit_reject_ensures(self) -> None:
+        """Emit each `ensure ... on reject` clause once, at the rejection path."""
+        if self.contract is None or self._reject_emitted:
+            return
+        self._reject_emitted = True
+        for clause in self.contract.ensures:
+            if clause.on != "reject":
+                continue
+            condition = self.as_bool(self.expr_cached(clause.expression), clause.loc)
+            self.emitter.emit_op(
+                f'vv.ensure {condition.ssa} {{on = "reject"}} {clause.loc.mlir()}'
+            )
 
     def _flush_exit_guard(self) -> None:
         pending = self._pending_exit_guard
@@ -589,6 +608,8 @@ class Lowerer:
             self._pending_exit_guard = (condition, loc, failure)
         else:
             self._emit_guard(condition, "entry", failure, loc)
+            if failure == "reject":
+                self._emit_reject_ensures()
         return True
 
     def _guard_condition(self, node: ast.expr, loc: ir.Loc) -> Value:

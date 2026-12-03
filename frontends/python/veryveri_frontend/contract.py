@@ -34,6 +34,8 @@ class Clause:
     expression: ast.expr
     loc: ir.Loc
     on: str = "return"  # "return", "exit" or "reject" for ensures
+    #: `require ... else reject`: normal return is forbidden when it fails.
+    on_reject: bool = False
 
 
 @dataclass
@@ -57,7 +59,7 @@ class Contract:
         )
 
 
-_REQUIRE = re.compile(r"^\s*require\s+(.+?)\s*$")
+_REQUIRE = re.compile(r"^\s*require\s+(.+?)(?:\s+else\s+(reject))?\s*$")
 _ENSURE = re.compile(r"^\s*ensure\s+(.+?)(?:\s+on\s+(reject|exit|return))?\s*$")
 _VERIFY = re.compile(r"^\s*verify:\s*(\S+)\s*$")
 _REASON = re.compile(r"^\s*reason:\s*(.+?)\s*$")
@@ -132,7 +134,11 @@ def _parse_lines(
             expression = _expression(require.group(1), line_number, function)
             if expression is not None:
                 contract.requires.append(
-                    Clause(expression, ir.Loc(function.module.display, line_number, 1))
+                    Clause(
+                        expression,
+                        ir.Loc(function.module.display, line_number, 1),
+                        on_reject=bool(require.group(2)),
+                    )
                 )
             continue
     return None if contract.empty else contract
