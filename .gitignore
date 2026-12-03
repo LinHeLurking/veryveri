@@ -16,3 +16,7 @@ __pycache__/
 # Native core build tree
 /build/
 /build-*/
+
+# Python build metadata
+*.egg-info/
+__pycache__/
