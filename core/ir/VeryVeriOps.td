@@ -189,6 +189,24 @@ def VeryVeri_OldOp : VeryVeri_PureOp<"old"> {
   let hasVerifier = 1;
 }
 
+def VeryVeri_GuardOp : VeryVeri_PureOp<"guard"> {
+  let summary = "Executed source check that refuses to continue or return";
+  let description = [{
+    A guard is code, not a declaration: it is the `if (!P) throw`, the `assert P`
+    or the `if (!P) return reject` the source actually runs.  `runtime_checked`
+    evidence is exactly the static confirmation that such a guard exists, sits
+    on every supported path, and implies the clause it is credited for.
+
+    `failure` records what the guard does when the condition does not hold.  A
+    guard that only logs does not refuse anything, so it can never be credited;
+    recording the behaviour is what lets the analysis say that instead of
+    silently accepting an assertion that does not protect anything.
+  }];
+  let arguments = (ins I1:$condition, StrAttr:$kind, StrAttr:$failure);
+  let assemblyFormat = "$condition attr-dict";
+  let hasVerifier = 1;
+}
+
 def VeryVeri_AssumeOp : VeryVeri_Op<"assume", [RecursiveMemoryEffects]> {
   let summary = "Assumption supplied by a local annotation";
   let arguments = (ins I1:$condition, StrAttr:$reason);

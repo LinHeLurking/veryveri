@@ -325,6 +325,22 @@ LogicalResult SnapshotOp::verify() {
 // Models
 //===----------------------------------------------------------------------===//
 
+LogicalResult GuardOp::verify() {
+  StringRef kind = getKind();
+  if (kind != "entry" && kind != "exit")
+    return emitOpError() << "expects kind \"entry\" or \"exit\", got \"" << kind
+                         << "\"";
+  StringRef failure = getFailure();
+  // Only a guard that refuses to continue can carry a clause.  Anything else
+  // is recorded as a gap by the analysis, never silently accepted here.
+  if (failure != "raise" && failure != "reject" && failure != "abort" &&
+      failure != "log")
+    return emitOpError() << "expects failure \"raise\", \"reject\", "
+                            "\"abort\" or \"log\", got \""
+                         << failure << "\"";
+  return success();
+}
+
 LogicalResult OperationOp::verify() {
   StringRef kind = getKind();
   if (kind != "operation" && kind != "environment")

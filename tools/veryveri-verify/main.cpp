@@ -9,6 +9,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "core/analysis/Guards.h"
 #include "core/evidence/Evidence.h"
 #include "core/ir/VeryVeriDialect.h"
 #include "core/ir/VeryVeriOps.h"
@@ -309,6 +310,79 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
   return claims;
 }
 
+/// Builds `runtime_checked` evidence for one clause from the guards the source
+/// actually executes.
+///
+/// The level is claimed for a clause only when that clause's own guard is
+/// confirmed, every entry clause is confirmed, and the function has no
+/// unmodelled construct on any path.  Anything else becomes the claim's
+/// remaining obligation.
+static BackendResult analyzeRuntimeGuards(ModuleOp module, const Claim &claim) {
+  BackendResult result;
+  result.claimId = claim.id;
+  result.kind = ResultKind::Unknown;
+  result.level = Level::None;
+  result.checker = {"guard-analysis", "1"};
+
+  auto function = module.lookupSymbol<FuncOp>(claim.function);
+  if (!function || function.isExternal()) {
+    result.errors.push_back("the analysed function is not in the module");
+    return result;
+  }
+
+  analysis::GuardResult guards = analysis::analyzeGuards(function);
+  result.completion = guards.confirmed ? "complete" : "guards not confirmed";
+
+  for (const std::string &gap : guards.gaps)
+    result.coverageGaps.push_back("path not analysed: " + gap);
+
+  bool ownConfirmed = false;
+  bool entryConfirmed = true;
+  for (const analysis::GuardFinding &finding : guards.findings) {
+    bool isOwnClause =
+        finding.kind == "exit" &&
+        finding.location.startLine == claim.origin.startLine &&
+        finding.location.startColumn == claim.origin.startColumn;
+    if (isOwnClause)
+      ownConfirmed = finding.verdict == analysis::GuardVerdict::Confirmed;
+    if (finding.kind == "entry" &&
+        finding.verdict != analysis::GuardVerdict::Confirmed)
+      entryConfirmed = false;
+
+    if (finding.verdict == analysis::GuardVerdict::Confirmed)
+      continue;
+    Obligation obligation;
+    obligation.what = (finding.kind == "entry" ? "entry clause: "
+                                               : "exit clause: ") +
+                      (finding.clause.empty() ? finding.reason
+                                              : finding.clause);
+    obligation.reason =
+        std::string(analysis::toString(finding.verdict)) + " — " +
+        finding.reason;
+    if (!finding.location.file.empty())
+      obligation.locations.push_back(finding.location);
+    result.obligations.push_back(std::move(obligation));
+  }
+
+  if (ownConfirmed && entryConfirmed && guards.gaps.empty()) {
+    result.kind = ResultKind::RuntimeChecked;
+    result.level = Level::RuntimeChecked;
+    result.scope = claim.domain.empty()
+                       ? "supported paths of " + claim.function
+                       : claim.domain;
+    result.completion =
+        "guards confirmed on every supported path; failures refuse the value";
+    return result;
+  }
+
+  if (result.obligations.empty() &&
+      result.errors.empty()) {
+    result.obligations.push_back(
+        Obligation{"clause guard", {}, "no guard protects this clause"});
+  }
+  return result;
+}
+
 /// Runs one backend process.  A missing or failing checker is a tool error:
 /// it says nothing about the program and must never be reported as `unknown`.
 /// Selects the checker for a task.  A logic obligation and a finite-state
@@ -562,7 +636,11 @@ int run() {
   std::vector<ClaimOutcome> outcomes;
   std::vector<Evidence> evidence;
   for (const Claim &claim : claims) {
-    BackendResult result = runBackend(claim, inputModule, outputPath);
+    // `runtime_checked` is evidence from the source itself, not from a solver:
+    // the analysis confirms the guards the code executes.
+    BackendResult result = claim.target == Level::RuntimeChecked
+                               ? analyzeRuntimeGuards(*module, claim)
+                               : runBackend(claim, inputModule, outputPath);
 
     GateInput input;
     input.target = claim.target;

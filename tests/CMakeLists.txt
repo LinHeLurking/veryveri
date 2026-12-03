@@ -74,3 +74,12 @@ if(TARGET veryveri-cc AND TARGET veryveri-lean AND TARGET veryveri-verify)
     set_tests_properties(vv-install-python PROPERTIES TIMEOUT 900)
   endif()
 endif()
+
+# Guard analysis: what makes a source check count as runtime_checked evidence.
+add_executable(vv-guards-test unit/guards-test.cpp)
+target_link_libraries(vv-guards-test PRIVATE VeryVeriAnalysis MLIRParser MLIRFuncDialect MLIRArithDialect MLIRControlFlowDialect MLIRSCFDialect)
+add_test(NAME vv-guards COMMAND vv-guards-test)
+
+# runtime_checked: the source's own guards, confirmed or refused.
+add_test(NAME vv-runtime-checked
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
