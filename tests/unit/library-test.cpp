@@ -64,6 +64,14 @@ static std::string detailedReport() {
            "\"conditions\":[\"not (x > 0)\"],\"callees\":[\"A\",\"B\",\"D\"]}],"
            "\"assumptions\":[\"atomicity premise: one step per declared operation\"],"
            "\"risk_paths\":[\"native_bridge.py:84 — ensure normalized(result) (audit: pending)\"],"
+           "\"call_sites\":["
+           "{\"callee\":\"B\",\"line\":9,\"column\":11,"
+           "\"premises\":[\"amount >= 0\"],\"guarantees\":[\"result >= 0\"],"
+           "\"established\":true,\"reason\":\"\"},"
+           "{\"callee\":\"D\",\"line\":24,\"column\":13,"
+           "\"premises\":[\"amount >= 0\"],\"guarantees\":[],"
+           "\"established\":false,"
+           "\"reason\":\"the caller does not establish amount >= 0\"}],"
            "\"coverage_gaps\":[\"exit on rejection is not modelled\"],"
            "\"obligations\":[\"result >= 0\"]}]}";
 }
@@ -111,6 +119,11 @@ static void checkFailureDetail() {
   CHECK(text.find("assumes: atomicity premise") != std::string::npos);
   CHECK(text.find("trusts: native_bridge.py:84") != std::string::npos);
   CHECK(text.find("gap: exit on rejection is not modelled") != std::string::npos);
+  // Calls: what each one needed and what it promised.
+  CHECK(text.find("call B at line 9: premise established") != std::string::npos);
+  CHECK(text.find("guarantees: result >= 0") != std::string::npos);
+  CHECK(text.find("call D at line 24: premise not established") !=
+        std::string::npos);
 }
 
 static void checkPassingClaimStaysShortUnlessVerbose() {

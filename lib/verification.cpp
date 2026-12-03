@@ -275,6 +275,26 @@ int run(int argc, char **argv, const RunOptions &options) {
               out << "             through: " << chain << '\n';
           }
         }
+      // What a call needed from the path that reached it: the callee's clause
+      // with the arguments substituted, and whether the caller established it.
+      if (auto *sites = entry->getArray("call_sites"))
+        for (const json::Value &site : *sites) {
+          auto *fact = site.getAsObject();
+          if (!fact)
+            continue;
+          out << "           call " << fact->getString("callee").value_or("?")
+              << " at line " << fact->getInteger("line").value_or(0) << ": ";
+          if (fact->getBoolean("established").value_or(false))
+            out << "premise established";
+          else
+            out << "premise not established: "
+                << fact->getString("reason").value_or("");
+          if (auto *guarantees = fact->getArray("guarantees"))
+            for (const json::Value &guarantee : *guarantees)
+              if (auto text = guarantee.getAsString())
+                out << "\n             guarantees: " << *text;
+          out << '\n';
+        }
       if (auto *assumptions = entry->getArray("assumptions"))
         for (const json::Value &assumption : *assumptions)
           if (auto text = assumption.getAsString())
