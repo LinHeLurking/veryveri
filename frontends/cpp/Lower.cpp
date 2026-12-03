@@ -249,7 +249,16 @@ private:
   // Environment
   //===--------------------------------------------------------------------===//
 
+  /// A record local declared without an initialiser (`Ledger updated;`): the
+  /// fields assigned so far.  The `vv.construct` is emitted when the record is
+  /// first used as a value, so a field that is written before it is read costs
+  /// nothing and one that is read first is an explicit gap.
+  struct PendingRecord {
+    std::map<std::string, Value> fields;
+  };
+
   void bind(const VarDecl *variable, Value value) {
+    pending_.erase(variable);
     env_[variable] = std::move(value);
     if (!variable->getName().empty())
       byName_[variable->getName()] = variable;
@@ -262,10 +271,21 @@ private:
     return Value();
   }
 
+  Value materialise(const VarDecl *variable, Loc loc);
+  void materialiseAll(Loc loc) {
+    std::vector<const VarDecl *> waiting;
+    for (const auto &entry : pending_)
+      waiting.push_back(entry.first);
+    for (const VarDecl *variable : waiting)
+      (void)materialise(variable, loc);
+  }
+
   /// Reads a value at a use site.  A captured snapshot is turned back into a
   /// value here (`vv.old`), not at the capture point, so the module shows where
   /// the clause observes the entry-time value (DESIGN §4.4).
   Value readValue(const VarDecl *variable, Loc loc) {
+    if (pending_.count(variable))
+      return materialise(variable, loc);
     Value value = lookup(variable);
     if (!value.valid() || value.snapshot.empty())
       return value;
@@ -413,6 +433,16 @@ private:
     if (target.isBool() && value.type.isInt()) {
       Value zero = intConstant(0, loc);
       return compareValues(value, zero, "ne", loc);
+    }
+    if (target.isInt() && value.type.isBool()) {
+      // `bool` promotes to `int` in C++ expressions (`flag == true` compares
+      // ints), so the conversion has to keep its meaning: false is 0, true is 1.
+      Value one = intConstant(1, loc);
+      Value zero = intConstant(0, loc);
+      std::string name = emitter_->ssa("arith.select " + value.ssa + ", " +
+                                       one.ssa + ", " + zero.ssa + " : " +
+                                       target.text + " " + loc.mlir());
+      return Value{name, target};
     }
     if (target.isString() && value.type.isString())
       return value;
@@ -571,6 +601,7 @@ private:
   Contract contract_;
   Value currentResult_;
   llvm::StringMap<Value> oldValues_;
+  llvm::DenseMap<const VarDecl *, PendingRecord> pending_;
   std::vector<std::string> domainNotes_;
   std::vector<std::string> dependencies_;
   std::vector<std::string> assumptions_;
@@ -646,6 +677,21 @@ void Lowerer::lowerVarDecl(VarDecl *variable) {
     recordGap(loc, "local `" + variable->getNameAsString() + "`: " + mapped.gap);
 
   Expr *initialiser = variable->getInit();
+  // A record local with no initialiser is not a value yet: each field gets its
+  // value when it is written, and reading one before writing it is a gap.
+  bool defaultConstructed = false;
+  if (const auto *construct_ = dyn_cast_or_null<CXXConstructExpr>(initialiser))
+    defaultConstructed = construct_->getNumArgs() == 0 &&
+                         construct_->getConstructor() &&
+                         !construct_->getConstructor()->isCopyOrMoveConstructor();
+  if (mapped.type.isRecord() && (!initialiser || defaultConstructed)) {
+    pending_[variable] = PendingRecord{};
+    Value placeholder{std::string(), mapped.type};
+    env_[variable] = placeholder;
+    if (!variable->getName().empty())
+      byName_[variable->getName()] = variable;
+    return;
+  }
   if (!initialiser) {
     // An uninitialised local has no value to model; the gap keeps a later read
     // from looking like a known value.
@@ -730,6 +776,7 @@ void Lowerer::lowerIf(IfStmt *branch) {
     return;
   }
 
+  materialiseAll(locOfStmt(branch));
   Value condition = asBool(expression(branch->getCond()), locOfExpr(branch->getCond()),
                            "`if` condition");
   std::string thenLabel = emitter_->label("then");
@@ -817,6 +864,35 @@ std::string Lowerer::branchOperands(const std::vector<const VarDecl *> &variable
   return "(" + values + " : " + types + ")";
 }
 
+Value Lowerer::materialise(const VarDecl *variable, Loc loc) {
+  auto pending = pending_.find(variable);
+  if (pending == pending_.end())
+    return lookup(variable);
+  Value base = lookup(variable);
+  std::vector<Value> values;
+  std::string fields;
+  for (const auto &entry : base.type.fields) {
+    if (!fields.empty())
+      fields += ", ";
+    fields += mlirString(entry.first);
+    auto assigned = pending->second.fields.find(entry.first);
+    if (assigned != pending->second.fields.end()) {
+      values.push_back(assigned->second);
+      continue;
+    }
+    values.push_back(gapValue(entry.second, loc,
+                              "field `" + entry.first + "` of `" +
+                                  variable->getNameAsString() +
+                                  "` is read before it is assigned"));
+  }
+  std::string name = emitter_->ssa(
+      "vv.construct(" + joinSSA(values) + ") {fields = [" + fields + "]} : " +
+      joinTypes(values) + " -> " + base.type.text + " " + loc.mlir());
+  Value record{name, base.type};
+  bind(variable, record);
+  return record;
+}
+
 void Lowerer::lowerBreak(BreakStmt *statement) {
   Loc loc = locOfStmt(statement);
   if (breakTargets_.empty()) {
@@ -840,6 +916,7 @@ void Lowerer::lowerSwitch(SwitchStmt *statement) {
     return;
   }
 
+  materialiseAll(loc);
   Value condition = expression(statement->getCond());
   if (!condition.valid() || !condition.type.isInt()) {
     lowerUnsupported(statement, "`switch` on a value the core does not model");
@@ -1163,6 +1240,23 @@ Value Lowerer::memberReference(MemberExpr *member, Loc loc) {
   if (member->isArrow())
     return gapValue(types_.map(member->getType()).type, loc,
                     "pointer member access");
+  // A record that is being built field by field: reading a field that has been
+  // written uses that value; reading one that has not materialises the record
+  // and reports the missing field.
+  if (auto *reference = dyn_cast<DeclRefExpr>(peel(member->getBase()))) {
+    if (const auto *variable = dyn_cast<VarDecl>(reference->getDecl())) {
+      auto pending = pending_.find(variable);
+      if (pending != pending_.end()) {
+        auto found = pending->second.fields.find(
+            dyn_cast<FieldDecl>(member->getMemberDecl())
+                ? dyn_cast<FieldDecl>(member->getMemberDecl())->getNameAsString()
+                : std::string());
+        if (found != pending->second.fields.end())
+          return found->second;
+        (void)materialise(variable, loc);
+      }
+    }
+  }
   Value base = expression(member->getBase());
   const auto *field = dyn_cast<FieldDecl>(member->getMemberDecl());
   if (!field)
@@ -1595,6 +1689,7 @@ Value Lowerer::assignment(Expr *lhs, Value value, Loc loc) {
 }
 
 Value Lowerer::assignToVariable(VarDecl *variable, Value value, Loc loc) {
+  pending_.erase(variable);
   MappedType mapped = types_.map(variable->getType());
   Value coerced = coerce(std::move(value), mapped.type, loc,
                          "assignment to `" + variable->getNameAsString() + "`");
@@ -1610,6 +1705,18 @@ Value Lowerer::assignToField(MemberExpr *member, Value value, Loc loc) {
     return gapValue(types_.map(member->getType()).type, loc,
                     "assignment to a field of a value that is not a local");
 
+  auto stillPending = pending_.find(variable);
+  if (stillPending != pending_.end()) {
+    Value base = lookup(variable);
+    const VVType *fieldType = base.type.fieldType(field->getName());
+    if (!fieldType)
+      return gapValue(types_.map(member->getType()).type, loc,
+                      "field `" + field->getNameAsString() +
+                          "` is not part of the record");
+    Value coerced = coerce(value, *fieldType, loc, "field `" + field->getNameAsString() + "`");
+    stillPending->second.fields[field->getNameAsString()] = coerced;
+    return coerced;
+  }
   Value base = expression(member->getBase());
   if (!base.valid() || !base.type.isRecord())
     return gapValue(types_.map(member->getType()).type, loc,
@@ -2206,15 +2313,14 @@ TypeMapper &ModuleBuilder::typesFor(ASTContext &context) {
   return *unitTypes_.back();
 }
 
-const FunctionDecl *
-ModuleBuilder::definitionFor(const FunctionDecl *callee) const {
+const FunctionDecl *ModuleBuilder::definitionFor(const FunctionDecl *callee) {
   if (!callee)
     return nullptr;
   if (callee->doesThisDeclarationHaveABody())
     return callee;
   if (const FunctionDecl *definition = callee->getDefinition())
     return definition;
-  std::string qualified = callee->getQualifiedNameAsString();
+  const std::string qualified = callee->getQualifiedNameAsString();
   for (const DefinitionIndex *index : unitIndexes_) {
     if (!index)
       continue;
@@ -2222,6 +2328,11 @@ ModuleBuilder::definitionFor(const FunctionDecl *callee) const {
     if (found != index->end())
       return found->second;
   }
+  // The definition lives in another translation unit: the lookup parses the
+  // source the compilation database names and registers it, so the callee is
+  // lowered into this module instead of becoming an opaque call.
+  if (lookup_)
+    return lookup_(qualified);
   return nullptr;
 }
 
@@ -2240,9 +2351,17 @@ std::string ModuleBuilder::symbolFor(const FunctionDecl *definition) {
   auto found = symbols_.find(definition);
   if (found != symbols_.end())
     return found->second;
-  std::string symbol =
-      uniqueSymbol(sanitizeSymbol(definition->getQualifiedNameAsString()));
+  // One definition per symbol: the same function seen through a declaration in
+  // one translation unit and the definition in another keeps one symbol.
+  const std::string qualified = definition->getQualifiedNameAsString();
+  auto byName = symbolsByName_.find(qualified);
+  if (byName != symbolsByName_.end()) {
+    symbols_[definition] = byName->getValue();
+    return byName->getValue();
+  }
+  std::string symbol = uniqueSymbol(sanitizeSymbol(qualified));
   symbols_[definition] = symbol;
+  symbolsByName_[qualified] = symbol;
   return symbol;
 }
 
@@ -2254,9 +2373,17 @@ std::string ModuleBuilder::request(const FunctionDecl *definition) {
   std::string symbol = symbolFor(definition);
   if (lowered_.lookup(definition))
     return symbol;
+  const std::string qualified = definition->getQualifiedNameAsString();
+  if (loweredByName_.lookup(qualified)) {
+    // Already lowered from another translation unit's copy of the definition.
+    lowered_[definition] = true;
+    return symbol;
+  }
   // Marked before lowering so recursion produces a `vv.call` to the symbol
-  // being defined rather than descending forever.
+  // being defined rather than descending forever, and mutual recursion between
+  // two translation units terminates the same way.
   lowered_[definition] = true;
+  loweredByName_[qualified] = true;
 
   Lowerer lowerer(*this, definition->getASTContext(),
                   typesFor(definition->getASTContext()), definition, symbol,
@@ -2270,6 +2397,7 @@ std::string ModuleBuilder::lowerProperty(const PropertyInfo &property) {
   std::string symbol = uniqueSymbol(sanitizeSymbol(property.name));
   symbols_[function] = symbol;
   lowered_[function] = true;
+  loweredByName_[function->getQualifiedNameAsString()] = true;
   Lowerer lowerer(*this, *property.context, typesFor(*property.context), function,
                   symbol, /*isProperty=*/true);
   addFunction(lowerer.lower());

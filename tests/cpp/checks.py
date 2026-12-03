@@ -441,6 +441,51 @@ def check_switch(frontend: Frontend) -> list[str]:
 
 
 #===-----------------------------------------------------------------------===#
+# Case: production code in a separate translation unit
+#===-----------------------------------------------------------------------===#
+
+
+def check_separate(frontend: Frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile("separate/ledger.verify.cpp")
+
+    # The verification file only sees the header; the definition has to come
+    # from the other source the compilation database lists.
+    verify_body = function_body(module, "withdraw_debits_the_ledger")
+    require_in("vv.call @withdraw_ledger(", verify_body, "the resolved call")
+    require("vv.opaque_call" not in module,
+            "the callee became an opaque call instead of being lowered")
+    require("unmodelled" not in stderr, f"the frontend reported a gap: {stderr}")
+
+    callee = function_body(module, "withdraw_ledger")
+    require("ledger.cpp\":10" in callee or "ledger.cpp\":8" in callee,
+            "the callee's body is not located in ledger.cpp")
+    # `Ledger updated;` is built field by field, so nothing is left unassigned.
+    require_in("vv.construct(", callee, "the record built from its fields")
+    require("read before it is assigned" not in callee,
+            "a field of the returned record was read before it was assigned")
+
+    ensures = ensure_ops(module)
+    require(len(ensures) == 2, f"expected two clauses, found {len(ensures)}")
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+
+    # Escape hatch: `--no-follow` keeps the old behaviour, and says why.
+    unfollowed, unfollowed_stderr = frontend.compile(
+        "separate/ledger.verify.cpp",
+        extra=["--no-follow"],
+        out=os.path.join(frontend.work, "module-no-follow.mlir"))
+    require_in('vv.opaque_call "withdraw_ledger"', unfollowed,
+               "the traceable opaque call without --no-follow")
+    require_in("outside the analysed slice", unfollowed_stderr,
+               "the gap that explains the opaque call")
+    frontend.opt_module(os.path.join(frontend.work, "module-no-follow.mlir"))
+
+    notes.append("--no-follow keeps the call opaque and says which call it is")
+    return notes
+
+
+#===-----------------------------------------------------------------------===#
 # Case: compilation database fallback
 #===-----------------------------------------------------------------------===#
 
@@ -462,6 +507,7 @@ def check_fallback(frontend: Frontend) -> list[str]:
 CHECKS = {
     "withdraw": check_withdraw,
     "switch": check_switch,
+    "separate": check_separate,
     "composition": check_composition,
     "unsupported": check_unsupported,
     "overflow": check_overflow,

@@ -30,6 +30,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringMap.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -64,7 +65,18 @@ public:
 
   /// Definition of `callee` inside the analysed slice, or null when the callee
   /// is a third-party or library function.
-  const clang::FunctionDecl *definitionFor(const clang::FunctionDecl *callee) const;
+  ///
+  /// When the definition is not visible in the caller's translation unit the
+  /// builder asks `lookup_`, which parses the source the compilation database
+  /// names and registers it here, so a project laid out as the usual
+  /// "header + separate .cpp" is analysed as one module.
+  const clang::FunctionDecl *definitionFor(const clang::FunctionDecl *callee);
+
+  /// Installs the cross-translation-unit definition lookup.
+  using DefinitionLookup =
+      std::function<const clang::FunctionDecl *(llvm::StringRef qualifiedName)>;
+  void setLookup(DefinitionLookup lookup) { lookup_ = std::move(lookup); }
+  bool hasLookup() const { return static_cast<bool>(lookup_); }
 
   /// Lowers a definition once and returns its symbol.
   std::string request(const clang::FunctionDecl *definition);
@@ -97,6 +109,11 @@ private:
   llvm::DenseMap<const clang::FunctionDecl *, bool> lowered_;
   llvm::StringMap<unsigned> symbolCounts_;
   std::vector<std::string> functions_;
+  DefinitionLookup lookup_;
+  /// Qualified name -> symbol, so a function that is reachable from two
+  /// translation units is lowered once.
+  llvm::StringMap<std::string> symbolsByName_;
+  llvm::StringMap<bool> loweredByName_;
   std::vector<Gap> gaps_;
   std::vector<std::string> assumptions_;
   std::vector<std::string> warnings_;

@@ -15,6 +15,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CompileDatabase.h"
+#include "Follow.h"
 #include "Lower.h"
 #include "Properties.h"
 #include "Types.h"
@@ -51,6 +52,16 @@ cl::opt<std::string> outputPath("out", cl::desc("output module (.mlir)"),
                                 cl::init(""), cl::cat(frontendCategory));
 cl::opt<bool> verbose("verbose", cl::desc("print every resolved property and gap"),
                       cl::init(false), cl::cat(frontendCategory));
+cl::opt<bool> followCallees(
+    "follow-callees",
+    cl::desc("look up callees the current translation unit does not define in "
+             "the other sources of the compilation database (default: on)"),
+    cl::init(true), cl::cat(frontendCategory));
+cl::opt<bool> noFollow(
+    "no-follow",
+    cl::desc("do not look for callees in other sources of the compilation "
+             "database; a call whose body is not visible becomes an opaque call"),
+    cl::init(false), cl::cat(frontendCategory));
 cl::opt<std::string> clangResourceDir(
     "clang-resource-dir",
     cl::desc("clang's resource directory (builtin headers); detected from the "
@@ -196,6 +207,27 @@ int main(int argc, char **argv) {
     ++unitIndex;
   }
 
+  // A project keeps its production code in other translation units than the
+  // verification file, so a call whose body is not visible here is looked up in
+  // the rest of the compilation database before it becomes an opaque call.
+  std::unique_ptr<DatabaseFollower> follower;
+  if (followCallees && !noFollow) {
+    std::string databaseDirectory;
+    {
+      llvm::SmallString<256> absolute(compileDbPath);
+      sys::fs::make_absolute(absolute);
+      databaseDirectory = sys::path::parent_path(absolute).str();
+    }
+    std::vector<std::string> alreadyParsed;
+    for (const std::string &source : sources)
+      alreadyParsed.push_back(source);
+    follower = std::make_unique<DatabaseFollower>(*database, databaseDirectory,
+                                                  resourceDirectory, builder,
+                                                  alreadyParsed);
+    DatabaseFollower *raw = follower.get();
+    builder.setLookup([raw](llvm::StringRef name) { return raw->find(name); });
+  }
+
   // Syntax and type errors are reported by clang; they do not abort the
   // lowering, because a property that still parses keeps its claims visible.
   size_t properties = 0;
@@ -243,6 +275,10 @@ int main(int argc, char **argv) {
     errs() << "veryveri-cc: warning: " << failedFiles
            << " translation unit(s) reported errors; the module covers what "
               "parsed\n";
+
+  if (verbose && follower)
+    for (const std::string &file : follower->parsedFiles())
+      errs() << "veryveri-cc: followed " << file << "\n";
 
   if (verbose)
     errs() << "veryveri-cc: " << properties << " propert"

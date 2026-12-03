@@ -17,6 +17,17 @@ $ veryveri-verify build/ledger.mlir --out report
 Options: `--compile-db` (default `compile_commands.json`), `--source` (repeatable),
 `--out`, `--verbose`, `--clang-resource-dir`.
 
+**Callees in other translation units.** A project keeps its production code in
+other `.cpp` files than the verification file. When a call's body is not visible
+in the translation unit being analysed, the frontend looks the symbol up in the
+sources the compilation database lists, parses the one that defines it with its
+own recorded arguments, and lowers that definition into the same module — one
+`func.func` per symbol, lowered once even when two translation units can reach
+it, and `vv.call` at the call site instead of `vv.opaque_call`. A source that
+only declares the symbol, a definition that never turns up, and mutual recursion
+all stay explicit: the call is opaque and the gap is located. `--no-follow`
+turns the lookup off (the call then stays opaque on purpose).
+
 A source the compilation database does not list is still parsed: the frontend
 reuses the include paths and language level of a recorded command, adds the
 source's own directory, and prints a warning saying so. clang's builtin headers
@@ -59,6 +70,8 @@ long credit(long amount) { return amount + 1; }
 | `char`/`short`/`int`/`long`/`long long` (signed) | `!vv.int` + a signed-overflow domain obligation |
 | `std::string`, `std::string_view` | `!vv.string` |
 | a struct/class of supported fields, no bases | `!vv.record<...>` (a value: writing a field rebuilds the record) |
+| `T x;` on a record type | built from the fields actually assigned; a field read before it is written is a gap |
+| `bool` in an arithmetic/comparison context | `arith.select` onto `!vv.int` (C++ promotes `bool` to `int`) |
 | `enum` | `!vv.int` (its enumerators are constants) |
 | `+ - * / %`, comparisons, `&&`, `||`, `!`, `?:`, `=`/`+=`/… | `vv.add/sub/mul/div/rem`, `vv.cmp` with keyword predicates, `scf.if` for value joins |
 | `if`/`return` | `cf.cond_br`/`cf.br` with joined variables as block arguments |

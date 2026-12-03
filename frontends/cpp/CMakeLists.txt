@@ -17,6 +17,7 @@ find_package(Clang REQUIRED CONFIG)
 add_executable(veryveri-cc
   CompileDatabase.cpp
   Contract.cpp
+  Follow.cpp
   Emitter.cpp
   Lower.cpp
   Properties.cpp
