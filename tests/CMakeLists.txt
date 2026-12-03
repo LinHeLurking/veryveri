@@ -104,3 +104,12 @@ add_test(NAME vv-declaration
 # A downgrade accumulates along the dependency chain.
 add_test(NAME vv-dependencies
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/dependency-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# A property that branches: one claim per branch, each with its own verdict.
+if(TARGET veryveri-cc AND TARGET veryveri-lean AND TARGET veryveri-verify)
+  add_test(NAME vv-branches
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/branch-check.sh
+            $<TARGET_FILE:veryveri-cc> $<TARGET_FILE:veryveri-verify>
+            $<TARGET_FILE:veryveri-lean>)
+  set_tests_properties(vv-branches PROPERTIES TIMEOUT 600)
+endif()
