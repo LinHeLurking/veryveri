@@ -161,3 +161,23 @@ def _expression(text: str, line: int, function: symbols.Function) -> ast.expr | 
     # line they came from; every emitted op then points at the real file.
     ast.increment_lineno(expression, line - 1)
     return expression
+
+
+def old_arguments(contract: Contract) -> list[ast.expr]:
+    """Distinct `old(<expr>)` arguments a contract clause captures at entry."""
+    arguments: list[ast.expr] = []
+    seen: set[str] = set()
+    for clause in [*contract.requires, *contract.ensures]:
+        for node in ast.walk(clause.expression):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "old"
+                and len(node.args) == 1
+                and not node.keywords
+            ):
+                key = ast.dump(node.args[0])
+                if key not in seen:
+                    seen.add(key)
+                    arguments.append(node.args[0])
+    return arguments

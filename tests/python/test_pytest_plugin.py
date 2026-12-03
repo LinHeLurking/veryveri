@@ -270,9 +270,11 @@ def test_plugin_reports_each_property_and_leaves_ordinary_tests_alone():
         assert "check_props.verify.py::violated_spec FAILED" in output
         assert "check_props.verify.py::unknown_spec FAILED" in output
         assert "check_props.verify.py::broken_spec FAILED" in output
-        # A property with no ensure produced no claim: reported, not skipped.
-        assert "no_claim_spec FAILED" in output
-        assert "no verification claim" in output
+        # A property with no ensure has no claim: it is not collected as an
+        # item, and the run says so instead of failing a test for it.
+        assert "no_claim_spec FAILED" not in output
+        assert "no_claim_spec PASSED" not in output
+        assert "declares no v.ensure" in output
 
         # The failure explains the condition, the counterexample and the place.
         assert "counterexample: x == 0" in output
@@ -329,3 +331,35 @@ def test_plugin_reports_extraction_errors_as_failures():
         output = completed.stdout + completed.stderr
         assert completed.returncode != 0
         assert "could not extract" in output
+
+
+@_needs_pytest
+def test_file_with_only_claim_less_properties_is_skipped_not_failed():
+    """No claim, no test: the file is skipped with the reason at collection."""
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        verify_file = directory / "empty_spec.verify.py"
+        verify_file.write_text(
+            '''from veryveri import v
+
+
+@v.property("checks nothing")
+def nothing_spec(value: int):
+    v.require(value >= 0)
+''',
+            encoding="utf-8",
+        )
+        completed = _pytest(directory, [str(verify_file)], None)
+        output = completed.stdout + completed.stderr
+        # A file whose only properties have no claim collects no item: pytest
+        # reports "1 skipped" and its "nothing was collected" status (5), which
+        # is not a failure.  Nothing failed and no test item was invented.
+        assert completed.returncode in (0, 5), output
+        assert "skipped" in output.lower()
+        assert "no verification claim" in output
+        assert "FAILED" not in output
+
+        collected = _pytest(directory, ["--collect-only", str(verify_file)], None)
+        collect_output = collected.stdout + collected.stderr
+        assert collected.returncode in (0, 5), collect_output
+        assert "skipped" in collect_output.lower()

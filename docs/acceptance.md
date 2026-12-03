@@ -10,7 +10,7 @@
 | 双语 `withdraw` 把减法改成加法 | `vv-install-cmake`、`vv-install-python` | 正确实现通过；改掉实现后同一测试失败，报告点名失去证明的性质与位置 |
 | 除零与出口守护并存 | `vv-runtime-checked`、Lean `division-domain` | 除零义务作为带位置的前提；正常返回的守护证据独立成立 |
 | 非负出口 `assert`：启用、捕获后返回负数、优化移除 | Python `test_caught.py`、`vv-cpp-guards` | 依次为 `proved`、`violated`（反例指向捕获分支）、`unknown`（定位"assert 被优化移除"） |
-| 拒绝关闭账户前先扣款，再抛异常 | `vv-reject-state`、`vv-cpp-reject-state` | 拒绝条款 `violated`，反例是扣款后的状态；先检查后扣款的变体 `proved`；引用参数无入口快照时 `unknown` |
+| 拒绝关闭账户前先扣款，再抛异常 | `vv-reject-state`、`vv-cpp-reject-state`、Python `tests/python/test_rejectstate.py` | 拒绝条款 `violated`，反例是扣款后的状态；先检查后扣款的变体 `proved`；引用参数无入口快照时 `unknown` |
 | 矛盾的入口；无正常出口；求解超时 | `vv-contradiction`、Lean `no-normal-exit*`、超时用例 | 矛盾定位到关联条款并 `violated`；闭合为假的守护经内核接受 `vv_no_normal_exit` 后 `violated`；超时 `incomplete` |
 | 一个性质经过四个分支 | `vv-branches`、`vv-callsites`、Lean `four-branch-*` | 每个分支一条 claim：能证的保留证明、失败分支各自给出内核检查过的反例、未知调用分支列出缺口 |
 | 有界依赖只覆盖金额 0..100 | `vv-bounded-scope`、`vv-bounds` | 域外不继承（`unknown` 并说明范围），域内按降级预算判定 |

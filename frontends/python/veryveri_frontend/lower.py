@@ -155,6 +155,10 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
         self.optimize = optimize
         self.env: dict[str, Value] = {}
         self._snapshots: dict[str, str] = {}
+        #: Entry-time captures for `old(...)` in contract clauses, keyed by the
+        #: argument's AST.  The snapshot is taken once, at entry; `vv.old` is
+        #: emitted where the clause is, so the clause sees the entry value.
+        self._entry_snapshots: dict[str, tuple[str, ir.VVType]] = {}
         self._returned = False
         #: An exit guard is only an exit guard immediately before the return,
         #: but the `vv.ensure` it establishes must be emitted *before* it.
@@ -200,6 +204,7 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
         if self.trust is not None:
             self._open_trust_scope()
         if self.contract is not None:
+            self._emit_entry_snapshots()
             self._emit_contract_requires()
         for position, statement in enumerate(body):
             if self._try_caught_statement(statement, body[position + 1:]):
@@ -310,7 +315,7 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
         elif isinstance(node, ast.Try):
             self.statement_gap("try statement", ir.loc_of(self.module.display, node))
         elif isinstance(node, ast.AugAssign):
-            self.statement_gap("augmented assignment", ir.loc_of(self.module.display, node))
+            self._aug_assign(node)
         elif isinstance(node, ast.Raise):
             self.statement_gap("raise statement", ir.loc_of(self.module.display, node))
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -325,6 +330,15 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
     def _assign(self, node: ast.Assign) -> None:
         loc = ir.loc_of(self.module.display, node)
         value = self.expr(node.value)
+        if (
+            len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Attribute)
+            and isinstance(node.targets[0].value, ast.Name)
+            and isinstance(self.env.get(node.targets[0].value.id), Value)
+            and self.env[node.targets[0].value.id].type.kind == "record"
+        ):
+            self._store_field(node.targets[0], value, loc)
+            return
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             self.env[node.targets[0].id] = value
             self._touch(node.targets[0].id)
@@ -345,6 +359,100 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
             elif not isinstance(target, ast.Name):
                 self.statement_gap("assignment target", ir.loc_of(self.module.display, target))
         del loc
+
+    def _aug_assign(self, node: ast.AugAssign) -> None:
+        loc = ir.loc_of(self.module.display, node)
+        if isinstance(node.target, ast.Name):
+            current = self._name(node.target, loc)
+            step = ast.copy_location(
+                ast.BinOp(left=ast.copy_location(ast.Name(id=node.target.id, ctx=ast.Load()), node), op=node.op, right=node.value),
+                node,
+            )
+            value = self.expr(step)
+            del current
+            self.env[node.target.id] = value
+            self._touch(node.target.id)
+            self._note_binding(node.target.id, node.value, value)
+            return
+        if isinstance(node.target, ast.Attribute) and isinstance(node.target.value, ast.Name):
+            base = self.env.get(node.target.value.id)
+            if base is not None and base.type.kind == "record":
+                field_type = base.type.field_type(node.target.attr)
+                if field_type is None:
+                    self.statement_gap("augmented assignment to an unknown field", loc)
+                    return
+                field_ssa = self.emitter.emit_ssa(
+                    f"vv.field {base.ssa} {{field = {ir.mlir_string(node.target.attr)}}} : "
+                    f"{base.type.text} -> {field_type.text} {loc.mlir()}"
+                )
+                current = Value(field_ssa, field_type)
+                step = ast.copy_location(
+                    ast.BinOp(
+                        left=ast.copy_location(ast.Name(id="__field__", ctx=ast.Load()), node),
+                        op=node.op,
+                        right=node.value,
+                    ),
+                    node,
+                )
+                previous = self.env.get("__field__")
+                self.env["__field__"] = current
+                try:
+                    value = self.expr(step)
+                finally:
+                    if previous is None:
+                        self.env.pop("__field__", None)
+                    else:
+                        self.env["__field__"] = previous
+                self._store_field(node.target, value, loc)
+                return
+        self.statement_gap("augmented assignment", loc)
+
+    def _store_field(self, target: ast.Attribute, value: Value, loc: ir.Loc) -> None:
+        """`account.balance = v` as a rebuilt record bound to the local name."""
+        assert isinstance(target.value, ast.Name)
+        name = target.value.id
+        base = self.env[name]
+        field_type = base.type.field_type(target.attr)
+        if field_type is None:
+            self.gap_value(
+                f"field {target.attr!r} of {base.type.text}", loc, ir.UNKNOWN, "statement"
+            )
+            return
+        if value.type.text != field_type.text and not value.type.is_unknown:
+            self.gap_value(
+                f"field {target.attr!r} gets {value.type.text}, expected {field_type.text}",
+                loc,
+                base.type,
+                "type",
+                source=value,
+            )
+            return
+        operands: list[str] = []
+        fields: list[str] = []
+        for field in base.type.field_names():
+            if field == target.attr:
+                operands.append(value.ssa)
+            else:
+                known = base.type.field_type(field) or ir.UNKNOWN
+                operands.append(
+                    self.emitter.emit_ssa(
+                        f"vv.field {base.ssa} {{field = {ir.mlir_string(field)}}} : "
+                        f"{base.type.text} -> {known.text} {loc.mlir()}"
+                    )
+                )
+            fields.append(field)
+        types = ", ".join(
+            value.type.text if field == target.attr else (base.type.field_type(field) or ir.UNKNOWN).text
+            for field in fields
+        )
+        rendered = ", ".join(ir.mlir_string(field) for field in fields)
+        ssa = self.emitter.emit_ssa(
+            f"vv.construct({', '.join(operands)}) {{fields = [{rendered}]}} : "
+            f"({types}) -> {base.type.text} {loc.mlir()}"
+        )
+        self.env[name] = Value(ssa, base.type)
+        self._touch(name)
+        self._note_binding(name, None, self.env[name])
 
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
@@ -437,6 +545,19 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
     #===-------------------------------------------------------------------===#
     # Contract clauses and source guards
     #===-------------------------------------------------------------------===#
+
+    def _emit_entry_snapshots(self) -> None:
+        assert self.contract is not None
+        for expression in contract_module.old_arguments(self.contract):
+            key = ast.dump(expression)
+            if key in self._entry_snapshots:
+                continue
+            value = self.expr(expression)
+            loc = ir.loc_of(self.module.display, expression)
+            snapshot = self.emitter.emit_ssa(
+                f"vv.snapshot {value.ssa} : {value.type.text} {loc.mlir()}"
+            )
+            self._entry_snapshots[key] = (snapshot, value.type)
 
     def _emit_contract_requires(self) -> None:
         assert self.contract is not None
@@ -1143,6 +1264,28 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
     # -- calls ----------------------------------------------------------- #
 
     def _call(self, node: ast.Call, loc: ir.Loc) -> Value:
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "old"
+            and len(node.args) == 1
+            and not node.keywords
+            and self.contract is not None
+        ):
+            key = ast.dump(node.args[0])
+            captured = self._entry_snapshots.get(key)
+            if captured is None:
+                # No entry capture means there is no entry value to compare
+                # against: the clause cannot be credited from a guess.
+                return self.gap_value(
+                    "old(...) of a value whose entry value was not captured",
+                    loc,
+                    ir.UNKNOWN,
+                )
+            snapshot, type_ = captured
+            ssa = self.emitter.emit_ssa(
+                f"vv.old {snapshot} : {ir.snapshot_type(type_).text} {loc.mlir()}"
+            )
+            return Value(ssa, type_)
         dsl_name = self._dsl_name(node.func)
         if dsl_name is not None:
             return self._dsl_call(dsl_name, node, loc)

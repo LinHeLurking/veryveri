@@ -40,6 +40,9 @@ class PropertyInfo:
     name: str
     label: str
     loc: ir.Loc
+    #: Whether the body statically contains an `ensure`; a property with none
+    #: has no verification claim to run.
+    has_claims: bool = True
     gaps: list[ir.Gap] = field(default_factory=list)
 
     def as_json(self) -> dict[str, object]:
@@ -437,7 +440,12 @@ def extract(verify_path: str | Path, optimize: bool | None = None) -> Extraction
             lowerer.run(node.body)
         module_emitter.add(emitter.render())
         properties.append(
-            PropertyInfo(name=node.name, label=_property_label(node), loc=loc)
+            PropertyInfo(
+                name=node.name,
+                label=_property_label(node),
+                loc=loc,
+                has_claims=bool(_ensure_clause_texts(node, dsl)),
+            )
         )
 
     # Model declarations are module-level units of their own: lower them to

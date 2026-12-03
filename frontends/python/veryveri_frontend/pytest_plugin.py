@@ -35,6 +35,7 @@ point is installed is an error.  ``-p`` is only for running from a source tree.
 from __future__ import annotations
 
 import os
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -186,7 +187,7 @@ def _is_initial_path(parent: pytest.Collector, path: Path) -> bool:
 
 
 class PropertyFile(pytest.File):
-    """A verification file; its items are the statically declared properties."""
+    """A verification file; its items are the statically declared claims."""
 
     def collect(self):
         try:
@@ -194,19 +195,32 @@ class PropertyFile(pytest.File):
         except ExtractionError as error:
             # A file that cannot be lowered is still a test result: silently
             # collecting nothing would hide a broken verification file.
-            yield ExtractionFailure.from_parent(
-                self, name=f"{Path(str(self.path)).name}::extraction", reason=str(error)
-            )
-            return
+            return [
+                ExtractionFailure.from_parent(
+                    self,
+                    name=f"{Path(str(self.path)).name}::extraction",
+                    reason=str(error),
+                )
+            ]
         used: set[str] = set()
+        items: list[pytest.Item] = []
+        claimless: list[str] = []
         for property_ in extraction.properties:
+            if not property_.has_claims:
+                # A property with no `v.ensure` has nothing to check.  That is
+                # a mistake in the file, but not a failing test: report it and
+                # collect no item for it.
+                claimless.append(property_.name)
+                continue
             used.add(property_.name)
-            yield PropertyItem.from_parent(
-                self,
-                name=property_.name,
-                label=property_.label,
-                source_loc=property_.loc,
-                gaps=tuple(extraction.gaps_for(property_.name)),
+            items.append(
+                PropertyItem.from_parent(
+                    self,
+                    name=property_.name,
+                    label=property_.label,
+                    source_loc=property_.loc,
+                    gaps=tuple(extraction.gaps_for(property_.name)),
+                )
             )
         for model in extraction.models:
             model_gaps = tuple(
@@ -217,13 +231,15 @@ class PropertyFile(pytest.File):
             for goal in model.goals:
                 name = _goal_item_name(model.symbol, goal, used)
                 used.add(name)
-                yield ModelItem.from_parent(
-                    self,
-                    name=name,
-                    model_symbol=model.symbol,
-                    goal=goal,
-                    source_loc=goal.loc,
-                    gaps=model_gaps,
+                items.append(
+                    ModelItem.from_parent(
+                        self,
+                        name=name,
+                        model_symbol=model.symbol,
+                        goal=goal,
+                        source_loc=goal.loc,
+                        gaps=model_gaps,
+                    )
                 )
         # Clauses of analysed production functions (source contracts) are
         # claims of their own: one item per `vv.ensure`, named after the
@@ -235,14 +251,33 @@ class PropertyFile(pytest.File):
                 while name in used:
                     name += "_"
                 used.add(name)
-                yield ContractItem.from_parent(
-                    self,
-                    name=name,
-                    function_symbol=function.symbol,
-                    claim_id=function.claim_id(index),
-                    source_loc=site,
-                    gaps=function_gaps,
+                items.append(
+                    ContractItem.from_parent(
+                        self,
+                        name=name,
+                        function_symbol=function.symbol,
+                        claim_id=function.claim_id(index),
+                        source_loc=site,
+                        gaps=function_gaps,
+                    )
                 )
+        note = ""
+        if claimless:
+            note = (
+                f"{Path(str(self.path)).name}: "
+                + ", ".join(repr(name) for name in claimless)
+                + " declares no v.ensure, so there is no verification claim"
+            )
+        if not items:
+            # Nothing to run: skip the file with the reason visible, instead of
+            # failing a property that has no claim.  The warning is what shows
+            # the note in a default run summary.
+            message = note or f"{Path(str(self.path)).name}: no verification claim"
+            warnings.warn(UserWarning("VeryVeri: " + message))
+            pytest.skip(message)
+        if note:
+            warnings.warn(UserWarning("VeryVeri: " + note))
+        return items
 
 
 class ExtractionFailure(pytest.Item):
