@@ -286,6 +286,93 @@ def main():
         reports.append(("h", result, work))
         print("    %s  %s" % (result["kind"], result["completion"]))
 
+        # -- (i) DESIGN §12: two operations registered separately ------------
+        result, work = run_case(backend, "ledger_split", "ledger_split", work_root)
+        case = "i-split-operations"
+        print("[i] ledger with debit and credit registered as two operations")
+        check(case, result["kind"] == "violated",
+              "expected violated, got %s" % result["kind"])
+        check(case, result["level"] == "none",
+              "a counterexample must not report a level: %s" % result["level"])
+        check(case, "no violation" not in result["completion"],
+              "the split model must not report conservation")
+        trace = result.get("exploration", {}).get("trace", [])
+        debit_steps = [step for step in trace if step.startswith("state ") and ": debit" in step]
+        check(case, bool(debit_steps),
+              "the trace does not show the debit step: %s" % trace)
+        if debit_steps:
+            intermediate = debit_steps[0]
+            check(case, "debit = 0" in intermediate and "credit = 0" in intermediate,
+                  "the intermediate state after debit is not (0, 0): %s" % intermediate)
+        check(case, len(trace) >= 2,
+              "a one-operation counterexample needs at least the initial state and one step")
+        atomicity = [line for line in result.get("assumptions", [])
+                     if line.startswith("atomicity premise:")]
+        check(case, len(atomicity) == 1
+              and "debit" in atomicity[0] and "credit" in atomicity[0],
+              "the atomicity premise does not name both declared operations: %s" % atomicity)
+        check(case, all("transfer" not in line for line in atomicity),
+              "the split model must not claim atomicity for transfer: %s" % atomicity)
+        check(case, any("weak fairness" in line for line in result.get("assumptions", [])),
+              "the fixed weak-fairness premise is missing")
+        module = read(artifact_path(work, result, "tla-model"))
+        # The operations are named like the state fields they update, so the
+        # generated operators carry a suffix; the trace still maps back to the
+        # declared name.
+        check(case, "WF_vars(debit" in module and "WF_vars(credit" in module,
+              "each declared operation step must be weakly fair")
+        check(case, "as debit_step" in module or "as debit" in module,
+              "the module does not record the declared name of the debit step")
+        # The same model with transfer as one atomic operation keeps the
+        # invariant at every operation boundary: the granularity, not the
+        # property, decides the outcome.
+        result_transfer, work_transfer = run_case(backend, "ledger", "ledger", work_root)
+        check(case, result_transfer["kind"] == "bounded_proved",
+              "the atomic transfer model must stay bounded_proved, got %s"
+              % result_transfer["kind"])
+        check(case, not result_transfer.get("exploration", {}).get("trace", []),
+              "the atomic transfer model must not produce a trace")
+        transfer_premise = [line for line in result_transfer.get("assumptions", [])
+                            if line.startswith("atomicity premise:")]
+        check(case, len(transfer_premise) == 1
+              and "transfer" in transfer_premise[0]
+              and "read_balance" in transfer_premise[0]
+              and "debit" not in transfer_premise[0],
+              "the atomic model must name its own operations only: %s" % transfer_premise)
+        reports.append(("i", result, work))
+        print("    split:    %s  %s" % (result["kind"], result["completion"]))
+        for step in trace:
+            print("      %s" % step)
+        print("    atomic:   %s  %s"
+              % (result_transfer["kind"], result_transfer["completion"]))
+
+        # -- (j) DESIGN §12: the initial balance is negative ------------------
+        result, work = run_case(backend, "ledger_negative", "ledger_negative", work_root)
+        case = "j-negative-initial-balance"
+        print("[j] ledger with the initial balance -1: zero-step counterexample")
+        check(case, result["kind"] == "violated",
+              "expected violated, got %s" % result["kind"])
+        check(case, result["level"] == "none",
+              "a counterexample must not report a level: %s" % result["level"])
+        trace = result.get("exploration", {}).get("trace", [])
+        check(case, len(trace) == 1,
+              "a zero-step counterexample has exactly one state, got %d" % len(trace))
+        if trace:
+            check(case, ": <initial>" in trace[0],
+                  "the only state is not the initial state: %s" % trace[0])
+            check(case, "debit = -1" in trace[0] and "credit = 0" in trace[0],
+                  "the initial state values are wrong: %s" % trace[0])
+            check(case, "zero-step" in trace[0],
+                  "the trace does not say the counterexample is zero steps")
+        check(case, "initial state" in result["completion"],
+              "the report does not say the initial state violates the invariant")
+        check(case, any("weak fairness" in line for line in result.get("assumptions", [])),
+              "the fixed weak-fairness premise is missing")
+        reports.append(("j", result, work))
+        print("    %s  %s" % (result["kind"], result["completion"]))
+        for step in trace:
+            print("      %s" % step)
+
         print("\nTLC output summary")
         for label, result, work in reports:
             print("  (%s) %s" % (label, result["claim_id"]))

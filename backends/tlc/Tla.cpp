@@ -104,11 +104,20 @@ private:
   std::vector<std::string> envNames;
 };
 
+/// Reserves an operator name.  A declared operation may be named like a state
+/// field (the split ledger declares `debit` and `credit` operations over
+/// `debit` and `credit` fields), which TLA+ does not allow for one symbol, so the
+/// operator is suffixed rather than the variable renamed: the state keeps the
+/// names the source uses and the header records the mapping.
 std::string Emitter::reserve(std::string name) {
-  std::string candidate = name;
-  unsigned suffix = 0;
+  if (!reserved.contains(name)) {
+    reserved.insert(name);
+    return name;
+  }
+  std::string candidate = name + "_step";
+  unsigned suffix = 1;
   while (reserved.contains(candidate))
-    candidate = name + "_" + std::to_string(++suffix);
+    candidate = name + "_step" + std::to_string(++suffix);
   reserved.insert(candidate);
   return candidate;
 }

@@ -245,6 +245,40 @@ void parseTrace(llvm::StringRef output, TlcVerdict &verdict) {
   verdict.trace.assign(states.begin(), states.end());
 }
 
+/// Parses the trace of a zero-step counterexample.  TLC reports it as
+/// "Error: Invariant I is violated by the initial state:" followed directly by
+/// the state's variable values, without a "State 1:" header.
+void parseInitialTrace(llvm::StringRef output, TlcVerdict &verdict) {
+  llvm::SmallVector<llvm::StringRef, 512> lines;
+  output.split(lines, '\n', /*MaxSplit=*/-1, /*KeepEmpty=*/true);
+  bool afterMarker = false;
+  TlcTraceState state;
+  state.label = "<Initial predicate>";
+  state.action = "Initial predicate";
+  for (llvm::StringRef line : lines) {
+    llvm::StringRef text = line.ltrim();
+    if (!afterMarker) {
+      if (text.contains("is violated by the initial state"))
+        afterMarker = true;
+      continue;
+    }
+    if (!text.starts_with("/\\")) {
+      if (!state.values.empty())
+        break;
+      continue;
+    }
+    llvm::StringRef assignment = text.drop_front(2);
+    size_t equals = assignment.find(" = ");
+    if (equals == llvm::StringRef::npos)
+      continue;
+    state.values.emplace_back(trim(assignment.take_front(equals)),
+                              trim(assignment.drop_front(equals + 3)));
+  }
+  verdict.initialViolation = true;
+  if (!state.values.empty() || afterMarker)
+    verdict.trace.push_back(std::move(state));
+}
+
 } // namespace
 
 TlcVerdict parseTlcOutput(const TlcRun &run, uint32_t timeoutMs) {
@@ -287,8 +321,12 @@ TlcVerdict parseTlcOutput(const TlcRun &run, uint32_t timeoutMs) {
 
   const bool completed =
       output.contains("Model checking completed. No error has been found.");
+  const bool initialViolation =
+      output.contains("Error: Invariant ") &&
+      output.contains("is violated by the initial state");
   const bool invariantViolation =
-      output.contains("Error: Invariant ") && output.contains(" is violated.");
+      output.contains("Error: Invariant ") &&
+      (output.contains(" is violated.") || initialViolation);
   const bool propertyViolation =
       output.contains("Temporal properties were violated.") ||
       (output.contains("Error: Property ") && output.contains(" is violated."));
@@ -326,12 +364,17 @@ TlcVerdict parseTlcOutput(const TlcRun &run, uint32_t timeoutMs) {
     if (invariantViolation) {
       llvm::StringRef rest =
           output.split("Error: Invariant ").second;
-      verdict.violation = "invariant " +
-                          rest.take_until([](char character) {
+      std::string name = rest.take_until([](char character) {
                             return character == ' ' || character == '\r' ||
                                    character == '\n';
-                          }).str() +
-                          " is violated";
+                          }).str();
+      if (initialViolation) {
+        verdict.violation =
+            "invariant " + name + " is violated by the initial state";
+        parseInitialTrace(output, verdict);
+        return verdict;
+      }
+      verdict.violation = "invariant " + name + " is violated";
     } else {
       verdict.violation = "the temporal property is violated";
     }

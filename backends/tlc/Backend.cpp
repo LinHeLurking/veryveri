@@ -511,9 +511,15 @@ BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
   case TlcOutcome::Violated: {
     result.kind = ResultKind::Violated;
     exploration.stopReason = verdict.violation;
-    result.completion =
-        "TLC produced a counterexample inside the finite model: " +
-        verdict.violation;
+    if (verdict.initialViolation)
+      result.completion =
+          "TLC found a zero-step counterexample: " + verdict.violation +
+          "; no declared operation was executed, so the model has no "
+          "operation-boundary behaviour that could satisfy it";
+    else
+      result.completion =
+          "TLC produced a counterexample inside the finite model: " +
+          verdict.violation;
     for (auto [index, state] : llvm::enumerate(verdict.trace))
       exploration.trace.push_back(renderState(
           state, index + 1, model, tla,
@@ -522,6 +528,10 @@ BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
       exploration.trace.push_back(
           "loop back to state " + std::to_string(verdict.loopBack) +
           " (the behavior from there repeats)");
+    if (verdict.initialViolation && !exploration.trace.empty())
+      exploration.trace.back() +=
+          "  (zero-step counterexample: the invariant fails in the initial "
+          "state, before any operation runs)";
     if (!exploration.trace.empty() &&
         verdict.trace.back().action == "Stuttering")
       exploration.trace.push_back(

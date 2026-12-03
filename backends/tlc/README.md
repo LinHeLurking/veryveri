@@ -26,7 +26,7 @@ model name, operations, environment actions, property, bounds. The header's
 | --- | --- |
 | `vv.model` state type `!vv.record<...>` | one `VARIABLES` entry per field |
 | `vv.init` | `Init`, evaluated by constant folding over `vv.int.const`/`vv.construct`/`arith.constant` |
-| `vv.operation @op = @f` | one action `op`, translated from the body of `@f`; one call is one atomic step |
+| `vv.operation @op = @f` | one action `op`, translated from the body of `@f`; one call is one atomic step. An operation named like a state field is emitted as `<op>_step` (TLA+ has one namespace); the header records the mapping and traces still name the declaration |
 | `vv.operation @op = @f {kind = "environment"}` | a step in `Next` that is **not** in the fairness set and is not covered by the atomicity premise |
 | `vv.require` / `vv.assume` in `@f` | the action's enabled condition (the declared `task ... when ...`) |
 | a step function returning the state record | `field' = <expression>` per field |
@@ -73,6 +73,23 @@ a model is never approximated into a bounded claim.
 * **Quiescence.** `CHECK_DEADLOCK FALSE`: a state where no declared operation is
   enabled is a legal terminal state in this model, and liveness is judged by the
   declared temporal goals.
+
+## Counterexample forms
+
+Two forms are reported, with different trace shapes:
+
+* **Operation boundary.** An action reaches a state that violates an invariant or
+  a temporal goal. The trace starts at `<initial>` and names each executed step,
+  the declared operation and where it was declared.
+* **Zero step.** The initial state already violates an invariant. TLC reports
+  `Invariant I is violated by the initial state:` with no trace header; the result
+  carries exactly one trace entry (`state 1: <initial> … (zero-step counterexample…)`)
+  and no operation is listed as executed. The level stays `none`.
+
+Which operations a conclusion covers is stated in `scope` and in the atomicity
+assumption: a model that registers `debit` and `credit` separately is atomic for
+those two operations only, and its result says nothing about conservation at the
+granularity of a single `transfer`.
 
 ## Outcomes
 

@@ -67,6 +67,9 @@ struct TlcVerdict {
   std::string stopReason;
   /// Set for `Violated`: the checker's own headline.
   std::string violation;
+  /// Set when the violation is the initial state itself: a zero-step
+  /// counterexample, reported by TLC with its own message and no trace header.
+  bool initialViolation = false;
   /// Set for `ToolError`.
   std::string error;
   std::vector<TlcTraceState> trace;
