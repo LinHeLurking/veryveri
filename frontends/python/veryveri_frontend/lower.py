@@ -48,7 +48,12 @@ VALUE_VOID = Value(None, ir.VOID)
 
 @dataclass(frozen=True)
 class DSLBindings:
-    """Local names that refer to the ``veryveri`` DSL."""
+    """Local names that refer to the ``veryveri`` DSL.
+
+    The extractor discovers them from the import statements; both the property
+    lowering and the model lowering use this one description so `v.require` is
+    recognised the same way no matter which file or block it appears in.
+    """
 
     modules: frozenset[str] = frozenset()
     functions: tuple[tuple[str, str], ...] = ()
@@ -59,11 +64,43 @@ class DSLBindings:
                 return original
         return None
 
+    def matches(self, dotted: str, original: str) -> bool:
+        """True when ``dotted`` names ``original`` through a DSL alias."""
+        parts = dotted.split(".")
+        if not parts or parts[-1] != original:
+            return False
+        if len(parts) == 1:
+            return any(name == original for _, name in self.functions)
+        if parts[0] not in self.modules:
+            return False
+        return all(part == "v" for part in parts[1:-1])
+
 
 #: DSL entry points the first version understands in expression/statement
 #: position.  ``property`` is handled by extraction, not lowering.
 DSL_EXPRESSIONS = {"require", "ensure", "snapshot", "old"}
 DSL_MODEL = {"model", "operation", "invariant", "temporal", "leads_to", "weak_fair", "env_action"}
+
+
+def collect_dsl(module) -> DSLBindings:
+    """Find the local names a module binds to ``veryveri`` / ``veryveri.v``."""
+    modules: set[str] = set()
+    functions: list[tuple[str, str]] = []
+    for node in module.tree.body:
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if base == "veryveri":
+                for alias in node.names:
+                    if alias.name == "v":
+                        modules.add(alias.asname or alias.name)
+            elif base == "veryveri.v":
+                for alias in node.names:
+                    functions.append((alias.asname or alias.name, alias.name))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in ("veryveri", "veryveri.v"):
+                    modules.add(alias.asname or alias.name.split(".")[0])
+    return DSLBindings(frozenset(modules), tuple(functions))
 
 
 class Lowerer:
@@ -447,6 +484,10 @@ class Lowerer:
         return accumulator
 
     def _compare_pair(self, operator: ast.cmpop, left: Value, right: Value, loc: ir.Loc) -> Value:
+        if left.type.kind == "bool" and right.type.kind == "bool" and isinstance(
+            operator, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+        ):
+            return self._bool_order(operator, left, right, loc)
         if left.type.is_unknown or right.type.is_unknown:
             return self.gap_value(
                 f"comparison over {left.type.text} and {right.type.text}", loc, ir.BOOL, source=left
@@ -491,29 +532,68 @@ class Lowerer:
         return Value(result, ir.BOOL)
 
     def _and_scaffold(self, condition: Value, body: Callable[[], Value], loc: ir.Loc) -> Value:
+        return Value(
+            self._if_value(
+                condition.ssa,
+                ir.BOOL,
+                loc,
+                lambda: self.as_bool(body(), loc),
+                lambda: Value(self.emitter.bool_const(False, loc), ir.BOOL),
+            ),
+            ir.BOOL,
+        )
+
+    def _bool_order(self, operator: ast.cmpop, left: Value, right: Value, loc: ir.Loc) -> Value:
+        """Python's ordering on booleans (`False < True`) as a conditional.
+
+        TLA+ has no order on booleans, so `a <= b` is lowered to the equivalent
+        `IF a THEN b ELSE TRUE` rather than to a comparison the checker would
+        reject.
+        """
+        if isinstance(operator, (ast.Lt, ast.LtE)):
+            then_value = right
+            else_value = Value(
+                self.emitter.bool_const(not isinstance(operator, ast.Lt), loc), ir.BOOL
+            )
+        else:
+            then_value = (
+                self.not_bool(right, loc)
+                if isinstance(operator, ast.Gt)
+                else Value(self.emitter.bool_const(True, loc), ir.BOOL)
+            )
+            else_value = Value(self.emitter.bool_const(False, loc), ir.BOOL)
+        result = self._if_value(
+            left.ssa, ir.BOOL, loc, lambda: then_value, lambda: else_value
+        )
+        return Value(result, ir.BOOL)
+
+    def _if_value(
+        self,
+        condition: str,
+        type_: ir.VVType,
+        loc: ir.Loc,
+        then_value: Callable[[], Value],
+        else_value: Callable[[], Value],
+    ) -> str:
+        """Emit `scf.if` yielding one value; both branches get their own ops."""
         result = self.emitter.fresh()
-        self.emitter.line(f"{result} = scf.if {condition.ssa} -> (i1) {{")
+        self.emitter.line(f"{result} = scf.if {condition} -> ({type_.text}) {{")
         self.emitter.reindent()
-        inner = self.as_bool(body(), loc)
-        self.emitter.line(f"scf.yield {inner.ssa} : i1 {loc.mlir()}")
+        then_result = then_value()
+        self.emitter.line(f"scf.yield {then_result.ssa} : {type_.text} {loc.mlir()}")
         self.emitter.dedent()
         self.emitter.line("} else {")
         self.emitter.reindent()
-        constant = self.emitter.bool_const(False, loc)
-        self.emitter.line(f"scf.yield {constant} : i1 {loc.mlir()}")
+        else_result = else_value()
+        self.emitter.line(f"scf.yield {else_result.ssa} : {type_.text} {loc.mlir()}")
         self.emitter.dedent()
         self.emitter.line(f"}} {loc.mlir()}")
-        return Value(result, ir.BOOL)
+        return result
 
     def _unaryop(self, node: ast.UnaryOp, loc: ir.Loc) -> Value:
         operand = self.expr(node.operand)
         if isinstance(node.op, ast.Not):
-            value = self.as_bool(operand, loc)
-            true = self.emitter.bool_const(True, loc)
-            ssa = self.emitter.emit_ssa(
-                f"arith.xori {value.ssa}, {true} : i1 {loc.mlir()}"
-            )
-            return Value(ssa, ir.BOOL)
+            return self.not_bool(self.as_bool(operand, loc), loc)
         if isinstance(node.op, ast.USub):
             if operand.type.kind != "int":
                 return self.gap_value(f"unary minus on {operand.type.text}", loc, ir.UNKNOWN, source=operand)
@@ -523,6 +603,19 @@ class Lowerer:
         if isinstance(node.op, ast.UAdd):
             return operand
         return self.gap_value(f"{type(node.op).__name__} operator", loc, ir.UNKNOWN, source=operand)
+
+    def not_bool(self, value: Value, loc: ir.Loc) -> Value:
+        """Boolean negation as an equality against false.
+
+        `arith.xori` would be shorter but is outside the model subset the TLC
+        interpreter understands; comparison and `scf.if` are both modelled, so
+        the shared IR keeps one backend-independent form.
+        """
+        false = self.emitter.bool_const(False, loc)
+        ssa = self.emitter.emit_ssa(
+            f'vv.cmp {value.ssa}, {false} {{predicate = "eq"}} : i1, i1 {loc.mlir()}'
+        )
+        return Value(ssa, ir.BOOL)
 
     def as_bool(self, value: Value, loc: ir.Loc) -> Value:
         if value.type.kind == "bool":
@@ -625,6 +718,8 @@ class Lowerer:
                 # expected.
                 return value
             return self.gap_value("v.old on a value that is not a snapshot", loc, value.type, source=value)
+        if name == "ask":
+            return self.gap_value("v.ask outside a model operation", loc, ir.UNKNOWN)
         if name in DSL_MODEL:
             return self.gap_value(f"v.{name} model declaration", loc, ir.UNKNOWN)
         return self.gap_value(f"v.{name}", loc, ir.UNKNOWN)

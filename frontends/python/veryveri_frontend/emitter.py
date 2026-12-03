@@ -14,6 +14,11 @@ Two invariants drive the design:
 * Every op carries a ``loc(...)``.  A module without locations would let the
   core attribute a result to a whole function, which the design forbids
   (DESIGN §4.4: each clause has its own position and prefix).
+
+``BodyEmitter`` is the shared primitive: function bodies, model regions and
+predicate regions are all blocks of indented lines with their own SSA counter.
+Names only have to be unique inside their region, so each nested region starts
+its own counter — which also keeps printed output stable.
 """
 
 from __future__ import annotations
@@ -23,19 +28,13 @@ from dataclasses import dataclass, field
 from . import ir
 
 
-@dataclass
-class FunctionEmitter:
-    """One ``func.func`` body under construction, with region nesting."""
+class BodyEmitter:
+    """An indented sequence of MLIR lines with a local SSA counter."""
 
-    symbol: str
-    parameters: list[tuple[str, ir.VVType]]
-    result: ir.VVType | None
-    loc: ir.Loc
-    attributes: dict[str, str] = field(default_factory=dict)
-
-    _lines: list[str] = field(default_factory=list)
-    _depth: int = 1
-    _counter: int = 0
+    def __init__(self, depth: int = 1) -> None:
+        self._lines: list[str] = []
+        self._depth = depth
+        self._counter = 0
 
     # -- names ----------------------------------------------------------- #
 
@@ -94,33 +93,58 @@ class FunctionEmitter:
 
     # -- rendering ------------------------------------------------------- #
 
+    def absorb(self, other: "BodyEmitter") -> None:
+        """Append another emitter's lines verbatim (already indented)."""
+        self._lines.extend(other._lines)
+
+    def text(self) -> str:
+        return "\n".join(self._lines)
+
+
+@dataclass
+class FunctionEmitter(BodyEmitter):
+    """One ``func.func`` under construction, with region nesting."""
+
+    symbol: str = ""
+    parameters: list[tuple[str, ir.VVType]] = field(default_factory=list)
+    result: ir.VVType | None = None
+    loc: ir.Loc | None = None
+    attributes: dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        BodyEmitter.__init__(self, depth=1)
+
     def render(self) -> str:
-        parameters = ", ".join(f"{self.argument(i)}: {type_.text}" for i, (_, type_) in enumerate(self.parameters))
+        parameters = ", ".join(
+            f"{self.argument(i)}: {type_.text}" for i, (_, type_) in enumerate(self.parameters)
+        )
         header = f"func.func @{self.symbol}({parameters})"
         if self.result is not None:
             header += f" -> {self.result.text}"
         if self.attributes:
-            rendered = ", ".join(f"{key} = {ir.mlir_string(value)}" for key, value in self.attributes.items())
+            rendered = ", ".join(
+                f"{key} = {ir.mlir_string(value)}" for key, value in self.attributes.items()
+            )
             header += f" attributes {{{rendered}}}"
         # The location is printed after the body: func.func's custom syntax
         # does not accept a trailing loc before the region.
-        body = "\n".join(self._lines)
-        return f"{header} {{\n{body}\n}} {self.loc.mlir()}"
+        assert self.loc is not None
+        return f"{header} {{\n{self.text()}\n}} {self.loc.mlir()}"
 
 
 @dataclass
 class ModuleEmitter:
-    """Collects functions into one ``module { ... }``."""
+    """Collects top-level operations into one ``module { ... }``."""
 
-    functions: list[str] = field(default_factory=list)
+    blocks: list[str] = field(default_factory=list)
 
-    def add_function(self, text: str) -> None:
-        self.functions.append(text)
+    def add(self, text: str) -> None:
+        self.blocks.append(text)
 
     def render(self) -> str:
-        if not self.functions:
+        if not self.blocks:
             return "module {\n}\n"
-        indented = "\n\n".join(_indent(text, 2) for text in self.functions)
+        indented = "\n\n".join(_indent(block, 2) for block in self.blocks)
         return f"module {{\n{indented}\n}}\n"
 
 

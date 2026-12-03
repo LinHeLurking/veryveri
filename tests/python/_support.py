@@ -9,6 +9,7 @@ working directory and the golden files depend on that being stable.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -22,9 +23,14 @@ GOLDEN = Path(__file__).resolve().parent / "golden"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 EXAMPLES = REPO / "examples" / "properties" / "python"
 DRIVER = REPO / "build" / "tools" / "veryveri-opt" / "veryveri-opt"
+VERIFY = REPO / "build" / "tools" / "veryveri-verify" / "veryveri-verify"
+TLC = REPO / "build" / "backends" / "tlc" / "veryveri-tlc"
 
 if str(FRONTEND) not in sys.path:
     sys.path.insert(0, str(FRONTEND))
+# The runtime declaration package (`veryveri`) lives at the repository root.
+if str(REPO) not in sys.path:
+    sys.path.insert(1, str(REPO))
 os.chdir(REPO)
 
 
@@ -79,3 +85,54 @@ def ensure_locations(module_text: str) -> list[str]:
 
 def gaps_json(extraction) -> list[dict]:
     return [gap.as_json() for gap in extraction.gaps]
+
+
+def run_verification(module_text: str, extra_arguments: list[str] | None = None):
+    """Run veryveri-verify on a module and return (completed, report JSON)."""
+    directory = tempfile.mkdtemp(prefix="veryveri-verify-test-")
+    try:
+        module = Path(directory) / "module.mlir"
+        module.write_text(module_text, encoding="utf-8")
+        report_dir = Path(directory) / "report"
+        completed = subprocess.run(
+            [str(VERIFY), str(module), "-out", str(report_dir), *(extra_arguments or [])],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        report_file = report_dir / "report.json"
+        report = json.loads(report_file.read_text(encoding="utf-8")) if report_file.is_file() else None
+        return completed, report
+    finally:
+        import shutil
+
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def temporal_arguments() -> list[str]:
+    return ["--temporal-backend", str(TLC)]
+
+
+def claims_by_id(report: dict | None) -> dict[str, dict]:
+    if not report:
+        return {}
+    return {claim["claim_id"]: claim for claim in report.get("claims", [])}
+
+
+def require_tools(tlc: bool = False) -> None:
+    """Skip (not fail) when the external checker this test needs is absent."""
+    import shutil
+    import unittest
+
+    missing: list[str] = []
+    if not VERIFY.is_file():
+        missing.append(str(VERIFY))
+    if tlc:
+        if not TLC.is_file():
+            missing.append(str(TLC))
+        if shutil.which("java") is None:
+            missing.append("java")
+        if not (REPO / ".tools" / "tla2tools.jar").is_file():
+            missing.append(str(REPO / ".tools" / "tla2tools.jar"))
+    if missing:
+        raise unittest.SkipTest("missing checker/toolchain: " + ", ".join(missing))

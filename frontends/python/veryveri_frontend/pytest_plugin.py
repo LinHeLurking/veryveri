@@ -16,11 +16,16 @@ Each property becomes one item.  Running one item means:
    ``accepted_with_downgrade`` pass; ``unknown``, ``violated``, incomplete and
    tool errors fail with the failing condition, source location and reason.
 
-The driver command is configurable because the native ``veryveri-verify``
-does not exist yet: ``VERYVERI_VERIFY`` (or the ``veryveri_verify`` ini
-option) selects it, and the wire format is documented in
+The driver command is configurable because the native ``veryveri-verify`` is
+not installed everywhere yet: ``VERYVERI_VERIFY`` (or the ``veryveri_verify``
+ini option) selects it, and the wire format is documented in
 :mod:`veryveri_frontend.protocol`.  While it is absent, items fail with an
 explicit "driver not found" message — never a silent pass and never a crash.
+
+Loading: install the package and pytest auto-loads this module through the
+``pytest11`` entry point; without an install, load it explicitly with
+``-p veryveri_frontend.pytest_plugin``.  Do not do both in one invocation —
+pytest refuses to register the same module under two names.
 """
 
 from __future__ import annotations

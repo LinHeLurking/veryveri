@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import sys
 import traceback
+import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -41,6 +42,8 @@ def main() -> int:
                 continue
             try:
                 function()
+            except unittest.SkipTest as reason:
+                skipped.append(f"{path.name}::{name} ({reason})")
             except Exception:
                 failures.append((f"{path.name}::{name}", traceback.format_exc()))
             else:

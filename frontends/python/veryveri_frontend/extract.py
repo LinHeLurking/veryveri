@@ -20,7 +20,7 @@ import ast
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import ir, lower, symbols
+from . import ir, lower, models, symbols
 from .emitter import FunctionEmitter, ModuleEmitter
 
 
@@ -60,6 +60,25 @@ class FunctionInfo:
 
 
 @dataclass
+class ModelInfo:
+    """A `vv.model` that made it into the module."""
+
+    symbol: str
+    loc: ir.Loc
+    operations: list[str] = field(default_factory=list)
+    goals: list[tuple[str, str]] = field(default_factory=list)
+
+    def as_json(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "symbol": self.symbol,
+            "operations": list(self.operations),
+            "goals": [{"kind": kind, "name": name} for kind, name in self.goals],
+        }
+        payload.update(self.loc.as_json())
+        return payload
+
+
+@dataclass
 class Extraction:
     """Everything one verification file lowers to."""
 
@@ -69,6 +88,7 @@ class Extraction:
     functions: list[FunctionInfo]
     gaps: list[ir.Gap]
     source_files: list[str]
+    models: list[ModelInfo] = field(default_factory=list)
 
     def gaps_for(self, property_name: str) -> list[ir.Gap]:
         return [gap for gap in self.gaps if gap.owner == property_name]
@@ -78,6 +98,7 @@ class Extraction:
             "verify_file": self.verify_file,
             "properties": [prop.as_json() for prop in self.properties],
             "functions": [function.as_json() for function in self.functions],
+            "models": [model.as_json() for model in self.models],
             "gaps": [gap.as_json() for gap in self.gaps],
             "source_files": self.source_files,
         }
@@ -88,55 +109,6 @@ class Extraction:
 #===-----------------------------------------------------------------------===#
 
 
-@dataclass(frozen=True)
-class DSLBindings:
-    modules: frozenset[str] = frozenset()
-    functions: tuple[tuple[str, str], ...] = ()
-
-    def module_name(self, local: str) -> bool:
-        return local in self.modules
-
-    def function_name(self, local: str) -> str | None:
-        for name, original in self.functions:
-            if name == local:
-                return original
-        return None
-
-    def matches(self, dotted: str, original: str) -> bool:
-        """True when ``dotted`` is ``<dsl module>.v.<original>`` etc."""
-        parts = dotted.split(".")
-        if not parts or parts[-1] != original:
-            return False
-        if len(parts) == 1:
-            return any(name == original for _, name in self.functions)
-        root = parts[0]
-        if root not in self.modules:
-            return False
-        return all(part == "v" for part in parts[1:-1])
-
-
-def _collect_dsl(module: symbols.SourceModule) -> DSLBindings:
-    """Find the local names that refer to ``veryveri`` and ``veryveri.v``."""
-    modules: set[str] = set()
-    functions: list[tuple[str, str]] = []
-    for node in module.tree.body:
-        if isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if base == "veryveri":
-                for alias in node.names:
-                    if alias.name == "v":
-                        modules.add(alias.asname or alias.name)
-            elif base == "veryveri.v":
-                for alias in node.names:
-                    functions.append((alias.asname or alias.name, alias.name))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name in ("veryveri", "veryveri.v"):
-                    local = alias.asname or alias.name.split(".")[0]
-                    modules.add(local)
-    return DSLBindings(frozenset(modules), tuple(functions))
-
-
 def _decorator_dotted(node: ast.expr) -> str:
     target = node.func if isinstance(node, ast.Call) else node
     try:
@@ -145,7 +117,7 @@ def _decorator_dotted(node: ast.expr) -> str:
         return ""
 
 
-def _is_property_decorator(node: ast.expr, dsl: DSLBindings) -> bool:
+def _is_property_decorator(node: ast.expr, dsl: lower.DSLBindings) -> bool:
     dotted = _decorator_dotted(node)
     return bool(dotted) and dsl.matches(dotted, "property")
 
@@ -177,6 +149,10 @@ class _Registry:
         self._symbols: dict[tuple[str, str, str], str] = {}
         self._allocated: set[str] = set()
         self.pending: list[symbols.Function] = []
+        #: Functions lowered as model steps (state in, state out).  Their
+        #: symbols exist before the value-semantics lowering could claim them.
+        self._state_functions: set[tuple[str, str, str]] = set()
+        self._pre_emitted: set[str] = set()
 
     def reserve(self, function: symbols.Function) -> str:
         """Allocate a symbol without queueing a body (used for properties)."""
@@ -196,10 +172,38 @@ class _Registry:
 
     def symbol_for(self, function: symbols.Function) -> str:
         symbol = self.reserve(function)
-        key = (str(function.module.path), function.class_name or "", function.name)
-        if function not in self.pending:
+        if symbol in self._pre_emitted:
+            return symbol
+        if not any(pending is function for pending in self.pending):
             self.pending.append(function)
-        del key
+        return symbol
+
+    def claim_symbol(self, function: symbols.Function) -> str:
+        """Reserve a symbol for a function the model lowering will emit."""
+        return self.reserve(function)
+
+    def mark_state_function(self, function: symbols.Function, symbol: str) -> None:
+        key = (str(function.module.path), function.class_name or "", function.name)
+        self._state_functions.add(key)
+        self._pre_emitted.add(symbol)
+        self.pending = [
+            pending
+            for pending in self.pending
+            if (str(pending.module.path), pending.class_name or "", pending.name) != key
+        ]
+
+    def is_state_function(self, function: symbols.Function) -> bool:
+        key = (str(function.module.path), function.class_name or "", function.name)
+        return key in self._state_functions
+
+    def claim_module_symbol(self, base: str) -> str:
+        """A top-level symbol (a `vv.model`) that cannot collide with functions."""
+        symbol = base
+        suffix = 2
+        while symbol in self._allocated:
+            symbol = f"{base}_{suffix}"
+            suffix += 1
+        self._allocated.add(symbol)
         return symbol
 
     def drain(
@@ -220,7 +224,7 @@ def extract(verify_path: str | Path) -> Extraction:
     """Lower one ``*.verify.py`` file into the shared ``vv`` module."""
     project = symbols.Project(verify_path)
     verify = project.verify_module
-    dsl = _collect_dsl(verify)
+    dsl = lower.collect_dsl(verify)
     gaps = ir.GapLog()
     module_emitter = ModuleEmitter()
     registry = _Registry()
@@ -247,14 +251,14 @@ def extract(verify_path: str | Path) -> Extraction:
             owner=symbol,
             gaps=gaps,
             registry=registry,
-            dsl=lower.DSLBindings(modules=dsl.modules, functions=dsl.functions),
+            dsl=dsl,
             module=function.module,
             result_type=result,
             is_property=False,
         )
         lowerer.bind_parameters(parameters)
         lowerer.run(function.node.body)
-        module_emitter.add_function(emitter.render())
+        module_emitter.add(emitter.render())
         functions.append(FunctionInfo(symbol=symbol, display=function.display_name, loc=function.loc))
 
     properties: list[PropertyInfo] = []
@@ -281,7 +285,7 @@ def extract(verify_path: str | Path) -> Extraction:
             owner=symbol,
             gaps=gaps,
             registry=registry,
-            dsl=lower.DSLBindings(modules=dsl.modules, functions=dsl.functions),
+            dsl=dsl,
             module=verify,
             result_type=None,
             is_property=True,
@@ -292,15 +296,37 @@ def extract(verify_path: str | Path) -> Extraction:
         else:
             lowerer.bind_parameters(parameters)
             lowerer.run(node.body)
-        module_emitter.add_function(emitter.render())
+        module_emitter.add(emitter.render())
         properties.append(
             PropertyInfo(name=node.name, label=_property_label(node), loc=loc)
         )
 
-    # Anything at module level that is not an import, a function or a class is
-    # outside the property slice (model declarations, top-level setup).  It is
-    # represented inside one synthetic function so every gap has a real op and
-    # a real location instead of living only in the JSON report.
+    # Model declarations are module-level units of their own: lower them to
+    # `vv.model` plus the operation functions their bodies need.
+    model_infos: list[ModelInfo] = []
+    model_blocks = [node for node in verify.tree.body if models.is_model_block(node, dsl)]
+    for index, block in enumerate(model_blocks):
+        lowering = models.lower_model(project, verify, dsl, registry, gaps, block, index)
+        if lowering is None:
+            continue
+        module_emitter.add(lowering.text)
+        for text in lowering.functions:
+            module_emitter.add(text)
+        for symbol, display, loc in lowering.function_infos:
+            functions.append(FunctionInfo(symbol=symbol, display=display, loc=loc))
+        model_infos.append(
+            ModelInfo(
+                symbol=lowering.name,
+                loc=lowering.loc or ir.loc_of(verify.display, block),
+                operations=list(lowering.operations),
+                goals=list(lowering.goals),
+            )
+        )
+
+    # Anything at module level that is not an import, a function, a class or a
+    # model is outside the analysed slice.  It is represented inside one
+    # synthetic function so every gap has a real op and a real location instead
+    # of living only in the JSON report.
     module_gaps = [
         statement
         for statement in verify.tree.body
@@ -309,6 +335,7 @@ def extract(verify_path: str | Path) -> Extraction:
             (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
         )
         and not _is_docstring(statement)
+        and not models.is_model_block(statement, dsl)
     ]
     if module_gaps:
         emitter = FunctionEmitter(
@@ -325,7 +352,7 @@ def extract(verify_path: str | Path) -> Extraction:
             )
             gaps.add(description, ir.loc_of(verify.display, statement), _MODULE_SCOPE_SYMBOL, "statement")
         emitter.return_value(None, None, ir.loc_of(verify.display, module_gaps[-1]))
-        module_emitter.add_function(emitter.render())
+        module_emitter.add(emitter.render())
 
     registry.drain(emit_function)
 
@@ -339,6 +366,7 @@ def extract(verify_path: str | Path) -> Extraction:
         functions=functions,
         gaps=gaps.items,
         source_files=[project.display_path(path) for path in project.modules],
+        models=model_infos,
     )
 
 

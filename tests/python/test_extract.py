@@ -114,7 +114,6 @@ def test_supported_subset_lowers_to_dialect_ops():
         "vv.require",
         "vv.ensure",
         "arith.constant",
-        "arith.xori",
         "scf.if",
     }
     missing = required - mnemonics
@@ -125,8 +124,12 @@ def test_supported_subset_lowers_to_dialect_ops():
     assert 'predicate = "sle"' in text
     assert 'predicate = "ne"' in text
     # Conditional expressions and short-circuit boolean operators are regions,
-    # so the untaken branch cannot be executed by accident.
+    # so the untaken branch cannot be executed by accident.  `not` is a
+    # comparison against false rather than `arith.xori`, which the model
+    # backend does not interpret.
     assert text.count("scf.if") >= 3
+    assert "arith.xori" not in text
+    assert "arith.constant false" in text
     # `all(...)` over a sequence and over a nested `range(...)` both quantify.
     assert text.count("vv.quantify") >= 2
     assert 'kind = "all"' in text

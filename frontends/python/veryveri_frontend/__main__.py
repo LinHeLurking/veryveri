@@ -102,8 +102,10 @@ def cmd_extract(args: argparse.Namespace) -> int:
             payload["command"] = "extract --check" if args.check else "extract"
             _write_output(args.report, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         _print_gaps(extraction)
-        if not extraction.properties:
-            sys.stderr.write(f"veryveri-frontend: no @v.property in {extraction.verify_file}\n")
+        if not extraction.properties and not extraction.models:
+            sys.stderr.write(
+                f"veryveri-frontend: no @v.property and no v.model in {extraction.verify_file}\n"
+            )
         if args.check:
             return _run_driver(Path(args.driver), module_path)
         return 0
