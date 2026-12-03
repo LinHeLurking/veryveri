@@ -60,10 +60,85 @@ def VeryVeri_RemOp : VeryVeri_IntBinaryOp<"rem",
     "Integer remainder; requires a nonzero divisor">;
 
 def VeryVeri_CmpOp : VeryVeri_PureOp<"cmp", [SameTypeOperands]> {
-  let summary = "Comparison of two mathematical integers or two values";
-  let arguments = (ins AnyType:$lhs, AnyType:$rhs, I64Attr:$predicate);
+  let summary = "Comparison of two values of the same type";
+  let description = [{
+    The predicate is written as a keyword, not a number: `eq`, `ne`, `slt`,
+    `sle`, `sgt`, `sge` compare mathematical integers (and, for the first two,
+    any comparable value); `flt`, `fle`, `fgt`, `fge` compare floats.  Keeping
+    the spelling in the IR means both frontends and the Lean backend agree on
+    one table instead of inventing an index.
+  }];
+  let arguments = (ins AnyType:$lhs, AnyType:$rhs, StrAttr:$predicate);
   let results = (outs I1:$result);
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs)";
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// Strings, records and containers
+//===----------------------------------------------------------------------===//
+
+def VeryVeri_StringConstantOp : VeryVeri_PureOp<"string.const", [ConstantLike]> {
+  let summary = "String literal";
+  let arguments = (ins StrAttr:$value);
+  let results = (outs VeryVeri_StringType:$result);
+  let assemblyFormat = "$value attr-dict";
+}
+
+def VeryVeri_FieldOp : VeryVeri_PureOp<"field"> {
+  let summary = "Read a record field";
+  let arguments = (ins AnyType:$record, StrAttr:$field);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$record attr-dict `:` type($record) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_ConstructOp : VeryVeri_PureOp<"construct"> {
+  let summary = "Build a record value";
+  let arguments = (ins Variadic<AnyType>:$values, StrArrayAttr:$fields);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "`(` $values `)` attr-dict `:` functional-type($values, $result)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_LenOp : VeryVeri_PureOp<"len"> {
+  let summary = "Number of elements of a sequence, set, map or string";
+  let arguments = (ins AnyType:$value);
+  let results = (outs VeryVeri_IntType:$result);
+  let assemblyFormat = "$value attr-dict `:` type($value)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_IndexOp : VeryVeri_PureOp<"index"> {
+  let summary = "Read an element of a sequence or a value of a map";
+  let arguments = (ins AnyType:$container, AnyType:$index);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$container `,` $index attr-dict `:` type($container) `,` type($index) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_RangeOp : VeryVeri_PureOp<"range"> {
+  let summary = "Half-open integer range";
+  let arguments = (ins VeryVeri_IntType:$lower, VeryVeri_IntType:$upper);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$lower `,` $upper attr-dict `:` type($lower) `,` type($upper) `->` type($result)";
+  let hasVerifier = 1;
+}
+
+def VeryVeri_QuantifyOp : VeryVeri_Op<"quantify", [
+    RecursiveMemoryEffects, SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "`all`/`any` over the elements of a sequence or set";
+  let description = [{
+    Short-circuiting quantification over a finite collection.  `kind` is
+    `all` or `any`; `binder` names the element in the source, which keeps
+    diagnostics and generated counterexamples readable.  The body yields one
+    boolean per element.
+  }];
+  let arguments = (ins AnyType:$sequence, StrAttr:$kind, StrAttr:$binder);
+  let results = (outs I1:$result);
+  let regions = (region SizedRegion<1>:$body);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//

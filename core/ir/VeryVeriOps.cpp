@@ -6,6 +6,7 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/OpImplementation.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringSet.h"
 
 using namespace mlir;
 using namespace veryveri::vv;
@@ -44,6 +45,197 @@ void IntConstantOp::print(OpAsmPrinter &printer) {
   printer << ' ' << getValue();
   printer.printOptionalAttrDict(getOperation()->getAttrs(),
                                 /*elidedAttrs=*/{"value"});
+}
+
+//===----------------------------------------------------------------------===//
+// CmpOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult CmpOp::verify() {
+  static const llvm::StringSet<> integerPredicates = {
+      "eq", "ne", "slt", "sle", "sgt", "sge"};
+  static const llvm::StringSet<> floatPredicates = {"eq",  "ne", "flt",
+                                                    "fle", "fgt", "fge"};
+  Type type = getLhs().getType();
+  bool isFloat = isa<FloatType>(type);
+  const llvm::StringSet<> &allowed = isFloat ? floatPredicates
+                                             : integerPredicates;
+  if (!allowed.contains(getPredicate()))
+    return emitOpError() << "does not support the predicate \""
+                         << getPredicate() << "\" for " << type;
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// Records and containers
+//===----------------------------------------------------------------------===//
+
+/// Looks up a field type in a record type, or returns null when the record has
+/// no such field.
+static Type fieldTypeOf(RecordType record, StringRef name) {
+  SmallVector<StringRef> names = getRecordFieldNames(record);
+  ArrayRef<Type> types = record.getFieldTypes();
+  for (auto [index, field] : llvm::enumerate(names))
+    if (field == name)
+      return types[index];
+  return {};
+}
+
+LogicalResult FieldOp::verify() {
+  auto record = dyn_cast<RecordType>(getRecord().getType());
+  if (!record)
+    return emitOpError() << "expects a record operand, got "
+                         << getRecord().getType();
+  Type fieldType = fieldTypeOf(record, getField());
+  if (!fieldType)
+    return emitOpError() << "reads field \"" << getField()
+                         << "\" that " << record << " does not have";
+  if (fieldType != getResult().getType())
+    return emitOpError() << "field \"" << getField() << "\" has type "
+                         << fieldType << ", not " << getResult().getType();
+  return success();
+}
+
+LogicalResult ConstructOp::verify() {
+  auto record = dyn_cast<RecordType>(getResult().getType());
+  if (!record)
+    return emitOpError() << "expects a record result, got "
+                         << getResult().getType();
+
+  SmallVector<StringRef> names = getRecordFieldNames(record);
+  ArrayRef<Type> types = record.getFieldTypes();
+  ArrayRef<Attribute> fields = getFields().getValue();
+
+  if (fields.size() != getValues().size())
+    return emitOpError() << "constructs " << getValues().size()
+                         << " values into " << fields.size() << " fields";
+  if (fields.size() != names.size())
+    return emitOpError() << "names " << fields.size()
+                         << " fields but the record has " << names.size();
+
+  // Field order follows the source (keyword arguments, dict literals); the
+  // record type fixes the schema, so matching by name keeps both frontends
+  // from having to reorder values to please the verifier.
+  llvm::SmallDenseSet<StringRef> seen;
+  for (auto [index, field] : llvm::enumerate(fields)) {
+    auto name = dyn_cast<StringAttr>(field);
+    if (!name)
+      return emitOpError() << "field names must be strings";
+    auto position = llvm::find(names, name.getValue());
+    if (position == names.end())
+      return emitOpError() << "names field \"" << name.getValue()
+                           << "\" that " << record << " does not have";
+    if (!seen.insert(name.getValue()).second)
+      return emitOpError() << "sets field \"" << name.getValue()
+                           << "\" twice";
+    size_t slot = position - names.begin();
+    if (types[slot] != getValues()[index].getType())
+      return emitOpError() << "value for \"" << name.getValue() << "\" has type "
+                           << getValues()[index].getType() << ", expected "
+                           << types[slot];
+  }
+  return success();
+}
+
+LogicalResult LenOp::verify() {
+  Type type = getValue().getType();
+  if (!isa<SeqType, SetType, MapType, StringType, BytesType>(type))
+    return emitOpError() << "expects a sequence, set, map, string or bytes, got "
+                         << type;
+  return success();
+}
+
+LogicalResult IndexOp::verify() {
+  Type container = getContainer().getType();
+  if (auto sequence = dyn_cast<SeqType>(container)) {
+    if (!isa<IntType>(getIndex().getType()))
+      return emitOpError() << "indexes a sequence with "
+                           << getIndex().getType() << ", expected !vv.int";
+    if (sequence.getElementType() != getResult().getType())
+      return emitOpError() << "sequence holds " << sequence.getElementType()
+                           << ", not " << getResult().getType();
+    return success();
+  }
+  if (auto map = dyn_cast<MapType>(container)) {
+    if (map.getKeyType() != getIndex().getType())
+      return emitOpError() << "indexes a map keyed by " << map.getKeyType()
+                           << " with " << getIndex().getType();
+    if (map.getValueType() != getResult().getType())
+      return emitOpError() << "map holds " << map.getValueType() << ", not "
+                           << getResult().getType();
+    return success();
+  }
+  return emitOpError() << "expects a sequence or map, got " << container;
+}
+
+LogicalResult RangeOp::verify() {
+  auto sequence = dyn_cast<SeqType>(getResult().getType());
+  if (!sequence || !isa<IntType>(sequence.getElementType()))
+    return emitOpError() << "produces " << getResult().getType()
+                         << ", expected !vv.seq<!vv.int>";
+  return success();
+}
+
+ParseResult QuantifyOp::parse(OpAsmParser &parser, OperationState &result) {
+  OpAsmParser::UnresolvedOperand sequence;
+  Type sequenceType;
+  if (parser.parseOperand(sequence) ||
+      parser.parseOptionalAttrDict(result.attributes) ||
+      parser.parseColonType(sequenceType))
+    return failure();
+  if (parser.resolveOperand(sequence, sequenceType, result.operands))
+    return failure();
+
+  Type elementType;
+  if (auto seq = dyn_cast<SeqType>(sequenceType))
+    elementType = seq.getElementType();
+  else if (auto set = dyn_cast<SetType>(sequenceType))
+    elementType = set.getElementType();
+  else
+    return parser.emitError(parser.getCurrentLocation())
+           << "expects a sequence or set to quantify over, got " << sequenceType;
+
+  if (parser.parseArrow())
+    return failure();
+  Type resultType;
+  if (parser.parseType(resultType))
+    return failure();
+  if (!isa<IntegerType>(resultType))
+    return parser.emitError(parser.getCurrentLocation())
+           << "expects a boolean result, got " << resultType;
+  result.addTypes(resultType);
+
+  OpAsmParser::Argument element;
+  element.type = elementType;
+  Region *body = result.addRegion();
+  if (parser.parseRegion(*body, element))
+    return failure();
+  return success();
+}
+
+void QuantifyOp::print(OpAsmPrinter &printer) {
+  printer << ' ' << getSequence();
+  printer.printOptionalAttrDict(getOperation()->getAttrs());
+  printer << " : " << getSequence().getType() << " -> i1 ";
+  printer.printRegion(getBody(), /*printEntryBlockArgs=*/true);
+}
+
+LogicalResult QuantifyOp::verify() {
+  if (getKind() != "all" && getKind() != "any")
+    return emitOpError() << "expects kind \"all\" or \"any\", got \""
+                         << getKind() << "\"";
+  if (!isa<SeqType, SetType>(getSequence().getType()))
+    return emitOpError() << "quantifies over " << getSequence().getType()
+                         << ", expected a sequence or set";
+  Block &entry = getBody().front();
+  if (entry.getNumArguments() != 1)
+    return emitOpError() << "expects one bound variable, got "
+                         << entry.getNumArguments();
+  auto yield = dyn_cast<YieldOp>(entry.getTerminator());
+  if (!yield || yield.getValues().size() != 1 ||
+      !isa<IntegerType>(yield.getValues().front().getType()))
+    return emitOpError() << "expects the body to yield one boolean";
+  return success();
 }
 
 //===----------------------------------------------------------------------===//

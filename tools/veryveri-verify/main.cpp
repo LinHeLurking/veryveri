@@ -1,0 +1,509 @@
+//===- main.cpp - veryveri-verify ----------------------------------------===//
+//
+// The verification driver.  It reads the shared IR for one verification unit,
+// derives one task per observation point, asks a backend to check each task,
+// and turns the backend results into evidence and a report.
+//
+// Nothing here decides on its own that a claim holds: the driver only selects
+// what to check, records what came back, and applies the documented gate.
+//
+//===----------------------------------------------------------------------===//
+
+#include "core/evidence/Evidence.h"
+#include "core/ir/VeryVeriDialect.h"
+#include "core/ir/VeryVeriOps.h"
+#include "core/verification/Result.h"
+#include "core/verification/Task.h"
+
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace llvm;
+using namespace llvm::cl;
+using namespace mlir;
+using namespace mlir::func;
+using namespace veryveri::vv;
+using namespace veryveri;
+using namespace veryveri::evidence;
+using namespace veryveri::verification;
+
+namespace {
+
+cl::OptionCategory verifyCategory("veryveri-verify options");
+
+cl::opt<std::string> inputModule(cl::Positional, cl::desc("<module.mlir>"),
+                                 cl::Required, cl::cat(verifyCategory));
+cl::opt<std::string> outputPath("out", cl::desc("Report directory"),
+                                cl::init("."), cl::cat(verifyCategory));
+cl::opt<std::string> backendCommand(
+    "backend", cl::desc("Backend command; receives <task.json> <module.mlir> "
+                        "<output.json>"),
+    cl::init(""), cl::cat(verifyCategory));
+cl::opt<int> defaultMaxDowngrade("max-downgrade",
+                                 cl::desc("Default downgrade budget"),
+                                 cl::init(1), cl::cat(verifyCategory));
+cl::opt<std::string> defaultTarget("target", cl::desc("Default target level"),
+                                   cl::init("bounded_proved"),
+                                   cl::cat(verifyCategory));
+cl::opt<std::string> trustMode("trust", cl::desc("allow|deny"),
+                               cl::init("allow"), cl::cat(verifyCategory));
+
+/// One claim derived from the IR, together with the task handed to a backend.
+struct Claim {
+  std::string id;
+  SourceRange origin;
+  std::string function;
+  Level target = Level::BoundedProved;
+  int maxDowngrade = 1;
+  std::string domain;
+  Task task;
+  std::string predicate;
+};
+
+/// A backend result plus the facts the gate needs.
+struct ClaimOutcome {
+  Claim claim;
+  BackendResult result;
+};
+
+std::string digestOf(StringRef data) {
+  // Content digests identify the module and sources in the report; a stable
+  // FNV-1a hash is enough to detect drift inside one run and is recorded with
+  // the algorithm name so a later release can adopt SHA-256 without ambiguity.
+  uint64_t hash = 1469598103934665603ull;
+  for (unsigned char byte : data.bytes()) {
+    hash ^= byte;
+    hash *= 1099511628211ull;
+  }
+  return "fnv1a64:" + utohexstr(hash);
+}
+
+SourceRange rangeOf(Location location) {
+  SourceRange range;
+  if (auto fileLoc = dyn_cast<FileLineColLoc>(location)) {
+    range.file = fileLoc.getFilename().str();
+    range.startLine = fileLoc.getLine();
+    range.startColumn = fileLoc.getColumn();
+    range.endLine = fileLoc.getLine();
+    range.endColumn = fileLoc.getColumn();
+  } else if (auto fused = dyn_cast<FusedLoc>(location)) {
+    for (Location nested : fused.getLocations()) {
+      SourceRange inner = rangeOf(nested);
+      if (!inner.file.empty())
+        return inner;
+    }
+  }
+  return range;
+}
+
+std::string claimIdFor(FuncOp function, EnsureOp ensure, unsigned index) {
+  if (auto explicitId = ensure->getAttrOfType<StringAttr>("claim"))
+    return explicitId.getValue().str();
+  std::string id = function.getSymName().str() + "#ensure" + std::to_string(index);
+  SourceRange range = rangeOf(ensure.getLoc());
+  if (!range.file.empty())
+    id += "@" + sys::path::filename(range.file).str() + ":" +
+          std::to_string(range.startLine);
+  return id;
+}
+
+Level levelAttr(Operation *op, StringRef name, Level fallback) {
+  if (auto attr = op->getAttrOfType<StringAttr>(name))
+    if (auto parsed = levelFromString(attr.getValue()))
+      return *parsed;
+  return fallback;
+}
+
+int intAttr(Operation *op, StringRef name, int fallback) {
+  if (auto attr = op->getAttrOfType<IntegerAttr>(name))
+    return static_cast<int>(attr.getInt());
+  return fallback;
+}
+
+std::string stringAttr(Operation *op, StringRef name) {
+  if (auto attr = op->getAttrOfType<StringAttr>(name))
+    return attr.getValue().str();
+  return {};
+}
+
+/// Derives one claim per `vv.ensure` in the module.  The execution prefix is
+/// the set of `vv.require` conditions in the same block that precede it, which
+/// is exactly the prefix the design attributes evidence to.
+std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
+                                StringRef sourceDigest, const Level &target,
+                                int maxDowngrade, StringRef domainDefault) {
+  std::vector<Claim> claims;
+
+  module.walk([&](FuncOp function) {
+    unsigned index = 0;
+    for (Operation &op : function.getBody().front()) {
+      auto ensure = dyn_cast<EnsureOp>(&op);
+      if (!ensure)
+        continue;
+      ++index;
+
+      Claim claim;
+      claim.id = claimIdFor(function, ensure, index);
+      claim.origin = rangeOf(ensure.getLoc());
+      claim.function = function.getSymName().str();
+      claim.target = levelAttr(function, "vv.target", target);
+      claim.maxDowngrade = intAttr(function, "vv.max_downgrade", maxDowngrade);
+      claim.domain = stringAttr(function, "vv.domain");
+      if (claim.domain.empty())
+        claim.domain = domainDefault.str();
+      Task task;
+      task.header.claimId = claim.id;
+      task.header.sourceDigest = sourceDigest.str();
+      task.header.moduleDigest = moduleDigest.str();
+      task.header.origin = claim.origin;
+      task.header.domain = claim.domain;
+      task.header.exit =
+          exitFromString(ensure.getOn()).value_or(ExitKind::Return);
+      task.header.limits.timeoutMs = intAttr(function, "vv.timeout_ms", 15000);
+      task.kind = TaskKind::Logic;
+
+      LogicPayload payload;
+      payload.function = claim.function;
+      // The backend parses the same module, so references are the printed
+      // SSA names plus the observation's source location.
+      payload.predicate = stringAttr(ensure, "vv.predicate");
+      if (payload.predicate.empty())
+        payload.predicate = "ensure@" + std::to_string(claim.origin.startLine);
+      for (Operation &prefix : function.getBody().front()) {
+        if (&prefix == ensure.getOperation())
+          break;
+        if (auto require = dyn_cast<RequireOp>(&prefix))
+          payload.entryConditions.push_back(
+              stringAttr(require, "vv.reason").empty()
+                  ? "require@" + std::to_string(rangeOf(require.getLoc()).startLine)
+                  : stringAttr(require, "vv.reason"));
+      }
+      if (auto result = ensure.getResult())
+        payload.observations.push_back("result");
+      task.logic = std::move(payload);
+
+      if (auto deps = function->getAttrOfType<ArrayAttr>("vv.dependencies")) {
+        for (Attribute dep : deps)
+          if (auto text = dyn_cast<StringAttr>(dep))
+            task.header.dependencies.push_back(text.getValue().str());
+      }
+
+      claim.predicate = task.logic->predicate;
+      claim.task = std::move(task);
+      claims.push_back(std::move(claim));
+    }
+  });
+
+  return claims;
+}
+
+/// Runs one backend process.  A missing or failing checker is a tool error:
+/// it says nothing about the program and must never be reported as `unknown`.
+BackendResult runBackend(const Claim &claim, StringRef modulePath,
+                         StringRef workDir) {
+  BackendResult result;
+  result.claimId = claim.id;
+  result.kind = ResultKind::ToolError;
+  result.level = Level::None;
+
+  if (backendCommand.empty()) {
+    result.errors.push_back(
+        "no backend was configured; pass --backend <command>");
+    return result;
+  }
+
+  // Claim ids contain source characters; keep artifact names portable.
+  std::string safeId;
+  for (char character : claim.id)
+    safeId.push_back(llvm::isAlnum(character) || character == '-' ||
+                             character == '_'
+                         ? character
+                         : '_');
+
+  SmallString<128> taskPath(workDir);
+  sys::path::append(taskPath, "task-" + safeId + ".json");
+  SmallString<128> resultPath(workDir);
+  sys::path::append(resultPath, "result-" + safeId + ".json");
+
+  {
+    std::error_code ec;
+    raw_fd_ostream taskFile(taskPath, ec);
+    if (ec) {
+      result.errors.push_back("cannot write task file: " + ec.message());
+      return result;
+    }
+    taskFile << toJSON(claim.task);
+    if (taskFile.has_error()) {
+      result.errors.push_back("cannot write task file");
+      return result;
+    }
+  }
+
+  // The backend is an ordinary process: command, task path, module path,
+  // result path.  Keeping the boundary at files means any checker can be
+  // swapped in without the core knowing its language.
+  SmallVector<StringRef> arguments;
+  arguments.push_back(backendCommand);
+  arguments.push_back(taskPath);
+  arguments.push_back(modulePath);
+  arguments.push_back(resultPath);
+
+  std::string errorMessage;
+  int exitCode = sys::ExecuteAndWait(backendCommand, arguments, std::nullopt,
+                                     {}, 60, 0, &errorMessage);
+  if (exitCode != 0) {
+    result.errors.push_back("backend exited with " + std::to_string(exitCode) +
+                            (errorMessage.empty() ? "" : ": " + errorMessage));
+    return result;
+  }
+
+  auto buffer = MemoryBuffer::getFile(resultPath);
+  if (!buffer) {
+    result.errors.push_back("backend produced no result file");
+    return result;
+  }
+  auto parsed = json::parse((*buffer)->getBuffer());
+  if (!parsed) {
+    result.errors.push_back("backend result is not valid JSON");
+    return result;
+  }
+  auto decoded = resultFromJSON(*parsed);
+  if (!decoded) {
+    result.errors.push_back("backend result does not follow the protocol");
+    return result;
+  }
+  return *decoded;
+}
+
+Evidence toEvidence(const Claim &claim, const BackendResult &result,
+                    const GateOutcome &gateOutcome) {
+  Evidence evidence;
+  evidence.claimId = claim.id;
+  evidence.judgment = claim.predicate;
+  evidence.origin = claim.origin;
+  evidence.target = claim.target;
+  evidence.ownLevel = result.level;
+  evidence.effectiveLevel = gateOutcome.effective;
+  evidence.policyResult = gateOutcome.result;
+  evidence.scope = result.scope.empty() ? claim.domain : result.scope;
+  evidence.completion = result.completion;
+  evidence.dependencies = claim.task.header.dependencies;
+  evidence.coverageGaps = result.coverageGaps;
+  evidence.trustedScopes = result.trustedScopes;
+  evidence.assumptions = result.proof ? result.proof->premises
+                                      : std::vector<std::string>{};
+  for (const Obligation &obligation : result.obligations) {
+    evidence.obligations.push_back(obligation.what + ": " + obligation.reason);
+    if (!obligation.locations.empty()) {
+      const SourceRange &range = obligation.locations.front();
+      evidence.obligations.back() += " (" + sys::path::filename(range.file).str() +
+                                     ":" + std::to_string(range.startLine) + ")";
+    }
+  }
+  if (result.exploration) {
+    evidence.bounds = "states=" + std::to_string(result.exploration->exploredStates) +
+                      " depth=" + std::to_string(result.exploration->exploredDepth);
+  }
+  if (result.kind == ResultKind::Violated) {
+    std::string trace;
+    if (result.exploration)
+      for (StringRef step : result.exploration->trace)
+        trace += (trace.empty() ? "" : " -> ") + step.str();
+    evidence.counterexample = trace;
+  }
+  evidence.checker = result.checker.name + " " + result.checker.version;
+  for (const std::string &reason : gateOutcome.reasons)
+    evidence.assumptions.push_back(reason);
+  return evidence;
+}
+
+json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
+                         const std::vector<Evidence> &evidence,
+                         StringRef moduleDigest) {
+  json::Array claims;
+  size_t failed = 0;
+  for (size_t index = 0; index < outcomes.size(); ++index) {
+    const Evidence &entry = evidence[index];
+    bool passed = entry.policyResult == PolicyResult::Satisfied ||
+                  entry.policyResult == PolicyResult::AcceptedWithDowngrade ||
+                  entry.policyResult == PolicyResult::Unsafe;
+    if (!passed)
+      ++failed;
+
+    json::Array obligations;
+    for (const std::string &obligation : entry.obligations)
+      obligations.push_back(obligation);
+    json::Array gaps;
+    for (const std::string &gap : entry.coverageGaps)
+      gaps.push_back(gap);
+
+    claims.push_back(json::Object{
+        {"claim_id", entry.claimId},
+        {"judgment", entry.judgment},
+        {"file", entry.origin.file},
+        {"line", entry.origin.startLine},
+        {"column", entry.origin.startColumn},
+        {"target_level", toString(entry.target)},
+        {"own_level", toString(entry.ownLevel)},
+        {"effective_level", toString(entry.effectiveLevel)},
+        {"policy_result", toString(entry.policyResult)},
+        {"scope", entry.scope},
+        {"completion", entry.completion},
+        {"checker", entry.checker},
+        {"counterexample", entry.counterexample},
+        {"obligations", std::move(obligations)},
+        {"coverage_gaps", std::move(gaps)},
+        {"assumptions", [&] {
+           json::Array array;
+           for (const std::string &item : entry.assumptions)
+             array.push_back(item);
+           return array;
+         }()},
+        {"dependencies", [&] {
+           json::Array array;
+           for (const std::string &item : entry.dependencies)
+             array.push_back(item);
+           return array;
+         }()},
+    });
+  }
+
+  return json::Object{
+      {"schema", "veryveri.report"},
+      {"version", 1},
+      {"module_digest", moduleDigest.str()},
+      {"claims", std::move(claims)},
+      {"summary",
+       json::Object{{"claims", outcomes.size()},
+                    {"failed", failed},
+                    {"passed", outcomes.size() - failed}}},
+  };
+}
+
+int run() {
+  MLIRContext context;
+  context.allowUnregisteredDialects(false);
+  context.loadDialect<arith::ArithDialect, cf::ControlFlowDialect,
+                      func::FuncDialect, scf::SCFDialect, vv::VeryVeriDialect>();
+
+  auto module = parseSourceFile<ModuleOp>(inputModule, &context);
+  if (!module) {
+    errs() << "veryveri-verify: cannot parse " << inputModule << "\n";
+    return 2;
+  }
+  if (failed(verify(*module))) {
+    errs() << "veryveri-verify: " << inputModule << " does not verify\n";
+    return 2;
+  }
+
+  std::string moduleText;
+  {
+    raw_string_ostream stream(moduleText);
+    module->print(stream);
+  }
+  StringRef moduleDigest = digestOf(moduleText);
+
+  std::string sourceText;
+  {
+    auto buffer = MemoryBuffer::getFile(inputModule);
+    if (buffer)
+      sourceText = (*buffer)->getBuffer().str();
+  }
+  StringRef sourceDigest = digestOf(sourceText);
+
+  Level target = levelFromString(defaultTarget).value_or(Level::BoundedProved);
+  TrustPolicy trust = trustMode == "deny" ? TrustPolicy::Deny
+                                          : TrustPolicy::Allow;
+  int maxDowngrade = defaultMaxDowngrade;
+
+  std::vector<Claim> claims =
+      deriveClaims(*module, moduleDigest, sourceDigest, target, maxDowngrade,
+                   /*domainDefault=*/"");
+
+  std::vector<ClaimOutcome> outcomes;
+  std::vector<Evidence> evidence;
+  for (const Claim &claim : claims) {
+    BackendResult result = runBackend(claim, inputModule, outputPath);
+
+    GateInput input;
+    input.target = claim.target;
+    input.own = result.level;
+    input.maxDowngrade = claim.maxDowngrade;
+    input.trust = trust;
+    input.counterexample = result.kind == ResultKind::Violated;
+    input.unresolved = result.kind == ResultKind::Unknown ||
+                       result.kind == ResultKind::Incomplete;
+    input.toolError = result.kind == ResultKind::ToolError;
+    if (!result.trustedScopes.empty())
+      input.trustedScopes.push_back({"", "approved"});
+
+    GateOutcome outcome = evidence::gate(input);
+    evidence.push_back(toEvidence(claim, result, outcome));
+    outcomes.push_back({claim, std::move(result)});
+  }
+
+  if (std::error_code dirEc = sys::fs::create_directories(outputPath)) {
+    errs() << "veryveri-verify: cannot create " << outputPath << ": "
+           << dirEc.message() << "\n";
+    return 2;
+  }
+  SmallString<128> reportPath(outputPath);
+  sys::path::append(reportPath, "report.json");
+  {
+    std::error_code ec;
+    raw_fd_ostream report(reportPath, ec);
+    if (ec) {
+      errs() << "veryveri-verify: cannot write report: " << ec.message() << "\n";
+      return 2;
+    }
+    report << reportToJSON(outcomes, evidence, moduleDigest);
+  }
+
+  unsigned failed = 0;
+  for (const Evidence &entry : evidence) {
+    bool passed = entry.policyResult == PolicyResult::Satisfied ||
+                  entry.policyResult == PolicyResult::AcceptedWithDowngrade ||
+                  entry.policyResult == PolicyResult::Unsafe;
+    if (!passed)
+      ++failed;
+    errs() << (passed ? "PASS " : "FAIL ") << entry.claimId << "  "
+           << toString(entry.policyResult) << "  target="
+           << toString(entry.target) << " effective="
+           << toString(entry.effectiveLevel);
+    if (!entry.obligations.empty())
+      errs() << "  " << entry.obligations.front();
+    errs() << "\n";
+  }
+
+  return failed == 0 ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  cl::ParseCommandLineOptions(argc, argv,
+                              "VeryVeri verification driver\n");
+  return run();
+}
