@@ -16,6 +16,8 @@ const cli = resolve(root, 'dist/cli.js');
 const policyFile = 'src/evidence/policy.ts';
 const policy = readFileSync(resolve(root, policyFile), 'utf8');
 const indexFile = 'src/evidence/index.ts';
+const nativeSpec = 'examples/properties/evidence/finalizer.test.ts';
+const nativeOracle = 'examples/properties/evidence/graphs.ts';
 const index = readFileSync(resolve(root, indexFile), 'utf8');
 const args = process.argv.slice(2);
 if (args.length && (args.length !== 2 || args[0] !== '--out'))
@@ -238,15 +240,47 @@ async function checkGraphs(label, cwd, inputs) {
     assert.equal(sha(text), report.artifacts[ref]);
     return text;
   };
-  const runtime = await loadRuntime(join(scratch, label + '-execution'),
-    stored(report.sources[indexFile].artifact), stored(report.sources[policyFile].artifact));
-  const { cases, counterexample } = checkFinalizer(runtime.finalizeEvidence, runtime.makeEvidence);
+  // Run the normal native test entry point. The separate report retains its IR,
+  // scoped symbolic results and source-mapped evidence for each of the four assertions.
+  const nativeOut = join(out, 'native');
+  if (cwd !== root) for (const file of [nativeSpec, nativeOracle, 'src/ir.ts']) {
+    write(join(cwd, file), readFileSync(join(root, file), 'utf8'));
+  }
+  const expectedFailure = label === 'mutant-propagation';
+  try {
+    await exec(process.execPath, [cli, 'test', nativeSpec, '--out', nativeOut], { cwd, timeout: 120000, maxBuffer: 32 * 1024 * 1024 });
+    assert.equal(expectedFailure, false, 'native mutation escaped the four assertions');
+  } catch (error) {
+    if (!expectedFailure || error.code !== 1) throw error;
+  }
+  const native = JSON.parse(readFileSync(join(nativeOut, 'report.json'), 'utf8'));
+  const finite = native.evidence.filter(row => row.judgment === 'host_finite');
+  assert.equal(finite.length, 4);
+  const cases = 2592;
+  for (const pred of ['gradesMatch', 'policiesMatch', 'inputOrderMatches', 'pathsMatch']) {
+    const row = finite.find(r => r.predicate.includes(pred));
+    assert.equal(row?.explored_states_or_depth?.attempted, cases, pred);
+    assert.equal(row.policy_result, expectedFailure && pred === 'pathsMatch' ? 'violated' : 'satisfied', pred);
+  }
+  for (const file of [indexFile, policyFile]) assert.equal(native.sources[resolve(cwd, file)].sha256, report.sources[file].sha256);
+  let counterexample = null;
+  const failed = finite.find(row => row.counterexample);
+  if (failed) {
+    const runtime = await loadRuntime(join(scratch, label + '-execution'),
+      stored(report.sources[indexFile].artifact), stored(report.sources[policyFile].artifact));
+    // Reproduce the first failing tuple against the archived implementation and
+    // the original independent oracle, retaining the missing chain for `show`.
+    ({ counterexample } = checkFinalizer(runtime.finalizeEvidence, runtime.makeEvidence, [failed.counterexample.inputs.input]));
+    assert.ok(counterexample);
+  }
   const ir = JSON.parse(stored(report.ir_artifact));
   const fn = ir.find(source => source.file === indexFile).functions.find(fn => fn.name === 'finalizeEvidence');
   const store = archive(out);
   const oracle = store.artifact('finalizer-domain.mjs', readFileSync(new URL('./finalizer-domain.mjs', import.meta.url), 'utf8'));
   const model = store.artifact('finite-graph-check.json', JSON.stringify({
-    domain, oracle, implementation: [indexFile, policyFile].map(file => report.sources[file]),
+    domain, oracle, native_report: { path: 'native/report.json', sha256: sha(readFileSync(join(nativeOut, 'report.json'))) },
+    assertions: finite.map(row => ({ claim_id: row.claim_id, predicate: row.predicate, policy_result: row.policy_result, counts: row.explored_states_or_depth })),
+    implementation: [indexFile, policyFile].map(file => report.sources[file]),
     compiler: ts.version, target: 'ES2022', module: 'ESNext',
   }, null, 2));
   const result = store.artifact('finite-graph-result.json', JSON.stringify({ cases, counterexample }, null, 2));

@@ -172,7 +172,8 @@ function bind(spec: ModuleSpec, ir: SourceIR, irs: SourceIR[]): Operation[] {
     if (parameter.type.kind !== 'Record')
       throw new Error(`${fn.symbol}: unsupported parameter ${parameter.name}, expected a mapped record`);
     const mappings = new Map<string, string>();
-    for (const [alias, path] of spec.fields) {
+    for (const [alias, sourcePath] of spec.fields) {
+      const path = spec.recordState ? `${parameter.name}.${sourcePath}` : sourcePath;
       const [root, member] = path.split('.');
       if (root !== parameter.name) continue;
       const field = parameter.type.fields[member];

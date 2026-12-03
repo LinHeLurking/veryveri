@@ -51,9 +51,9 @@ function* cases() {
                 };
 }
 
-export function checkFinalizer(finalizeEvidence, makeEvidence) {
+export function checkFinalizer(finalizeEvidence, makeEvidence, samples) {
   let count = 0;
-  for (const input of cases()) {
+  for (const input of samples ?? cases()) {
     const { edges: selected, levels: own, trustedLeaf, budget, order } = input;
     const paths = possiblePaths.filter((path) =>
       path.every((to, i) => i === 0 || selected.some(([a, b]) => a === path[i - 1] && b === to)),
@@ -123,6 +123,6 @@ export function checkFinalizer(finalizeEvidence, makeEvidence) {
     domain.trusted_leaf.length *
     domain.budgets.length *
     domain.orders.length;
-  assert.equal(count, expectedCases, 'every configuration in the declared domain must be visited');
+  if (!samples) assert.equal(count, expectedCases, 'every configuration in the declared domain must be visited');
   return { cases: count, counterexample: null };
 }

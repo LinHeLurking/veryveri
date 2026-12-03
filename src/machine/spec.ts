@@ -22,6 +22,10 @@ export interface ModuleSpec {
   fields: Map<string, string>;
   initial: Values;
   tasks: Map<string, Expr>;
+  /** Legacy task declarations imply weak fairness. Native declarations select it per operation. */
+  weakFair?: Set<string>;
+  /** Native model fields refer to members of each operation's single record parameter. */
+  recordState?: boolean;
   goals: Goal[];
   gaps: string[];
   origins: Loc[];

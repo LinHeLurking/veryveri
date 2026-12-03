@@ -47,6 +47,9 @@ export interface Path {
   missing: { terms: string[]; provided: string }[];
 }
 interface Services extends CallServices {
+  /** A native test may execute a resolved source body in its caller's symbolic frame. */
+  sourceCall?: (expr: Expr, args: Value[], path: Path) => Promise<Step[]>;
+  sourceGuard?: (path: Path, condition: string, guard: Expr) => Fact;
   terms: Terms;
   fn: Fn;
   asserts: boolean;
@@ -227,7 +230,8 @@ export class Flow {
   }
   private branch(p: Path, cond: string, guard?: Expr, decision?: Expr): Path {
     const q = copy(p);
-    q.conditions = [...p.conditions, cond];
+    if (guard && this.svc.sourceGuard) q.facts = [...p.facts, this.svc.sourceGuard(p, cond, guard)];
+    else q.conditions = [...p.conditions, cond];
     if (guard) q.guards = [...p.guards, { expr: guard, term: cond, env: new Map(p.env), entry: p.entry }];
     if (decision)
       q.decisions = [...p.decisions, { expr: decision, term: cond, env: new Map(p.env), entry: p.entry }];
@@ -1336,6 +1340,10 @@ export class Flow {
         continue;
       }
       if (e.op === 'call') {
+        if (this.svc.sourceCall) {
+          out.push(...await this.svc.sourceCall(e, args, q));
+          continue;
+        }
         const target = this.svc.definition(String(e.value));
         if (target && this.stack.includes(target.symbol) && args.some((v) => v.recursiveInput && v.borrowedElement)) {
           out.push({p: stopped(q, 'Recursive call on a symbolic record needs a structural termination argument'), v: unknown});
@@ -1528,7 +1536,7 @@ export class Flow {
     this.work.feasible.set(p.conditions,feasible);
     return feasible;
   }
-  private async block(paths: Path[], body: Stmt[]): Promise<Path[]> {
+  async block(paths: Path[], body: Stmt[]): Promise<Path[]> {
     for (const [index,s] of body.entries()) {
       const out: Path[] = [];
       for (const p of paths) {

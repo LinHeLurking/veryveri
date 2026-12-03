@@ -522,6 +522,11 @@ function binary(e: Expr, a: Value, b: Value, hooks: Hooks): Value {
     return scalar('Bool', predicates.length === 0 ? 'false' : predicates.length === 1 ? predicates[0] : `(or ${predicates.join(' ')})`, args);
 
   }
+  if (hooks.language === 'python' && ['<', '<=', '>', '>='].includes(op) &&
+      (a.sort === 'Bool' || b.sort === 'Bool') && [a, b].every(v => v.term && (v.sort === 'Int' || v.sort === 'Bool'))) {
+    const asInteger = (v: Value) => v.sort === 'Bool' ? `(ite ${v.term} 1 0)` : v.term;
+    return scalar('Bool', `(${op} ${asInteger(a)} ${asInteger(b)})`, args);
+  }
   if (a.term && b.term && a.sort && b.sort && a.sort !== b.sort && (op === '==' || op === '!=')) {
     if (hooks.language === 'typescript' || a.sort === 'String' || b.sort === 'String')
       return depend(literal(op === '!='), args);

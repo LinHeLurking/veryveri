@@ -2,14 +2,18 @@ import { makeEvidence } from '../evidence/index.js';
 import type { Evidence, RunContext, SourceIR } from '../ir.js';
 import { buildGraph } from './graph.js';
 import { parseSpec } from './spec.js';
-import type { Goal } from './spec.js';
+import type { Goal, ModuleSpec } from './spec.js';
 import { generate, outcome, runTlc } from './tlc.js';
 
 export async function analyzeMachines(irs: SourceIR[], ctx: RunContext): Promise<Evidence[]> {
+  const models = irs.filter(ir => ir.moduleSpec).map(ir => ({ ir, spec: parseSpec(ir, ctx.sources.get(ir.file) ?? '') }));
+  return checkModels(models, irs, ctx);
+}
+
+/** Check source-bound models from either declaration frontend through the same finite relation and TLC runner. */
+export async function checkModels(models: {ir: SourceIR; spec: ModuleSpec; modelArtifact?: string}[], irs: SourceIR[], ctx: RunContext): Promise<Evidence[]> {
   const rows: Evidence[] = [];
-  for (const ir of irs) {
-    if (!ir.moduleSpec) continue;
-    const spec = parseSpec(ir, ctx.sources.get(ir.file) ?? '');
+  for (const { ir, spec, modelArtifact } of models) {
     const graph = buildGraph(spec, ir, irs, ctx.config);
     const mapping = {
       module: spec.name,
@@ -54,6 +58,7 @@ export async function analyzeMachines(irs: SourceIR[], ctx: RunContext): Promise
         module: spec.name,
         property: goal.name,
         predicate: goal.text,
+        ...(modelArtifact && { model_ir: modelArtifact }),
         source_map: sourceMap
       };
       const bounds = {
@@ -80,17 +85,18 @@ export async function analyzeMachines(irs: SourceIR[], ctx: RunContext): Promise
       };
       const assumptions = [
         `Explicit initial state and field mapping for ${spec.name}`,
+        ...(spec.recordState ? ['Ordinary mutable state record with direct scalar fields; all state changes occur through the registered source operations'] : []),
         'One in-flight invocation per source operation; independent invocations interleave at lowered statements',
         'Open invocation of ordinary operations; environment otherwise stutters, with no external writes or faults',
         ...graph.operations
           .filter((op) => op.atomic)
           .map((op) => `Declared atomic operation ${op.fn.symbol}`),
         ...graph.operations
-          .filter((op) => op.task)
-          .map(
-            (op) =>
-              `Task readiness declared for ${op.fn.symbol}; ${ctx.config.fairness ? 'weak fairness (run configuration)' : 'fairness disabled (run configuration)'}`
-          )
+          .filter((op) => op.task || spec.weakFair?.has(op.name))
+          .map((op) => {
+            const fair = ctx.config.fairness && (spec.weakFair?.has(op.name) ?? !!op.task);
+            return `${op.task ? 'Task readiness declared' : 'Open invocation'} for ${op.fn.symbol}; ${fair ? 'weak fairness' : 'fairness disabled'}`;
+          })
       ];
       const gaps = [graph.gap, goal.gap].filter((s): s is string => !!s);
       let passed = false,

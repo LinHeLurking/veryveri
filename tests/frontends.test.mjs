@@ -54,7 +54,11 @@ test('independent host ASTs lower typed withdrawal contracts and immutable updat
     assert.deepEqual(fn.bounds.amount, [0, 100]);
     const [pre, post] = fn.clauses;
     assert.equal(pre.reject, true);
-    assert.equal(pre.expr.op, 'and');
+    if (ir.file.endsWith('.py')) {
+      assert.equal(pre.expr.op, 'compareChain');
+      assert.deepEqual(pre.expr.operators, ['<=', '<=']);
+      assert.deepEqual(pre.expr.args.map(arg => at(sources[ir.file], arg.loc)), ['0', 'amount', 'account.balance']);
+    } else assert.equal(pre.expr.op, 'and');
     assert.equal(post.expr.args[1].args[0].op, 'old');
     assert.equal(at(sources[ir.file], post.loc), post.text);
     assert.equal(at(sources[ir.file], post.expr.args[1].args[0].loc), 'old(account.balance)');

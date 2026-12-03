@@ -119,7 +119,8 @@ export function generate(spec: ModuleSpec, graph: Graph, goal: Goal, fairness: b
     return `Action${i}`;
   });
   lines.push(`Next == ${actions.join(' \\/ ')}`);
-  const fair = graph.operations.flatMap((op, i) => (fairness && op.task ? [`WF_node(Action${i})`] : []));
+  const fair = graph.operations.flatMap((op, i) =>
+    fairness && (spec.weakFair?.has(op.name) ?? !!op.task) ? [`WF_node(Action${i})`] : []);
   lines.push(`Spec == ${['Init', '[][Next]_node', ...fair].join(' /\\ ')}`);
   const p = (i: number, entry = false) => predicate(goal.predicates[i], fields, entry, !!goal.selector);
   let formula: string;
@@ -171,6 +172,9 @@ export async function runTlc(tla: string, cfg: string, timeout: number): Promise
         [
           '-Xmx512m',
           '-XX:+UseParallelGC',
+          // TLC extracts standard modules into java.io.tmpdir. Concurrent JVMs must not
+          // truncate one another's copy while SANY is parsing it.
+          `-Djava.io.tmpdir=${dir}`,
           '-cp',
           jar,
           'tlc2.TLC',

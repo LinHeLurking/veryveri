@@ -65,6 +65,7 @@ export function archive(directory: string) {
 
 export interface Report {
   schema_version: 1;
+  test_mode?: 'all' | 'examples' | 'finite' | 'symbolic';
   version: string;
   config: Config;
   sources: Record<string, { sha256: string; artifact: string }>;

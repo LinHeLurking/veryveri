@@ -9,15 +9,20 @@ import { finalizeEvidence } from './evidence/index.js';
 import { loadConfig } from './config.js';
 import { archive, digest, discover, openReport, render } from './report.js';
 import type { Report } from './report.js';
+import type { TestMode } from './properties/index.js';
 
 const version = '0.1.0-snapshot';
 const usage = `veryveri ${version}
+  veryveri test [file|directory ...] [--mode all|examples|finite|symbolic] [--config FILE] [--out DIR] [--details] [--json]
   veryveri check [file|directory ...] [--config veryveri.json] [--out .veryveri] [--details] [--json]
   veryveri show REPORT.json [--claim ID|SYMBOL] [--json]
+  veryveri replay LEAN-ARCHIVE.json [--current]
 
 check discovers Python and TypeScript sources in the current directory by default.
 show reads the saved analysis, including its pinned source and checker artifact references.
-Exit codes: 0 report generated or displayed, 2 input or operational error.`;
+test runs registered native tests. Concrete modes execute the supplied test modules.
+Exit codes: 0 report generated or displayed, 1 test found a violation, 2 input or operational error.
+Inspect the recorded scope and unknown obligations to determine proof coverage.`;
 
 async function main(args: string[]) {
   const [command, ...rest] = args;
@@ -29,8 +34,19 @@ async function main(args: string[]) {
     console.log(version);
     return;
   }
-  if (command !== 'check' && command !== 'show') throw Error(`unknown command ${command}`);
+  if (command === 'replay') {
+    const current = rest.length === 2 && rest[1] === '--current';
+    if ((!current && rest.length !== 1) || rest[0].startsWith('-'))
+      throw Error('replay requires a Lean proof archive followed by optional --current');
+    const { replayLeanArchive } = await import('./properties/lean/index.js');
+    const result = await replayLeanArchive(rest[0], undefined, undefined, current);
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  if (!['test', 'check', 'show'].includes(command)) throw Error(`unknown command ${command}`);
   const paths: string[] = [];
+  let mode: TestMode = 'all';
   let directory = '.veryveri',
     details = false,
     json = false,
@@ -40,7 +56,12 @@ async function main(args: string[]) {
     const arg = rest[i];
     if (arg === '--details') details = true;
     else if (arg === '--json') json = true;
-    else if (arg === '--out' || arg === '--config' || arg === '--claim') {
+    else if (arg === '--mode' && command === 'test') {
+      const value = rest[++i];
+      if (value !== 'all' && value !== 'examples' && value !== 'finite' && value !== 'symbolic')
+        throw Error('--mode requires all, examples, finite or symbolic');
+      mode = value;
+    } else if (arg === '--out' || arg === '--config' || arg === '--claim') {
       const value = rest[++i];
       if (!value || value.startsWith('--')) throw Error(`${arg} requires a value`);
       if (arg === '--out') directory = value;
@@ -63,20 +84,24 @@ async function main(args: string[]) {
   const config = loadConfig(configFile ?? (existsSync('veryveri.json') ? 'veryveri.json' : undefined));
   const files = discover(paths, directory);
   if (!files.length) throw Error('no Python or TypeScript input files');
-  const sources = new Map(files.map((file) => [file, readFileSync(file, 'utf8')]));
+  const sources = new Map<string, string>();
   const store = archive(directory);
-  const sourceIndex = Object.fromEntries(
-    [...sources].map(([file, text]) => [
-      file,
-      { sha256: digest(text), artifact: store.artifact(basename(file), text) },
-    ]),
-  );
-  const ir = extract(files, sources);
-  const irArtifact = store.artifact('source-ir.json', JSON.stringify(ir));
   const ctx = { config, sources, artifact: store.artifact };
-  const functions = await analyzeFunctions(ir, ctx);
-  const machines = await analyzeMachines(ir, ctx);
-  const evidence = finalizeEvidence([...functions, ...machines], config);
+  let analysis;
+  if (command === 'test') {
+    const { analyzeTests } = await import('./properties/index.js');
+    analysis = await analyzeTests(files, mode, ctx, paths);
+  } else {
+    for (const file of files) sources.set(file, readFileSync(file, 'utf8'));
+    const ir = extract(files, sources);
+    analysis = {ir, rows: [...await analyzeFunctions(ir, ctx), ...await analyzeMachines(ir, ctx)],
+      diagnostics: ir.flatMap(module => module.diagnostics)};
+  }
+  const sourceIndex = Object.fromEntries([...sources].map(([file, text]) => [file,
+    { sha256: digest(text), artifact: store.artifact(basename(file), text) },
+  ]));
+  const irArtifact = store.artifact(command === 'test' ? 'test-ir.json' : 'source-ir.json', JSON.stringify(analysis.ir));
+  const evidence = finalizeEvidence(analysis.rows, config);
   const report: Report = {
     schema_version: 1,
     version,
@@ -85,10 +110,12 @@ async function main(args: string[]) {
     ir_artifact: irArtifact,
     artifacts: store.artifacts,
     evidence,
-    diagnostics: ir.flatMap((s) => s.diagnostics),
+    diagnostics: analysis.diagnostics,
+    ...(command === 'test' && { test_mode: mode }),
     tool_versions: { node: process.version, typescript: ts.version },
   };
   const history = store.save(report);
+  if (command === 'test' && evidence.some(row => row.policy_result === 'violated')) process.exitCode = 1;
   console.log(
     json
       ? JSON.stringify(report, null, 2)
