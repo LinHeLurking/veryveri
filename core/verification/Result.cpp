@@ -119,6 +119,15 @@ json::Value veryveri::verification::toJSON(const BackendResult &result) {
     });
   object["obligations"] = std::move(obligations);
 
+  json::Array paths;
+  for (const PathFinding &path : result.paths)
+    paths.push_back(json::Object{
+        {"description", path.description},
+        {"verdict", path.verdict},
+        {"conditions", stringsToJSON(path.conditions)},
+        {"callees", stringsToJSON(path.callees)},
+    });
+  object["paths"] = std::move(paths);
   object["assumptions"] = stringsToJSON(result.assumptions);
   object["coverage_gaps"] = stringsToJSON(result.coverageGaps);
   json::Array trusted;
@@ -210,6 +219,21 @@ veryveri::verification::resultFromJSON(const json::Value &value) {
         }
       }
       result.obligations.push_back(std::move(obligation));
+    }
+  }
+
+  if (auto *paths = object->getArray("paths")) {
+    for (const json::Value &entry : *paths) {
+      auto *pathObject = entry.getAsObject();
+      if (!pathObject)
+        continue;
+      PathFinding path;
+      path.description =
+          pathObject->getString("description").value_or("").str();
+      path.verdict = pathObject->getString("verdict").value_or("").str();
+      path.conditions = stringsFromJSON(pathObject->getArray("conditions"));
+      path.callees = stringsFromJSON(pathObject->getArray("callees"));
+      result.paths.push_back(std::move(path));
     }
   }
 

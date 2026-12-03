@@ -95,6 +95,20 @@ struct TrustedScope {
   std::string reason;
 };
 
+/// The verdict of one execution path that reaches the observation.  A claim
+/// that goes through several branches or callees is reported path by path, so
+/// the reader sees which branch is proved, which is refuted and which is open.
+struct PathFinding {
+  /// Human-readable description of the path, e.g. the branch taken.
+  std::string description;
+  /// "proved", "violated", "unknown" or "incomplete" for this path alone.
+  std::string verdict;
+  /// Path conditions taken as hypotheses, in the order they were met.
+  std::vector<std::string> conditions;
+  /// Callees whose bodies this path went through, outermost first.
+  std::vector<std::string> callees;
+};
+
 struct BackendResult {
   std::string claimId;
   ResultKind kind = ResultKind::Unknown;
@@ -102,6 +116,9 @@ struct BackendResult {
   Checker checker;
   std::string scope;
   std::string completion;
+  /// Per-path verdicts behind the claim's overall conclusion; empty when the
+  /// claim has a single path.
+  std::vector<PathFinding> paths;
   std::vector<Artifact> artifacts;
   std::optional<ProofFacts> proof;
   std::optional<ExplorationFacts> exploration;

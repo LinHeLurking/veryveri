@@ -673,6 +673,23 @@ json::Value reportToJSON(const std::vector<ClaimOutcome> &outcomes,
              array.push_back(path);
            return array;
          }()},
+        // One verdict per execution path behind the claim, so a property that
+        // goes through branches or callees is read path by path.
+        {"paths", [&] {
+           auto strings = [](const std::vector<std::string> &items) {
+             json::Array values;
+             for (const std::string &item : items)
+               values.push_back(item);
+             return values;
+           };
+           json::Array array;
+           for (const PathFinding &path : outcomes[index].result.paths)
+             array.push_back(json::Object{{"description", path.description},
+                                          {"verdict", path.verdict},
+                                          {"conditions", strings(path.conditions)},
+                                          {"callees", strings(path.callees)}});
+           return array;
+         }()},
         {"assumptions", [&] {
            json::Array array;
            for (const std::string &item : entry.assumptions)

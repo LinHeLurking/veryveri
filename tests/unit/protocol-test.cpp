@@ -95,6 +95,8 @@ static void checkResultRoundTrip() {
   result.artifacts.push_back({"theorem", "artifacts/withdraw.lean", "sha256:1"});
   result.proof = ProofFacts{"withdraw_ensure_1", {"propext"}, {"h_domain"}, {}};
   result.coverageGaps = {"exceptional exits"};
+  result.paths.push_back({"then-edge of cf.cond_br at b.cpp:7:3", "proved", {"x > 0"}, {"A", "B", "C"}});
+  result.paths.push_back({"else-edge of cf.cond_br at b.cpp:7:3", "violated", {"not (x > 0)"}, {"A", "B", "D"}});
   result.trustedScopes.push_back(
       {"native_bridge.py:84", "ensure normalized(result)", "approved",
        "sha256:scope", "native code"});
@@ -129,6 +131,10 @@ static void checkResultRoundTrip() {
   CHECK(decoded->obligations[0].locations[0].startLine == 20);
   CHECK(decoded->coverageGaps.size() == 1);
   CHECK(decoded->trustedScopes.size() == 1);
+  CHECK(decoded->paths.size() == 2);
+  CHECK(decoded->paths.size() == 2 && decoded->paths[0].callees.size() == 3);
+  CHECK(decoded->paths.size() == 2 && decoded->paths[0].conditions.size() == 1);
+  CHECK(decoded->paths.size() == 2 && decoded->paths[1].verdict == "violated");
 }
 
 static void checkKindStrings() {
