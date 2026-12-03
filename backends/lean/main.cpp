@@ -595,6 +595,25 @@ int main(int argc, char **argv) {
     return finish(0);
   }
 
+  if (claimAccepted && failedObligations.empty()) {
+    // The conditional claim and every obligation were accepted, but composing
+    // them into the unconditional theorem failed.  That is still not a proof
+    // of the claimed statement; report the remaining obligation.
+    result.kind = ResultKind::Unknown;
+    result.level = Level::None;
+    result.completion =
+        "the claim theorem was accepted under its obligations, but the "
+        "unconditional composition " + provedTheorem + " was not accepted";
+    std::string message;
+    for (const LeanMessage *error : provedErrors)
+      message += (message.empty() ? "" : "; ") + error->text;
+    result.obligations.push_back(makeObligation(
+        "unconditional conclusion", model->observation,
+        message.empty() ? "kernel did not accept the composed theorem"
+                        : message));
+    return finish(0);
+  }
+
   // Stage 2: the claim theorem itself was rejected.  Look for a concrete
   // counterexample and let the kernel check the concrete instance.
   Counterexample search = searchCounterexample(*model);

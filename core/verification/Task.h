@@ -87,9 +87,13 @@ struct TaskHeader {
 struct LogicPayload {
   /// Fully qualified source symbol of the function whose body is analysed.
   std::string function;
-  /// Predicate to prove, as an SSA reference inside the module or an
-  /// expression over the function's formal parameters.
+  /// Reference to the clause a backend must prove.  It names the observation
+  /// point (`ensure@<line>:<column>`) so a backend locates the operand in the
+  /// module instead of re-parsing source text.
   std::string predicate;
+  /// The clause as the developer wrote it, for the report.  It is never used
+  /// to decide what to prove.
+  std::string predicateText;
   /// Conditions accumulated along the execution prefix, in evaluation order.
   std::vector<std::string> entryConditions;
   /// Values that must exist before the observation point and their names.

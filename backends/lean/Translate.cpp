@@ -1491,7 +1491,8 @@ bool matchesOrigin(const SourceLoc &where,
       llvm::sys::path::filename(origin.file) !=
           llvm::sys::path::filename(where.file))
     return false;
-  if (where.line < origin.startLine || where.line > origin.endLine)
+  uint32_t endLine = origin.endLine ? origin.endLine : origin.startLine;
+  if (where.line < origin.startLine || where.line > endLine)
     return false;
   if (where.line == origin.startLine && origin.startColumn != 0 &&
       where.column != 0 && where.column != origin.startColumn)
@@ -1505,6 +1506,7 @@ std::optional<Observation> findObservation(ModuleOp module,
   // names a location the module does not contain is a wiring error: guessing a
   // different `vv.ensure` would attach evidence to the wrong clause.
   std::vector<Observation> byLocation;
+  std::vector<Observation> byLine;
   module.walk([&](EnsureOp ensure) {
     auto function = ensure->getParentOfType<func::FuncOp>();
     if (!function)
@@ -1512,7 +1514,15 @@ std::optional<Observation> findObservation(ModuleOp module,
     SourceLoc where = sourceLocOf(ensure.getLoc());
     if (matchesOrigin(where, task.header.origin))
       byLocation.push_back({ensure, function});
+    // Relaxed match: same file and line, any column.  Used only when the
+    // column does not match exactly and the result is unambiguous.
+    verification::SourceRange relaxed = task.header.origin;
+    relaxed.startColumn = 0;
+    if (matchesOrigin(where, relaxed))
+      byLine.push_back({ensure, function});
   });
+  if (byLocation.empty() && byLine.size() == 1)
+    byLocation = byLine;
   if (!byLocation.empty()) {
     // Prefer the one inside the requested function when both agree.
     std::string requestedText =

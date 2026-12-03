@@ -34,6 +34,14 @@ add_definitions(${LLVM_DEFINITIONS})
 set(VERYVERI_LLVM_VERSION "${LLVM_PACKAGE_VERSION}")
 message(STATUS "VeryVeri: building against LLVM ${VERYVERI_LLVM_VERSION}")
 
+# Testing is enabled before any subdirectory so that components which register
+# their own acceptance tests (the C++ frontend does) land in the same test
+# tree as the core tests.
+option(VERYVERI_BUILD_TESTS "Build VeryVeri native tests" ON)
+if(VERYVERI_BUILD_TESTS)
+  enable_testing()
+endif()
+
 add_subdirectory(core)
 add_subdirectory(backends/tlc)
 add_subdirectory(backends/lean)
@@ -41,8 +49,6 @@ add_subdirectory(lib)
 add_subdirectory(tools)
 add_subdirectory(frontends/cpp)
 
-option(VERYVERI_BUILD_TESTS "Build VeryVeri native tests" ON)
 if(VERYVERI_BUILD_TESTS)
-  enable_testing()
   add_subdirectory(tests)
 endif()

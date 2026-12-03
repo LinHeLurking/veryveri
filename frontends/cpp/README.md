@@ -1,0 +1,106 @@
+# `veryveri-cc` — the C++ frontend
+
+Reads a verification test translation unit plus the production functions it
+calls, and writes the shared `vv` MLIR module that `veryveri-opt` accepts and
+`veryveri-verify` consumes. Nothing is compiled, linked or executed: the source
+is parsed with clang's tooling API and every operation in the output carries the
+location it came from.
+
+```console
+$ veryveri-cc --compile-db build/compile_commands.json \
+              --source tests/ledger.verify.cpp \
+              --out build/ledger.mlir
+$ veryveri-opt --mlir-print-debuginfo build/ledger.mlir
+$ veryveri-verify build/ledger.mlir --out report
+```
+
+Options: `--compile-db` (default `compile_commands.json`), `--source` (repeatable),
+`--out`, `--verbose`, `--clang-resource-dir`.
+
+A source the compilation database does not list is still parsed: the frontend
+reuses the include paths and language level of a recorded command, adds the
+source's own directory, and prints a warning saying so. clang's builtin headers
+are found through the compiler the database names (`--clang-resource-dir`
+overrides it).
+
+## What it looks for
+
+`V_VERIFY_PROPERTY(name, params)` expands to a function plus a
+`veryveri::Registrar` object whose constructor arguments are the name,
+`__FILE__`, `__LINE__`, the stringified parameters and the function pointer. The
+frontend matches those `VarDecl`s, resolves the function, and lowers its body.
+
+Inside a property body, the macros become the contract operations:
+`V_REQUIRE` → `vv.require`, `V_ENSURE` → `vv.ensure` (with the observed
+`result`), `V_ENSURE_ON_REJECT` → `vv.ensure {on = "reject"}`, and `V_SNAPSHOT`
+→ `vv.snapshot` at the capture point with `vv.old` at each use.
+
+A production function may carry an `@contract` doc comment, which becomes the
+function's attributes and its entry/exit clauses:
+
+```cpp
+/// @contract
+/// verify: proved
+/// max_downgrade: 0
+/// require amount >= 0
+/// ensure result >= 0
+long credit(long amount) { return amount + 1; }
+```
+
+`verify:` → `vv.target`, `max_downgrade:` → `vv.max_downgrade`, and each
+`require`/`ensure` line becomes an operation at the clause's own location
+(`else reject` / `on reject` set `on_reject` / `on = "reject"`).
+
+## The analysed slice
+
+| C++ | shared IR |
+| --- | --- |
+| `bool` | `i1` |
+| `char`/`short`/`int`/`long`/`long long` (signed) | `!vv.int` + a signed-overflow domain obligation |
+| `std::string`, `std::string_view` | `!vv.string` |
+| a struct/class of supported fields, no bases | `!vv.record<...>` (a value: writing a field rebuilds the record) |
+| `enum` | `!vv.int` (its enumerators are constants) |
+| `+ - * / %`, comparisons, `&&`, `||`, `!`, `?:`, `=`/`+=`/… | `vv.add/sub/mul/div/rem`, `vv.cmp` with keyword predicates, `scf.if` for value joins |
+| `if`/`return` | `cf.cond_br`/`cf.br` with joined variables as block arguments |
+| calls to analysed functions | `vv.call`, with the callee lowered in the same module |
+| field read / construction | `vv.field` / `vv.construct` |
+| anything else | `vv.unsupported` + a recorded gap |
+
+Signed overflow is never assumed away: `a + b` emits the condition under which
+the mathematical result equals the machine result as a `vv.require` with
+`{vv.kind = "domain"}` at the addition's location, and the same clause is
+appended to the function's `vv.domain` attribute (which the driver reports as
+the claim's scope). Division and remainder additionally require a non-zero
+divisor and reject `INT_MIN / -1`. Multiplication's overflow domain is not
+expressible yet and is recorded as a gap rather than assumed; see "Deferred".
+
+Anything outside the slice — pointers and references, floating point,
+inheritance, loops, `switch`, exceptions, lambdas, calls through a function
+pointer, calls to functions whose definition is not visible or that live in a
+system header — becomes `vv.unsupported` with its own location plus a gap on
+stderr. A gap taints the claims whose prefix runs through it; it never makes the
+module invalid.
+
+## Tests
+
+`tests/cpp/checks.py` runs the acceptance cases (withdraw, composition,
+unsupported, overflow, contracts, fallback), runs `veryveri-opt` on every module
+it produces, and asserts on the module text and on veryveri-opt's output:
+
+```console
+$ ctest -R vv-cpp --output-on-failure
+```
+
+## Deferred
+
+* Signed-overflow domain of multiplication (`a * b` is a gap, not an
+  assumption); `%` and `/` cover only the zero-divisor and `INT_MIN / -1`
+  corners.
+* Pointer, reference, floating-point, inheritance and template modelling.
+* Loops (a `for`/`while` becomes one gap; there is no loop-invariant
+  representation yet) and `switch`.
+* A callee whose definition is in another translation unit is lowered when that
+  translation unit is also passed as `--source`; otherwise the call is opaque.
+* Side-effect/purity classification (DESIGN §5.3) and `modifies` clauses.
+* Contract clauses are treated as mathematical statements: their arithmetic does
+  not emit overflow obligations, only the analysed body does.

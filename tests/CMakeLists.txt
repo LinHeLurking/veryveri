@@ -47,3 +47,15 @@ if(TARGET veryveri-tlc AND EXISTS "${CMAKE_SOURCE_DIR}/.tools/tla2tools.jar")
   endif()
 endif()
 
+
+# Bootstrap: the core is checked with the project's own frontend and backend.
+# The expected verdict is `unknown` while the frontend cannot model the switch
+# in `strengthRank`; the assertions require the gaps to be explicit and
+# located, never silent.
+if(TARGET veryveri-cc AND TARGET veryveri-lean)
+  add_test(NAME vv-bootstrap
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/bootstrap-check.sh
+            $<TARGET_FILE:veryveri-cc> $<TARGET_FILE:veryveri-verify>
+            $<TARGET_FILE:veryveri-lean>)
+  set_tests_properties(vv-bootstrap PROPERTIES TIMEOUT 600)
+endif()

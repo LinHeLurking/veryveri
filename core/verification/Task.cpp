@@ -141,6 +141,7 @@ json::Value veryveri::verification::toJSON(const Task &task) {
     object["logic"] = json::Object{
         {"function", task.logic->function},
         {"predicate", task.logic->predicate},
+        {"predicate_text", task.logic->predicateText},
         {"entry_conditions", std::move(entry)},
         {"observations", std::move(observations)},
     };

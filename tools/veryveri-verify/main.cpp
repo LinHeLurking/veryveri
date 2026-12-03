@@ -211,9 +211,11 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
       payload.function = claim.function;
       // The backend parses the same module, so the reference is the printed
       // SSA name plus the observation's source location.
-      payload.predicate = stringAttr(ensure, "vv.predicate");
-      if (payload.predicate.empty())
-        payload.predicate = "ensure@" + std::to_string(claim.origin.startLine);
+      // The backend locates the clause in this module by the observation
+      // point; source text travels alongside it for the report only.
+      payload.predicate = "ensure@" + std::to_string(claim.origin.startLine) +
+                          ":" + std::to_string(claim.origin.startColumn);
+      payload.predicateText = stringAttr(ensure, "vv.predicate");
       payload.entryConditions.assign(prefixConditions.begin(),
                                      prefixConditions.end());
       if (auto result = ensure.getResult())
@@ -225,7 +227,9 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
           if (auto text = dyn_cast<StringAttr>(dependency))
             task.header.dependencies.push_back(text.getValue().str());
 
-      claim.predicate = task.logic->predicate;
+      claim.predicate = task.logic->predicateText.empty()
+                            ? task.logic->predicate
+                            : task.logic->predicateText;
       claim.task = std::move(task);
       claims.push_back(std::move(claim));
     });
