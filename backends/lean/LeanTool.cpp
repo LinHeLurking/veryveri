@@ -174,8 +174,6 @@ Expected<LeanTool> LeanTool::create(StringRef explicitPath, StringRef workDir) {
                                  "' on PATH; pass --lean <path>");
   tool.leanPath = resolved;
 
-  // `lean --version` both proves the tool runs and gives the checker version
-  // recorded in every result.
   SmallString<128> versionOut, versionErr;
   int fd = -1;
   if (std::error_code ec = sys::fs::createTemporaryFile(
@@ -191,6 +189,32 @@ Expected<LeanTool> LeanTool::create(StringRef explicitPath, StringRef workDir) {
                                            StringRef(versionOut),
                                            StringRef(versionErr)};
   std::string errorMessage;
+
+  // `lean` on PATH is usually a toolchain manager's proxy, which resolves the
+  // toolchain again on every call.  A claim needs several kernel runs under one
+  // task deadline, so ask once where the toolchain lives and run its own binary
+  // from then on.  If the question cannot be answered, keep the path we found.
+  {
+    SmallVector<StringRef> prefixArgs{tool.leanPath, "--print-prefix"};
+    int prefixExit =
+        sys::ExecuteAndWait(tool.leanPath, prefixArgs, std::nullopt, redirects,
+                            /*SecondsToWait=*/30, /*MemoryLimit=*/0,
+                            &errorMessage);
+    if (prefixExit == 0) {
+      if (auto prefixBuffer = MemoryBuffer::getFile(versionOut)) {
+        SmallString<256> direct((*prefixBuffer)->getBuffer().trim());
+        if (!direct.empty()) {
+          sys::path::append(direct, "bin", "lean");
+          if (sys::fs::can_execute(direct))
+            tool.leanPath = std::string(direct);
+        }
+      }
+    }
+    errorMessage.clear();
+  }
+
+  // `lean --version` both proves the tool runs and gives the checker version
+  // recorded in every result.
   SmallVector<StringRef> args{tool.leanPath, "--version"};
   int exitCode = sys::ExecuteAndWait(tool.leanPath, args, std::nullopt,
                                      redirects, /*SecondsToWait=*/30,
