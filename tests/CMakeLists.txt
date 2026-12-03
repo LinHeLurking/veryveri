@@ -81,6 +81,11 @@ if(TARGET veryveri-cc AND TARGET veryveri-lean AND TARGET veryveri-verify)
   endif()
 endif()
 
+# Declared domains: a bounded conclusion covers the range it states.
+add_executable(vv-bounds-test unit/bounds-test.cpp)
+target_link_libraries(vv-bounds-test PRIVATE VeryVeriProofs)
+add_test(NAME vv-bounds COMMAND vv-bounds-test)
+
 # Published facts: only checked conclusions, and a contradictory pair stops the run.
 add_executable(vv-proofs-test unit/proofs-test.cpp)
 target_link_libraries(vv-proofs-test PRIVATE VeryVeriProofs)
@@ -94,6 +99,10 @@ add_test(NAME vv-guards COMMAND vv-guards-test)
 # runtime_checked: the source's own guards, confirmed or refused.
 add_test(NAME vv-runtime-checked
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/runtime-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# A bounded conclusion is inherited only inside the range it states.
+add_test(NAME vv-bounded-scope
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/bounded-scope-check.sh $<TARGET_FILE:veryveri-verify>)
 
 # Published facts: a contradictory pair stops the run instead of reading as two verdicts.
 add_test(NAME vv-conflict

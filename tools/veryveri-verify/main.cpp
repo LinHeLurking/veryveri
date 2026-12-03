@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "core/analysis/Guards.h"
+#include "core/proofs/DomainBounds.h"
 #include "core/proofs/TheoremIndex.h"
 #include "core/analysis/Preconditions.h"
 #include "core/evidence/Evidence.h"
@@ -815,7 +816,34 @@ int run() {
   for (const ClaimOutcome &outcome : outcomes)
     effectiveByClaim[outcome.claim.id] = outcome.result.level;
 
-  auto resolve = [&](const Claim &claim) {
+  // A bounded conclusion covers the range it states.  When both sides declare
+  // one, the caller may inherit only inside it: an amount proof for 0..100 is
+  // not evidence for 101, and a caller that says nothing about the value has
+  // not established anything about it.
+  llvm::StringMap<proofs::BoundMap> declaredBounds;
+  llvm::StringMap<proofs::BoundMap> coveredBounds;
+  for (const ClaimOutcome &outcome : outcomes) {
+    declaredBounds[outcome.claim.id] =
+        proofs::parseBounds(outcome.claim.domain);
+    coveredBounds[outcome.claim.id] = proofs::parseBounds(outcome.result.scope);
+  }
+
+  auto inheritable = [&](const ClaimOutcome &caller,
+                         const ClaimOutcome &dependency) -> bool {
+    // Only a finite range bounds a model exploration.  A one-sided scope like
+    // "x >= 0" is an assumption about the input, not a limit of what was
+    // explored, so it does not restrict inheritance.
+    proofs::BoundMap finite;
+    for (const auto &[name, bounds] : coveredBounds[dependency.claim.id])
+      if (bounds.lower && bounds.upper)
+        finite[name] = bounds;
+    if (finite.empty())
+      return true;
+    return proofs::covers(finite, declaredBounds[caller.claim.id]);
+  };
+
+  std::set<std::string> notInherited;
+  auto resolve = [&](const Claim &claim, const ClaimOutcome &caller) {
     SmallVector<Level> levels;
     for (const std::string &dependency : claim.task.header.dependencies) {
       // A dependency may name a claim (`f#ensure1`) or a function (`f`).
@@ -831,6 +859,18 @@ int run() {
         auto found = effectiveByClaim.find(id);
         if (found == effectiveByClaim.end())
           continue;
+        auto outcome = llvm::find_if(outcomes, [&](const ClaimOutcome &entry) {
+          return entry.claim.id == id;
+        });
+        if (outcome == outcomes.end())
+          continue;
+        if (!inheritable(caller, *outcome)) {
+          // Outside the range the dependency proved: the caller cannot stand on
+          // it.  Record the reason and contribute no strength.
+          notInherited.insert(claim.id);
+          levels.push_back(Level::None);
+          continue;
+        }
         levels.push_back(found->second);
       }
     }
@@ -845,7 +885,7 @@ int run() {
           outcome.result.level == Level::UnsafeBoundedProved)
         continue;
       Level level = outcome.result.level;
-      for (Level dependency : resolve(outcome.claim))
+      for (Level dependency : resolve(outcome.claim, outcome))
         if (verification::strengthRank(dependency) <
             verification::strengthRank(level))
           level = dependency;
@@ -881,7 +921,7 @@ int run() {
 
     // Dependencies contribute their own effective level, except trusted ones:
     // those are premises the trust policy gates, not strengths to compare.
-    for (Level level : resolve(claim))
+    for (Level level : resolve(claim, outcome))
       if (level != Level::UnsafeProved && level != Level::UnsafeBoundedProved)
         input.dependencies.push_back(level);
 
@@ -896,7 +936,15 @@ int run() {
     }
 
     GateOutcome gateOutcome = evidence::gate(input);
-    evidence.push_back(toEvidence(claim, result, gateOutcome));
+    Evidence entry = toEvidence(claim, result, gateOutcome);
+    if (notInherited.count(claim.id))
+      entry.assumptions.push_back(
+          "a dependency was proved only for the range it states (" +
+          proofs::describeBounds(coveredBounds[claim.id]) +
+          "), which this claim's domain (" +
+          (claim.domain.empty() ? "unstated" : claim.domain) +
+          ") does not establish");
+    evidence.push_back(std::move(entry));
   }
 
   // Published facts: only what a checker accepted or refuted, keyed by the
