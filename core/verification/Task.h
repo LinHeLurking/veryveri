@@ -84,6 +84,20 @@ struct TaskHeader {
 
 /// A logic obligation: prove `predicate` at the observation point, under the
 /// entry conditions along the execution prefix, for the declared input domain.
+/// A checkable summary of another claim, offered to a backend as a premise.
+///
+/// The core publishes a summary only for a claim a checker already accepted,
+/// and offers it to a task whose function calls that function.  A backend may
+/// then stand on the summary instead of re-deriving it by inlining; the claim
+/// reference travels with the clause so the report can say which theorem a
+/// conclusion used.
+struct TheoremHint {
+  std::string claimId;
+  std::string function;
+  std::string precondition;
+  std::string postcondition;
+};
+
 struct LogicPayload {
   /// Fully qualified source symbol of the function whose body is analysed.
   std::string function;
@@ -102,6 +116,9 @@ struct LogicPayload {
   std::vector<std::string> entryConditionTexts;
   /// Values that must exist before the observation point and their names.
   std::vector<std::string> observations;
+  /// Accepted summaries of the functions this claim calls, offered as
+  /// premises.  Empty when nothing was published for them.
+  std::vector<TheoremHint> theorems;
 };
 
 /// A finite-state obligation: check `property` over the model built from the

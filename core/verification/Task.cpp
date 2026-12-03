@@ -150,6 +150,15 @@ json::Value veryveri::verification::toJSON(const Task &task) {
            return texts;
          }()},
         {"observations", std::move(observations)},
+        {"theorems", [&] {
+           json::Array hints;
+           for (const TheoremHint &hint : task.logic->theorems)
+             hints.push_back(json::Object{{"claim_id", hint.claimId},
+                                          {"function", hint.function},
+                                          {"precondition", hint.precondition},
+                                          {"postcondition", hint.postcondition}});
+           return hints;
+         }()},
     };
   }
 
