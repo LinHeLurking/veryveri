@@ -46,6 +46,8 @@
 #include "mlir/Parser/Parser.h"
 
 #include <chrono>
+#include <functional>
+#include <optional>
 
 using namespace llvm;
 using namespace mlir;
@@ -312,7 +314,10 @@ int main(int argc, char **argv) {
   // The result file must always be written: the core distinguishes a written
   // tool_error from a crashed checker.
   BackendResult result;
+  std::function<void()> postProcess;
   auto finish = [&](int code) {
+    if (postProcess)
+      postProcess();
     if (Error error = writeResult(resultPath, result)) {
       errs() << "veryveri-lean: " << toString(std::move(error)) << "\n";
       return 2;
@@ -409,6 +414,186 @@ int main(int argc, char **argv) {
     baseName = "claim";
   std::string proofName = "proof-" + baseName + ".lean";
   uint32_t timeoutMs = task->header.limits.timeoutMs;
+
+  // ---- per-path verdicts -------------------------------------------------
+  // A claim reached through several callee paths is also checked path by path:
+  // each path is its own model (its branch edges are hypotheses) and its own
+  // kernel run.  The claim-level result below is capped by the weakest path.
+  std::vector<PathFinding> pathFindings;
+  std::optional<ExplorationFacts> pathWitness;
+  std::string pathWitnessDescription;
+
+  auto checkPath = [&](ClaimModel &pm, unsigned number, PathFinding &finding) {
+    if (pm.hasGaps()) {
+      finding.verdict = "unknown";
+      return;
+    }
+    std::string fileName = "path" + std::to_string(number) + "-" + baseName + ".lean";
+    std::string fileText = leanFileHeader(*task, modulePath) + prelude + "\n" +
+                           pm.renderProofFile(/*withObligationTheorems=*/true);
+    Expected<LeanRun> pathRun = runWithBudget(fileName, fileText);
+    if (!pathRun) {
+      consumeError(pathRun.takeError());
+      finding.verdict = "unknown";
+      return;
+    }
+    if (pathRun->timedOut) {
+      finding.verdict = "incomplete";
+      return;
+    }
+    std::string pathClaim = pm.claimTheoremName();
+    LineRange claimLines = declarationRange(fileText, "theorem", pathClaim);
+    const AxiomReport *claimAx = pathRun->axiomsOf(pathClaim);
+    bool claimOk = pathRun->errorsIn(claimLines.start, claimLines.end).empty() &&
+                   claimAx && axiomsAllowed(*claimAx);
+    std::string pathProved = pm.provedTheoremName();
+    LineRange provedLines = declarationRange(fileText, "theorem", pathProved);
+    const AxiomReport *provedAx = pathRun->axiomsOf(pathProved);
+    bool provedOk = pathRun->errors().empty() && provedAx &&
+                    axiomsAllowed(*provedAx) &&
+                    pathRun->errorsIn(provedLines.start, provedLines.end).empty();
+    if (provedOk && claimOk) {
+      if (pm.rejection) {
+        Counterexample reach = searchCounterexample(pm);
+        if (!reach.pathReachable) {
+          finding.verdict = reach.budgetExhausted ? "incomplete" : "unknown";
+          return;
+        }
+      }
+      finding.verdict = "proved";
+      return;
+    }
+    Counterexample search = searchCounterexample(pm);
+    if (search.found) {
+      std::string witnessName = "vv_counterexample";
+      std::string witnessText =
+          leanFileHeader(*task, modulePath) + prelude + "\n" +
+          pm.renderCounterexampleFile(search.args, witnessName);
+      Expected<LeanRun> witnessRun = runWithBudget(
+          "path" + std::to_string(number) + "-counterexample-" + baseName + ".lean",
+          witnessText);
+      if (!witnessRun) {
+        consumeError(witnessRun.takeError());
+        finding.verdict = "unknown";
+        return;
+      }
+      if (witnessRun->timedOut) {
+        finding.verdict = "incomplete";
+        return;
+      }
+      const AxiomReport *witnessAx = witnessRun->axiomsOf(witnessName);
+      LineRange witnessLines = declarationRange(witnessText, "theorem", witnessName);
+      bool witnessOk = witnessRun->errors().empty() && witnessAx &&
+                       axiomsAllowed(*witnessAx) &&
+                       witnessRun->errorsIn(witnessLines.start, witnessLines.end).empty();
+      if (witnessOk) {
+        finding.verdict = "violated";
+        if (!pathWitness) {
+          ExplorationFacts facts;
+          facts.exploredStates = search.exploredStates;
+          facts.exploredDepth = 1;
+          facts.stopReason = "counterexample found on one path";
+          std::vector<std::string> witnessTrace;
+          for (size_t index = 0; index < search.args.size(); ++index)
+            witnessTrace.push_back(pm.params[index].name + " = " +
+                                   describeConcrete(*pm.params[index].type,
+                                                    search.args[index]));
+          witnessTrace.push_back("on path: " + finding.description);
+          witnessTrace.push_back("predicate false at " + pm.observation.str());
+          facts.trace = std::move(witnessTrace);
+          pathWitness = std::move(facts);
+          pathWitnessDescription = finding.description;
+        }
+        return;
+      }
+    }
+    finding.verdict = search.budgetExhausted ? "incomplete" : "unknown";
+  };
+
+  auto enumeratePaths = [&]() {
+    std::vector<unsigned> script;
+    unsigned number = 0;
+    constexpr unsigned kMaxPaths = 16;
+    while (true) {
+      PathTrace trace;
+      Expected<ClaimModel> pm = buildClaimModel(*module, *task, modulePath,
+                                                moduleText, &script, &trace);
+      if (!pm) {
+        consumeError(pm.takeError());
+        break;
+      }
+      // No multi-path callee: the claim has a single path and reports none.
+      if (number == 0 && trace.choices.empty())
+        break;
+      if (number >= kMaxPaths) {
+        PathFinding rest;
+        rest.description = "further execution paths were not enumerated (path budget of " +
+                           std::to_string(kMaxPaths) + " reached)";
+        rest.verdict = "incomplete";
+        pathFindings.push_back(std::move(rest));
+        break;
+      }
+      pm->claimId = task->header.claimId;
+      if (!trace.excluded) {
+      PathFinding finding;
+      finding.description = trace.description.empty()
+                                ? "path " + std::to_string(number + 1)
+                                : trace.description;
+      finding.conditions = trace.conditions;
+      finding.callees.push_back(pm->function);
+      for (const std::string &callee : trace.callees)
+        if (finding.callees.back() != callee)
+          finding.callees.push_back(callee);
+      checkPath(*pm, number + 1, finding);
+      pathFindings.push_back(std::move(finding));
+      ++number;
+      }
+
+      // Next script: depth first over the remaining alternatives.
+      std::vector<unsigned> next = trace.choices;
+      while (!next.empty() && next.back() + 1 >= trace.arity[next.size() - 1])
+        next.pop_back();
+      if (next.empty())
+        break;
+      ++next.back();
+      script = std::move(next);
+    }
+  };
+
+  postProcess = [&]() {
+    if (result.kind != ResultKind::ToolError)
+      enumeratePaths();
+    if (pathFindings.empty() || result.kind == ResultKind::ToolError)
+      return;
+    if (pathFindings.size() > 1)
+      result.paths = pathFindings;
+    bool allProved = true;
+    bool anyViolated = false;
+    for (const PathFinding &finding : pathFindings) {
+      if (finding.verdict != "proved")
+        allProved = false;
+      if (finding.verdict == "violated")
+        anyViolated = true;
+    }
+    // The aggregate is never stronger than the weakest path.
+    if (result.kind == ResultKind::Proved && !allProved) {
+      result.kind = ResultKind::Unknown;
+      result.level = Level::None;
+      result.proof.reset();
+      result.completion += "; downgraded: not every execution path is proved";
+    }
+    if (anyViolated && result.kind != ResultKind::Violated) {
+      result.kind = ResultKind::Violated;
+      result.level = Level::None;
+      result.proof.reset();
+      result.exploration = pathWitness;
+      result.obligations.clear();
+      result.obligations.push_back(makeObligation("a path to the observation is violated", model->observation, pathWitnessDescription));
+      result.completion =
+          "the Lean 4 kernel accepted a concrete witness on the path: " +
+          pathWitnessDescription;
+    }
+  };
 
   std::vector<std::string> premises = model->condTexts;
   premises.insert(premises.end(), model->onRejectTexts.begin(),

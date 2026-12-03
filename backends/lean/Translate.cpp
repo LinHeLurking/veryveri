@@ -239,6 +239,8 @@ struct EvalNode {
   /// Used to recognize `vv.assume %false`, the source's `llvm_unreachable`
   /// marker, and drop that path instead of treating it as a free assumption.
   virtual std::optional<bool> constantBool() const { return std::nullopt; }
+  /// The value of a closed integer expression, when the term is a literal.
+  virtual std::optional<__int128> constantInt() const { return std::nullopt; }
 };
 
 struct VarNode : EvalNode {
@@ -254,6 +256,7 @@ struct VarNode : EvalNode {
 struct IntNode : EvalNode {
   __int128 value;
   explicit IntNode(__int128 value) : value(value) {}
+  std::optional<__int128> constantInt() const override { return value; }
   ConcreteValue run() const override {
     ConcreteValue result;
     result.kind = ConcreteValue::Kind::Int;
@@ -360,6 +363,22 @@ struct CmpNode : EvalNode {
           std::shared_ptr<EvalNode> rhs, bool strings)
       : kind(kind), lhs(std::move(lhs)), rhs(std::move(rhs)),
         strings(strings) {}
+
+  std::optional<bool> constantBool() const override {
+    std::optional<__int128> l = lhs->constantInt();
+    std::optional<__int128> r = rhs->constantInt();
+    if (strings || !l || !r)
+      return std::nullopt;
+    switch (kind) {
+    case CmpKind::Eq: return *l == *r;
+    case CmpKind::Ne: return *l != *r;
+    case CmpKind::Lt: return *l < *r;
+    case CmpKind::Le: return *l <= *r;
+    case CmpKind::Gt: return *l > *r;
+    case CmpKind::Ge: return *l >= *r;
+    }
+    return std::nullopt;
+  }
 
   static bool equalFields(const ConcreteValue &a, const ConcreteValue &b) {
     if (a.fields.size() != b.fields.size())
@@ -672,6 +691,18 @@ struct OpState {
   std::vector<std::string> stringLiterals;
   bool failed = false;
   bool usedEuclideanDivision = false;
+  /// Path forcing (per-path verdicts): see `buildClaimModel`.
+  const std::vector<unsigned> *script = nullptr;
+  PathTrace *trace = nullptr;
+  size_t scriptPosition = 0;
+  /// Callees whose bodies were compiled, in order; sliced per path.
+  std::vector<std::string> calleeLog;
+  /// An inlined callee path was dropped because the source marks it unreachable.
+  bool pathExcluded = false;
+  /// Edge conditions (and their source-term descriptions) chosen by the path
+  /// script inside inlined callees; they become hypotheses of the claim.
+  std::vector<Term> forcedConditions;
+  std::vector<std::string> forcedTexts;
 
   LeanTypePtr intType() {
     return std::make_shared<LeanType>(LeanType{TypeKind::Int, "Int", 0, {}, {},
@@ -1040,6 +1071,53 @@ bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
         if (!local.termFor(conditional.getCondition(), &condition))
           return false;
 
+        // Per-path mode: follow only the scripted edge of this branch and keep
+        // its condition as a hypothesis of the claim.
+        if (st.script && mode == Mode::InlinedCallee) {
+          unsigned choice = st.scriptPosition < st.script->size()
+                                ? (*st.script)[st.scriptPosition]
+                                : 0;
+          ++st.scriptPosition;
+          if (st.trace) {
+            st.trace->choices.push_back(choice);
+            st.trace->arity.push_back(2);
+          }
+          bool takeTrue = choice == 0;
+          {
+            Term edge = takeTrue ? condition : local.negate(condition);
+            std::optional<bool> constant =
+                edge.eval ? edge.eval->constantBool() : std::nullopt;
+            if (constant && !*constant) {
+              // An infeasible edge is not an execution path: exclude it.
+              st.pathExcluded = true;
+              return true;
+            }
+          }
+          Block *dest =
+              takeTrue ? conditional.getTrueDest() : conditional.getFalseDest();
+          ValueRange destOperands = takeTrue ? conditional.getTrueDestOperands()
+                                             : conditional.getFalseDestOperands();
+          llvm::DenseMap<Value, Term> branchEnv = local.env;
+          if (!local.bindBlockArguments(dest, destOperands, branchEnv,
+                                        op.getLoc()))
+            return false;
+          if (visited.contains(dest))
+            return local.fail(op.getLoc(),
+                              "control-flow loop back to a block already on "
+                              "this path; loops are not modelled");
+          llvm::DenseSet<Block *> branchVisited = visited;
+          branchVisited.insert(dest);
+          st.forcedConditions.push_back(takeTrue ? condition
+                                                 : local.negate(condition));
+          st.forcedTexts.push_back(
+              std::string(takeTrue ? "then" : "else") +
+              "-edge of `cf.cond_br` at " + sourceLocOf(op.getLoc()).str() +
+              " in @" + (st.callStack.empty() ? std::string() : st.callStack.back()));
+          return local.exploreBlock(dest, std::move(branchEnv),
+                                    std::move(conditions),
+                                    std::move(branchVisited), paths, budget);
+        }
+
         // True edge: the branch condition joins the path condition.
         {
           llvm::DenseMap<Value, Term> branchEnv = local.env;
@@ -1112,6 +1190,7 @@ bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
       std::optional<bool> constant =
           condition.eval ? condition.eval->constantBool() : std::nullopt;
       if (constant && !*constant) {
+        st.pathExcluded = true;
         if (!assume.getReason().empty())
           st.assumptions.push_back(
               "path excluded at " + sourceLocOf(op.getLoc()).str() + ": " +
@@ -1150,6 +1229,7 @@ bool Compiler::compileBody(func::FuncOp function,
 
   // Recursion guard: the callee is on the stack until its body is translated.
   st.callStack.push_back(function.getSymName().str());
+  st.calleeLog.push_back(function.getSymName().str());
 
   bool ok = true;
   if (function.getBody().hasOneBlock()) {
@@ -1194,6 +1274,8 @@ bool Compiler::compileBody(func::FuncOp function,
     }
     if (ok) {
       if (paths.empty()) {
+        if (st.trace && st.pathExcluded)
+          st.trace->excluded = true;
         ok = failCallee(function.getLoc(), function,
                         "no path through the callee reaches a return; the "
                         "backend does not model non-terminating callees");
@@ -1936,7 +2018,9 @@ Operation *findClause(func::FuncOp function, const ClauseRef &reference,
 
 llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
                                            llvm::StringRef modulePath,
-                                           llvm::StringRef moduleText) {
+                                           llvm::StringRef moduleText,
+                                           const std::vector<unsigned> *script,
+                                           PathTrace *trace) {
   ClaimModel model;
   model.claimId = task.header.claimId;
   model.state = std::make_shared<detail::ModelState>();
@@ -1947,6 +2031,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
 
   detail::OpState state;
   state.module = module;
+  state.script = script;
+  state.trace = trace;
   module.walk([&](func::FuncOp function) {
     state.functions[function.getSymName()] = function;
   });
@@ -2700,6 +2786,32 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       continue;
     model.state->conditions.push_back(clause.term);
     model.condTexts.push_back(clause.text);
+  }
+
+  // Per-path mode: the edges the path script chose inside inlined callees are
+  // hypotheses of the claim, in the order they were met.
+  for (size_t index = 0; index < state.forcedConditions.size(); ++index) {
+    model.state->conditions.push_back(state.forcedConditions[index]);
+    model.condTexts.push_back(state.forcedTexts[index]);
+    model.scope += "; path: " + state.forcedTexts[index] + " — " +
+                   detail::propOf(state.forcedConditions[index]);
+  }
+  if (state.trace) {
+    state.trace->callees = state.calleeLog;
+    state.trace->conditions.clear();
+    for (size_t index = 0; index < foundParts.size(); ++index)
+      state.trace->conditions.push_back(
+          (index < foundPartTexts.size() ? foundPartTexts[index]
+                                         : std::string("path condition")) +
+          " — " + detail::propOf(foundParts[index]));
+    std::string description;
+    for (size_t index = 0; index < state.forcedConditions.size(); ++index) {
+      state.trace->conditions.push_back(
+          state.forcedTexts[index] + " — " +
+          detail::propOf(state.forcedConditions[index]));
+      description += (description.empty() ? "" : "; ") + state.forcedTexts[index];
+    }
+    state.trace->description = description;
   }
 
   // Domain text is reported but not translated: the generated theorem is stated

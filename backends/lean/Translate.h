@@ -169,11 +169,35 @@ struct ClaimModel {
                                        int violatedObligation = -1) const;
 };
 
-/// Builds the model for the task's observation point.
+/// One execution path through the inlined multi-return callees.  Filled while
+/// the model is built along a path script; the driver enumerates scripts
+/// depth first, so `arity` tells it which alternatives remain.
+struct PathTrace {
+  /// Alternative taken at each multi-path callee call, in the order met.
+  std::vector<unsigned> choices;
+  /// Number of alternatives at each of those choice points.
+  std::vector<unsigned> arity;
+  /// The path in source terms, e.g. the branch edges and callee returns taken.
+  std::string description;
+  /// Path hypotheses in the order they were met.
+  std::vector<std::string> conditions;
+  /// Callee symbols whose bodies the path went through, outermost first.
+  std::vector<std::string> callees;
+  /// The scripted path ends at a path the source marks unreachable
+  /// (`vv.assume %false`): it is excluded, not an execution path to report.
+  bool excluded = false;
+};
+
+/// Builds the model for the task's observation point.  With `script`, the i-th
+/// multi-path callee call follows alternative script[i] (0 once the script is
+/// exhausted) and that path's condition becomes a hypothesis of the claim;
+/// without it every path of such a callee is merged into one value.
 llvm::Expected<ClaimModel> buildClaimModel(mlir::ModuleOp module,
                                            const verification::Task &task,
                                            llvm::StringRef modulePath,
-                                           llvm::StringRef moduleText);
+                                           llvm::StringRef moduleText,
+                                           const std::vector<unsigned> *script = nullptr,
+                                           PathTrace *trace = nullptr);
 
 /// Enumerates concrete inputs inside the declared domain and returns the first
 /// one that falsifies the predicate while satisfying the entry conditions and

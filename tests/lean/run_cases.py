@@ -439,6 +439,50 @@ CASES_LIST = [
         },
     },
     {
+        "name": "paths-composition-proved",
+        "module": "composition-paths-proved.mlir",
+        "task": task("A#ensure1", "comp.c", 21, 3, function="A"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "paths": {
+                "count": 3,
+                "verdicts": ["proved", "proved", "proved"],
+                "callees": [["A", "B", "C"], ["A", "B", "D"], ["A", "B"]],
+            },
+        },
+    },
+    {
+        "name": "paths-composition-wrong-callee",
+        "module": "composition-paths-wrong.mlir",
+        "task": task("A#ensure1", "comp.c", 21, 3, function="A"),
+        "expect": {
+            "kind": "violated",
+            "level": "none",
+            "trace_contains": ["x0 = -1", "predicate false at comp.c:21:3"],
+            "paths": {
+                "count": 3,
+                "verdicts": ["proved", "violated", "proved"],
+                "callees": [["A", "B", "C"], ["A", "B", "D"], ["A", "B"]],
+            },
+        },
+    },
+    {
+        "name": "paths-composition-unmodelled-call",
+        "module": "composition-paths-unknown.mlir",
+        "task": task("A#ensure1", "comp.c", 21, 3, function="A"),
+        "expect": {
+            "kind": "unknown",
+            "level": "none",
+            "gaps_contain": ["native.d"],
+            "paths": {
+                "count": 3,
+                "verdicts": ["proved", "unknown", "proved"],
+                "callees": [["A", "B", "C"], ["A", "B", "D"], ["A", "B"]],
+            },
+        },
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),
@@ -560,6 +604,19 @@ def verify(case, result, directory):
         trace = " | ".join((result.get("exploration") or {}).get("trace", []))
         check(needle in trace, "trace %r does not contain %r" % (trace, needle))
 
+    if "paths" in expect:
+        want = expect["paths"]
+        got = result.get("paths", [])
+        check(len(got) == want["count"],
+              "path count %d, expected %d" % (len(got), want["count"]))
+        if "verdicts" in want:
+            seen = [entry["verdict"] for entry in got]
+            check(seen == want["verdicts"],
+                  "path verdicts %r, expected %r" % (seen, want["verdicts"]))
+        if "callees" in want:
+            chains = [entry["callees"] for entry in got]
+            check(chains == want["callees"],
+                  "callee chains %r, expected %r" % (chains, want["callees"]))
     if "proof_present" in expect:
         present = "proof" in result and result["proof"] is not None
         check(present == expect["proof_present"],
