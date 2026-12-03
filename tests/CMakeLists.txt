@@ -100,3 +100,7 @@ add_test(NAME vv-contradiction
 # Trusted declarations are premises, not proofs.
 add_test(NAME vv-declaration
   COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/declaration-check.sh $<TARGET_FILE:veryveri-verify>)
+
+# A downgrade accumulates along the dependency chain.
+add_test(NAME vv-dependencies
+  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/e2e/dependency-check.sh $<TARGET_FILE:veryveri-verify>)

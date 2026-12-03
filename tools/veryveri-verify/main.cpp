@@ -751,8 +751,8 @@ int run() {
       deriveClaims(*module, moduleDigest, sourceDigest, target, maxDowngrade,
                    /*domainDefault=*/"");
 
+  // First pass: what did each claim establish on its own?
   std::vector<ClaimOutcome> outcomes;
-  std::vector<Evidence> evidence;
   for (const Claim &claim : claims) {
     // A contradictory contract is a violation of the specification, whatever
     // backend would have been asked to check it.
@@ -760,13 +760,72 @@ int run() {
     std::optional<BackendResult> contradiction =
         checkPreconditions(*module, claim);
     BackendResult result =
-        declaration   ? *declaration
+        declaration     ? *declaration
         : contradiction ? *contradiction
-                      : (claim.target == Level::RuntimeChecked
-                             // `runtime_checked` is evidence from the source
-                             // itself, not from a solver.
-                             ? analyzeRuntimeGuards(*module, claim)
-                             : runBackend(claim, inputModule, outputPath));
+                        : (claim.target == Level::RuntimeChecked
+                               // `runtime_checked` is evidence from the source
+                               // itself, not from a solver.
+                               ? analyzeRuntimeGuards(*module, claim)
+                               : runBackend(claim, inputModule, outputPath));
+    outcomes.push_back({claim, std::move(result)});
+  }
+
+  // Second pass: resolve the dependencies each claim actually used, so a
+  // downgrade accumulates along the chain instead of being forgiven at every
+  // edge.  A dependency named by function collects that function's claims; the
+  // weakest of them is what the caller inherited.
+  llvm::StringMap<Level> effectiveByClaim;
+  for (const ClaimOutcome &outcome : outcomes)
+    effectiveByClaim[outcome.claim.id] = outcome.result.level;
+
+  auto resolve = [&](const Claim &claim) {
+    SmallVector<Level> levels;
+    for (const std::string &dependency : claim.task.header.dependencies) {
+      // A dependency may name a claim (`f#ensure1`) or a function (`f`).
+      SmallVector<StringRef> ids;
+      if (dependency.find('#') != std::string::npos) {
+        ids.push_back(dependency);
+      } else {
+        for (const ClaimOutcome &outcome : outcomes)
+          if (StringRef(outcome.claim.id).starts_with(dependency + "#"))
+            ids.push_back(outcome.claim.id);
+      }
+      for (StringRef id : ids) {
+        auto found = effectiveByClaim.find(id);
+        if (found == effectiveByClaim.end())
+          continue;
+        levels.push_back(found->second);
+      }
+    }
+    return levels;
+  };
+
+  // Relax until stable: a chain of any length ends at the weakest link.
+  for (size_t round = 0; round < outcomes.size(); ++round) {
+    bool changed = false;
+    for (const ClaimOutcome &outcome : outcomes) {
+      if (outcome.result.level == Level::UnsafeProved ||
+          outcome.result.level == Level::UnsafeBoundedProved)
+        continue;
+      Level level = outcome.result.level;
+      for (Level dependency : resolve(outcome.claim))
+        if (verification::strengthRank(dependency) <
+            verification::strengthRank(level))
+          level = dependency;
+      Level &current = effectiveByClaim[outcome.claim.id];
+      if (current != level) {
+        current = level;
+        changed = true;
+      }
+    }
+    if (!changed)
+      break;
+  }
+
+  std::vector<Evidence> evidence;
+  for (const ClaimOutcome &outcome : outcomes) {
+    const Claim &claim = outcome.claim;
+    const BackendResult &result = outcome.result;
 
     GateInput input;
     input.target = claim.target;
@@ -777,14 +836,30 @@ int run() {
     input.unresolved = result.kind == ResultKind::Unknown ||
                        result.kind == ResultKind::Incomplete;
     input.toolError = result.kind == ResultKind::ToolError;
+
     // The audit state is whatever the backend found; the driver does not
     // upgrade a declaration to approved on its way to the gate.
     for (const TrustedScope &scope : result.trustedScopes)
       input.trustedScopes.push_back({scope.digest, scope.auditStatus});
 
-    GateOutcome outcome = evidence::gate(input);
-    evidence.push_back(toEvidence(claim, result, outcome));
-    outcomes.push_back({claim, std::move(result)});
+    // Dependencies contribute their own effective level, except trusted ones:
+    // those are premises the trust policy gates, not strengths to compare.
+    for (Level level : resolve(claim))
+      if (level != Level::UnsafeProved && level != Level::UnsafeBoundedProved)
+        input.dependencies.push_back(level);
+
+    // A dependency that is itself a declaration is inherited as a premise.
+    for (const std::string &dependency : claim.task.header.dependencies) {
+      for (const ClaimOutcome &other : outcomes) {
+        if (other.claim.id != dependency)
+          continue;
+        for (const TrustedScope &scope : other.result.trustedScopes)
+          input.trustedScopes.push_back({scope.digest, scope.auditStatus});
+      }
+    }
+
+    GateOutcome gateOutcome = evidence::gate(input);
+    evidence.push_back(toEvidence(claim, result, gateOutcome));
   }
 
   SmallString<128> reportPath(outputPath);
