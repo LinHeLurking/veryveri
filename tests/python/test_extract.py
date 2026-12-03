@@ -193,9 +193,12 @@ def test_unsupported_constructs_are_explicit():
     assert any(what_.startswith("for statement is not a fold") for what_ in what)
     assert "vv.fold" in text
     assert "list comprehension" in what
-    # An `if` now lowers to an `scf.if`; a `return` inside a branch still has no
-    # function terminator it can become, so that path is the explicit gap.
-    assert "return inside a conditional branch" in what
+    # `if ...: return a` / `return b` at the end of a function is one returning
+    # expression now, so `sign` lowers without a gap and keeps its branch.
+    assert "return inside a conditional branch" not in what
+    sign = text.split("func.func @sign(", 1)[1].split("\n  func.func ", 1)[0]
+    assert "vv.unsupported" not in sign
+    assert "scf.if" in sign
 
     # Every gap also appears as a vv.unsupported op at exactly that position,
     # so a claim whose prefix runs through it cannot look proved.

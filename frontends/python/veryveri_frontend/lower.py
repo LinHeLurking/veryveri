@@ -188,6 +188,12 @@ class Lowerer(sequences.SequenceLowering, folds.FoldLowering):
             self._param_names.add(name)
 
     def run(self, body: list[ast.stmt]) -> None:
+        # Terminal branches of the `if ...: return a` / `return b` shape are one
+        # returning expression; the rewrite keeps the paths modelable.  A
+        # function with a contract keeps its branch shapes: there a `return` is
+        # a rejection convention the guard lowering has to see.
+        if self.contract is None and self.result_type is not None:
+            body = _merge_tail_returns(body)
         # Parameters are the result of a bound method when `self` is implicit;
         # either way, only a list built in this function has no other alias.
         self._scan_escapes(body)
@@ -949,19 +955,36 @@ class Lowerer(sequences.SequenceLowering, folds.FoldLowering):
         return self._bool_chain(node.values, 0, is_and, loc)
 
     def _bool_chain(self, values: list[ast.expr], index: int, is_and: bool, loc: ir.Loc) -> Value:
+        """Short-circuit `and`/`or`, left to right.
+
+        `a and b` is `a ? b : false` and `a or b` is `a ? true : b`; a chain
+        recurses into the branch that is actually evaluated, so `a or b or c`
+        becomes `a ? true : (b ? true : c)`.  Getting the sides the wrong way
+        round would silently compute `¬a ∨ b`.
+        """
         condition = self.as_bool(self.expr(values[index]), ir.loc_of(self.module.display, values[index]))
         if index + 1 == len(values):
             return condition
         result = self.emitter.fresh()
         self.emitter.line(f"{result} = scf.if {condition.ssa} -> (i1) {{")
         self.emitter.reindent()
-        inner = self._bool_chain(values, index + 1, is_and, loc)
-        self.emitter.line(f"scf.yield {inner.ssa} : i1 {loc.mlir()}")
+        if is_and:
+            inner = self._bool_chain(values, index + 1, is_and, loc)
+            self.emitter.line(f"scf.yield {inner.ssa} : i1 {loc.mlir()}")
+        else:
+            self.emitter.line(
+                f"scf.yield {self.emitter.bool_const(True, loc)} : i1 {loc.mlir()}"
+            )
         self.emitter.dedent()
         self.emitter.line("} else {")
         self.emitter.reindent()
-        constant = self.emitter.bool_const(not is_and, loc)
-        self.emitter.line(f"scf.yield {constant} : i1 {loc.mlir()}")
+        if is_and:
+            self.emitter.line(
+                f"scf.yield {self.emitter.bool_const(False, loc)} : i1 {loc.mlir()}"
+            )
+        else:
+            inner = self._bool_chain(values, index + 1, is_and, loc)
+            self.emitter.line(f"scf.yield {inner.ssa} : i1 {loc.mlir()}")
         self.emitter.dedent()
         self.emitter.line(f"}} {loc.mlir()}")
         return Value(result, ir.BOOL)
@@ -1579,6 +1602,58 @@ class Lowerer(sequences.SequenceLowering, folds.FoldLowering):
                 return self.project.record_type(symbol)
             return ir.UNKNOWN
         return ir.UNKNOWN
+
+
+def _branch_return_value(statements: list[ast.stmt]) -> ast.expr | None:
+    """The value a branch returns when every path of it ends in one `return`."""
+    if len(statements) == 1:
+        statement = statements[0]
+        if isinstance(statement, ast.Return) and statement.value is not None:
+            return statement.value
+        if isinstance(statement, ast.If):
+            return _if_return_value(statement, None)
+    return None
+
+
+def _if_return_value(node: ast.If, fallthrough: ast.expr | None) -> ast.expr | None:
+    then_value = _branch_return_value(node.body)
+    if then_value is None:
+        return None
+    if node.orelse:
+        else_value = _branch_return_value(node.orelse)
+    else:
+        else_value = fallthrough
+    if else_value is None:
+        return None
+    return ast.copy_location(
+        ast.IfExp(test=node.test, body=then_value, orelse=else_value), node
+    )
+
+
+def _merge_tail_returns(body: list[ast.stmt]) -> list[ast.stmt]:
+    """Turn terminal `if ...: return a` / `return b` into one returning ternary.
+
+    A `func.return` cannot live inside an `scf.if` region, so a branch that
+    returns would otherwise be an unmodelled path.  When every path of an `if`
+    ends in a bare `return` and the only statement after it is a `return`, the
+    two are the same expression: `return a if c else b`.  The rewrite is
+    conservative — a branch with any statement other than a `return` is left
+    alone and stays the explicit gap it is today.
+    """
+    statements = list(body)
+    if len(statements) >= 2 and isinstance(statements[-1], ast.Return):
+        trailing = statements[-1]
+        if isinstance(statements[-2], ast.If) and trailing.value is not None:
+            merged = _if_return_value(statements[-2], trailing.value)
+            if merged is not None:
+                return statements[:-2] + [
+                    ast.copy_location(ast.Return(value=merged), trailing)
+                ]
+    if len(statements) == 1 and isinstance(statements[0], ast.If):
+        merged = _if_return_value(statements[0], None)
+        if merged is not None:
+            return [ast.copy_location(ast.Return(value=merged), statements[0])]
+    return statements
 
 
 def _pure_expression(node: ast.expr) -> bool:
