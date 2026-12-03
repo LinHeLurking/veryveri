@@ -619,6 +619,54 @@ int main(int argc, char **argv) {
   // `assumptions` field; `proof.premises` stays the theorem's hypotheses.
   result.assumptions = model->assumptions;
 
+  // DESIGN §12 row 5: an explicit normal-return clause whose normal exit does
+  // not exist is violated, but only when the kernel accepts that the false
+  // guard condition cannot hold.  A budget limit or an unrefuted condition
+  // never produces this conclusion.
+  if (model->noNormalExit && !model->hasGaps()) {
+    std::string noExitName = "no-exit-" + baseName + ".lean";
+    std::string noExitText =
+        leanFileHeader(*task, modulePath) + prelude + "\n" +
+        model->renderNoExitFile();
+    Expected<LeanRun> noExitRun = runWithBudget(noExitName, noExitText);
+    if (!noExitRun) {
+      failWith(result, toString(noExitRun.takeError()));
+      return finish(0);
+    }
+    if (noExitRun->timedOut) {
+      result.kind = ResultKind::Incomplete;
+      result.level = Level::None;
+      result.completion =
+          "the kernel timed out checking that no normal exit exists";
+      return finish(0);
+    }
+    const AxiomReport *noExitAxioms = noExitRun->axiomsOf("vv_no_normal_exit");
+    LineRange noExitRange =
+        declarationRange(noExitText, "theorem", "vv_no_normal_exit");
+    bool noExitAccepted =
+        noExitRun->errors().empty() && noExitAxioms &&
+        axiomsAllowed(*noExitAxioms) &&
+        noExitRun->errorsIn(noExitRange.start, noExitRange.end).empty();
+    if (noExitAccepted) {
+      result.kind = ResultKind::Violated;
+      result.level = Level::None;
+      result.completion = "no normal exit exists: " + model->noNormalExitReason +
+                          "; the explicit normal-return clause can never hold";
+      result.obligations.push_back(makeObligation(
+          "no normal exit", model->noNormalExitLoc, model->noNormalExitReason));
+      return finish(0);
+    }
+    result.kind = ResultKind::Unknown;
+    result.level = Level::None;
+    result.completion =
+        "no normal exit was found, but the kernel did not accept that the "
+        "guard condition is false: " + model->noNormalExitReason;
+    result.obligations.push_back(makeObligation(
+        "no normal exit not established", model->noNormalExitLoc,
+        model->noNormalExitReason));
+    return finish(0);
+  }
+
   // A translation gap is a conclusion about what this run did not check.  The
   // definitions that could be translated are still archived for inspection.
   if (model->hasGaps()) {
@@ -804,6 +852,27 @@ int main(int argc, char **argv) {
         "the callee returns normally on an input where its own contract "
         "forbids normal return: " + contract.description));
     return finish(0);
+  }
+
+  // A normal-return clause whose hypotheses include a guard condition is only
+  // meaningful if some input satisfies them; otherwise the proof is vacuous.
+  // A guard that refuses for every input is the §12 row 5 case above.
+  if (!model->rejection && model->guardConditions && provedAccepted &&
+      claimAccepted && failedObligations.empty()) {
+    Counterexample reach = searchCounterexample(*model);
+    if (!reach.pathReachable) {
+      result.kind = reach.budgetExhausted ? ResultKind::Incomplete
+                                          : ResultKind::Unknown;
+      result.level = Level::None;
+      result.completion =
+          "the kernel accepted the clause under the guard condition, but no "
+          "input in the searched domain satisfies it: the normal-return path "
+          "is unreachable or its reachability is not shown";
+      result.obligations.push_back(makeObligation(
+          "the normal-return path is reachable", model->observation,
+          "no concrete input satisfies the guard conditions of this clause"));
+      return finish(0);
+    }
   }
 
   if (model->rejection && provedAccepted && claimAccepted &&

@@ -590,6 +590,30 @@ CASES_LIST = [
         "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['symbolic range is not modelled'], 'obligations': [{'line': 20, 'column': 10, 'what_contains': '0 ≤ lo ≤ hi'}]},
     },
     {
+        "name": 'literal-subtraction-closed',
+        "module": 'literal-subtraction.mlir',
+        "task": task('closed_neg#ensure1', 'neg.c', 9, 3, function='closed_neg'),
+        "expect": {'kind': 'proved', 'level': 'proved'},
+    },
+    {
+        "name": 'literal-subtraction-witness',
+        "module": 'literal-subtraction.mlir',
+        "task": task('sym_neg#ensure1', 'neg.c', 17, 3, function='sym_neg'),
+        "expect": {'kind': 'violated', 'level': 'none', 'trace_contains': ['x0 = 0', 'predicate false at neg.c:17:3']},
+    },
+    {
+        "name": 'no-normal-exit',
+        "module": 'no-normal-exit.mlir',
+        "task": task('always_rejects#ensure1', 'ne.c', 6, 3, function='always_rejects'),
+        "expect": {'kind': 'violated', 'level': 'none', 'completion_contains': 'no normal exit exists', 'obligations': [{'line': 4, 'column': 3, 'what_contains': 'no normal exit'}]},
+    },
+    {
+        "name": 'no-normal-exit-symbolic',
+        "module": 'no-normal-exit-symbolic.mlir',
+        "task": task('never_returns#ensure1', 'ne.c', 15, 3, function='never_returns'),
+        "expect": {'kind': 'unknown', 'level': 'none', 'completion_contains': 'no input in the searched domain', 'obligations': [{'line': 15, 'column': 3, 'what_contains': 'reachable'}]},
+    },
+    {
         "name": "observation-not-found",
         "module": "int-add-math.mlir",
         "task": task("f#ensure-missing", "nowhere.c", 99, 1, function="f"),
@@ -724,6 +748,11 @@ def verify(case, result, directory):
             chains = [entry["callees"] for entry in got]
             check(chains == want["callees"],
                   "callee chains %r, expected %r" % (chains, want["callees"]))
+    if "completion_contains" in expect:
+        check(expect["completion_contains"] in result.get("completion", ""),
+              "completion %r does not contain %r" %
+              (result.get("completion", ""), expect["completion_contains"]))
+
     if "proof_present" in expect:
         present = "proof" in result and result["proof"] is not None
         check(present == expect["proof_present"],

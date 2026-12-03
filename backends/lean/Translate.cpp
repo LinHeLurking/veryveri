@@ -873,6 +873,11 @@ struct OpState {
   /// Edge conditions (and their source-term descriptions) chosen by the path
   /// script inside inlined callees; they become hypotheses of the claim.
   std::vector<Term> forcedConditions;
+  bool noNormalExit = false;
+  SourceLoc noNormalExitLoc;
+  std::string noNormalExitReason;
+  Term noNormalExitCondition;
+  bool guardConditions = false;
   std::vector<std::string> forcedTexts;
 
   LeanTypePtr intType() {
@@ -1126,7 +1131,10 @@ std::string defaultLiteral(const LeanType &type) {
 Term Compiler::intConstant(__int128 value, Location loc) {
   st.intLiterals.push_back(value);
   auto node = std::make_shared<IntNode>(value);
-  return makeTerm(st.intType(), "(" + int128ToString(value) + ")", "", node);
+  // The annotation matters: with no expected type Lean would elaborate a closed
+  // literal expression at Nat, where subtraction truncates (`0 - 1 = 0`).
+  return makeTerm(st.intType(), "(" + int128ToString(value) + " : Int)", "",
+                  node);
 }
 
 void Compiler::addObligation(std::string description, Location loc, Term term) {
@@ -2196,7 +2204,7 @@ bool Compiler::compileOp(Operation *op) {
       machine->lean = "Int";
       machine->width = integerType.getWidth();
       env[op->getResult(0)] =
-          makeTerm(machine, "(" + int128ToString(value) + ")", "", eval);
+          makeTerm(machine, "(" + int128ToString(value) + " : Int)", "", eval);
       return true;
     }
     return fail(loc, "`arith.constant` of a non-integer value is not modelled");
@@ -2877,6 +2885,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   std::vector<std::string> foundPartTexts;
   std::vector<PathClause> foundClauses;
   bool found = false;
+  const bool normalExit = task.header.exit == ExitKind::Return;
 
   // Walks one block's operations, descending into the `scf.if` regions that
   // contain the observation.  Returns false only on a translation gap.
@@ -2973,6 +2982,28 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         if (!comp.termFor(guard.getCondition(), &condition))
           return false;
         SourceLoc where = detail::sourceLocOf(op.getLoc());
+        if (guard.getFailure() == "reject" && normalExit) {
+          // A normal return requires the guard to pass.  If its condition is
+          // closed and false, no normal exit exists on this path.
+          std::optional<bool> constant =
+              condition.eval ? condition.eval->constantBool() : std::nullopt;
+          if (constant && !*constant) {
+            state.noNormalExit = true;
+            state.noNormalExitLoc = where;
+            state.noNormalExitCondition = condition;
+            state.noNormalExitReason =
+                "the rejecting `vv.guard` at " + where.str() +
+                " refuses for every input (its condition is false)";
+            return true;
+          }
+          if (constant && *constant)
+            continue; // the guard always passes: no hypothesis needed
+          parts.push_back(condition);
+          partTexts.push_back("`vv.guard` at " + where.str() +
+                              " passes (its condition holds)");
+          state.guardConditions = true;
+          continue;
+        }
         if (guard.getFailure() == "reject" && rejectExit) {
           bool already = false;
           for (const PathClause &entry : clauses)
@@ -3021,6 +3052,17 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         std::optional<bool> constant =
             condition.eval ? condition.eval->constantBool() : std::nullopt;
         if (constant && !*constant) {
+          if (normalExit) {
+            // The source marks the only path to a normal return unreachable.
+            state.noNormalExit = true;
+            state.noNormalExitLoc = detail::sourceLocOf(op.getLoc());
+            state.noNormalExitCondition = condition;
+            state.noNormalExitReason =
+                "the source marks the path to the normal return unreachable "
+                "(`vv.assume %false` at " +
+                detail::sourceLocOf(op.getLoc()).str() + ")";
+            return true;
+          }
           state.gap(op.getLoc(),
                     "the observation point is unreachable: the path is "
                     "excluded by `vv.assume %false`");
@@ -3080,6 +3122,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       break;
     if (found)
       break;
+    if (state.noNormalExit)
+      break;
 
     auto enqueue = [&](Block *destination, ValueRange operands,
                        std::vector<detail::Term> newParts,
@@ -3136,7 +3180,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   }
   state.callStack.pop_back();
 
-  if (!found && state.gaps.empty())
+  if (!found && !state.noNormalExit && state.gaps.empty())
     state.gap(ensure.getLoc(),
               "the observation point is not reachable in the modelled control "
               "flow");
@@ -3156,6 +3200,12 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   }
   if (!branchScope.empty())
     model.scope += "; path conditions: " + branchScope;
+  model.noNormalExit = state.noNormalExit;
+  model.noNormalExitLoc = state.noNormalExitLoc;
+  model.noNormalExitReason = state.noNormalExitReason;
+  if (state.noNormalExit)
+    model.noExitProp = detail::propOf(state.noNormalExitCondition);
+  model.guardConditions = state.guardConditions;
 
 
   // Resolve explicitly listed entry conditions by their source location.  The
@@ -3519,12 +3569,11 @@ std::string renderConcrete(const LeanType &type, const ConcreteValue &value) {
   switch (type.kind) {
   case TypeKind::Int:
   case TypeKind::MachineInt: {
-    // A negative literal must be parenthesised: `f -1` is subtraction, not an
-    // application of `f` to `-1`.
+    // A negative literal must be parenthesised and every literal is ascribed:
+    // with no expected type Lean would read a closed expression at Nat, where
+    // subtraction truncates.
     std::string literal = detail::int128ToString(value.i);
-    if (!literal.empty() && literal.front() == '-')
-      return "(" + literal + ")";
-    return literal;
+    return "(" + literal + " : Int)";
   }
   case TypeKind::Bool:
     return value.b ? "true" : "false";
@@ -3633,6 +3682,37 @@ std::string ClaimModel::renderProofFile(bool withObligationTheorems) const {
     text += "#print axioms " + provedTheoremName() + "\n";
   }
   return text;
+}
+
+std::string ClaimModel::renderNoExitFile() const {
+  std::vector<std::string> lemmas = simpLemmas();
+  std::string body;
+  body += "-- Generated by veryveri-lean: the explicit normal-return clause has\n";
+  body += "-- no normal exit.  The kernel must accept that the false guard\n";
+  body += "-- condition cannot hold.\n\n";
+  body += definitionsText();
+  std::string statement;
+  if (!params.empty())
+    statement = "∀ " + paramBinders() + ", ";
+  statement += "¬ (" + noExitProp + ")";
+  std::string intros;
+  for (const Param &parameter : params)
+    intros += (intros.empty() ? "" : " ") + parameter.name;
+  body += "theorem vv_no_normal_exit : " + statement + " := by\n";
+  if (!intros.empty())
+    body += "  intro " + intros + "\n";
+  body += "  first\n";
+  std::string simpSet;
+  for (const std::string &lemma : lemmas)
+    simpSet += lemma + ", ";
+  if (!simpSet.empty())
+    simpSet.resize(simpSet.size() - 2);
+  body += "    | decide\n";
+  body += "    | (simp only [" + simpSet + "] at *; decide)\n";
+  body += "    | (simp only [" + simpSet + "] at *; simp_all)\n";
+  body += "    | (simp only [" + simpSet + "] at *; omega)\n";
+  body += "#print axioms vv_no_normal_exit\n";
+  return body;
 }
 
 std::string ClaimModel::renderCounterexampleFile(

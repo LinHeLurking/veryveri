@@ -144,6 +144,17 @@ struct ClaimModel {
   std::vector<std::string> assumptions;
   /// `on_reject` conditions the claim was checked against, for the report.
   std::vector<std::string> onRejectTexts;
+  /// The clause is about a normal return that cannot happen: a rejecting guard
+  /// refuses on every input (its condition is closed and false) or the source
+  /// marks the path unreachable.  `noExitCondition` is that false condition.
+  bool noNormalExit = false;
+  SourceLoc noNormalExitLoc;
+  std::string noNormalExitReason;
+  /// The Prop of the false guard condition, for the no-exit theorem.
+  std::string noExitProp;
+  /// A symbolic guard condition was taken as a hypothesis of a normal-return
+  /// claim, so the claim is only meaningful if some input satisfies it.
+  bool guardConditions = false;
   std::string scope;
   std::vector<Param> params;
 
@@ -165,6 +176,9 @@ struct ClaimModel {
   /// definedness obligation is also proved; without it the claim is checked
   /// conditionally on them.
   std::string renderProofFile(bool withObligationTheorems) const;
+  /// `∀ params, ¬ noExitCondition`: the kernel-checked statement that no
+  /// normal exit exists.
+  std::string renderNoExitFile() const;
   /// Concrete negated instance: bounds ∧ conditions ∧ obligations ∧ ¬claim.
   std::string renderCounterexampleFile(const std::vector<ConcreteValue> &args,
                                        const std::string &theoremName,
