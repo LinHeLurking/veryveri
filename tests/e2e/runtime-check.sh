@@ -89,6 +89,41 @@ else:
 CHECK
 }
 
+# A division and an exit guard at the same time: the divisor's condition is a
+# premise of the guard evidence, never an obligation invented for the caller.
+cat > "$work/division.mlir" <<'MLIR'
+func.func @ratio(%value: !vv.int, %divisor: !vv.int) -> !vv.int attributes {vv.target = "runtime_checked"} {
+  %zero = vv.int.const 0
+  %nonneg = vv.cmp %value, %zero {predicate = "sge"} : !vv.int, !vv.int
+  vv.require %nonneg {vv.reason = "value >= 0"} loc("ratio.py":6:5)
+  vv.guard %nonneg {kind = "entry", failure = "raise"} loc("ratio.py":7:5)
+  %nonzero = vv.cmp %divisor, %zero {predicate = "ne"} : !vv.int, !vv.int
+  vv.require %nonzero {vv.kind = "domain", vv.reason = "divisor is nonzero"} loc("ratio.py":8:14)
+  %result = vv.div %value, %divisor : !vv.int loc("ratio.py":8:14)
+  %ok = vv.cmp %result, %zero {predicate = "sge"} : !vv.int, !vv.int
+  vv.ensure %ok result %result : !vv.int loc("ratio.py":9:5)
+  vv.guard %ok {kind = "exit", failure = "raise"} loc("ratio.py":9:5)
+  return %result : !vv.int loc("ratio.py":11:5)
+}
+MLIR
+
+"$driver" "$work/division.mlir" --out "$work/division-report" > /dev/null 2>&1 || {
+  echo "expected the guarded division to pass" >&2; exit 1; }
+python3 - "$work/division-report/report.json" <<'CHECK'
+import json, pathlib, sys
+
+claim = json.loads(pathlib.Path(sys.argv[1]).read_text())["claims"][0]
+assert claim["policy_result"] == "satisfied", claim
+assert claim["effective_level"] == "runtime_checked", claim
+# The divisor condition is a premise of the guard evidence...
+assumptions = " ".join(claim["assumptions"])
+assert "divisor is nonzero" in assumptions, claim
+assert "not discharged by an interface guard" in assumptions, claim
+# ...and it never becomes a caller obligation or a coverage gap.
+assert claim["obligations"] == [], claim
+assert claim["coverage_gaps"] == [], claim
+CHECK
+
 expect guarded.mlir pass ""
 expect unguarded-exit.mlir fail "no exit guard"
 expect logging-guard.mlir fail "logs and continues"

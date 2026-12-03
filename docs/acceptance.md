@@ -8,11 +8,12 @@
 | 设计 §12 行 | 由谁演示 | 观察到的结果 |
 | --- | --- | --- |
 | 双语 `withdraw` 把减法改成加法 | `vv-install-cmake`、`vv-install-python` | 正确实现通过；改掉实现后同一测试失败，报告点名失去证明的性质与位置 |
-| 除零与出口守护并存 | `vv-runtime-checked`、Lean `division-domain` | 除零义务作为带位置的前提；正常返回的守护证据独立成立 |
+| 除零与出口守护并存 | `vv-runtime-checked`（`division` 子例）、Lean `division-domain` | 除零义务作为带位置的前提；正常返回的守护证据独立成立；该条件不会变成调用方义务或覆盖缺口 |
 | 非负出口 `assert`：启用、捕获后返回负数、优化移除 | Python `test_caught.py`、`vv-cpp-guards` | 依次为 `proved`、`violated`（反例指向捕获分支）、`unknown`（定位"assert 被优化移除"） |
 | 拒绝关闭账户前先扣款，再抛异常 | `vv-reject-state`、`vv-cpp-reject-state`、Python `tests/python/test_rejectstate.py` | 拒绝条款 `violated`，反例是扣款后的状态；先检查后扣款的变体 `proved`；引用参数无入口快照时 `unknown` |
 | 矛盾的入口；无正常出口；求解超时 | `vv-contradiction`、Lean `no-normal-exit*`、超时用例 | 矛盾定位到关联条款并 `violated`；闭合为假的守护经内核接受 `vv_no_normal_exit` 后 `violated`；超时 `incomplete` |
 | 一个性质经过四个分支 | `vv-branches`、`vv-callsites`、Lean `four-branch-*` | 每个分支一条 claim：能证的保留证明、失败分支各自给出内核检查过的反例、未知调用分支列出缺口 |
+| A→B→C 组合（补证后自动获证 / 被调出反例） | `vv-composition`、`vv-retry`、Lean `summary-*` | 摘要被接受后调用方由摘要判定（记 `used theorem`）；被调出反例时调用方不继承任何结论 |
 | 有界依赖只覆盖金额 0..100 | `vv-bounded-scope`、`vv-bounds` | 域外不继承（`unknown` 并说明范围），域内按降级预算判定 |
 | 自举：目标 `proved`、实际 `runtime_checked`、依赖间接 unsafe | `vv-bootstrap`、`vv-downgrade-trust`、`vv-dependencies`、`vv-declaration`、`vv-trust` | 三条自举 claim 全部 `proved`；预算 1 时目标 `proved` 只达 `runtime_checked` 被报不足、预算 2 才接受；声明本身无等级、风险路径指回其源码；策略拒绝未审计依赖 |
 | 账本初始余额为负 | `vv-tlc-acceptance`（`ledger_negative`） | 零步反例，轨迹只有初态，未执行任何操作 |
