@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extract } from '../../frontends/index.js';
-import type { Evidence, Loc, RunContext } from '../../ir.js';
+import type { Evidence, Loc, RunContext, SourceIR } from '../../ir.js';
 import { checkModels } from '../../machine/index.js';
 import { digest } from '../../report.js';
 import { collectTS } from './typescript.js';
@@ -28,8 +28,17 @@ function collectPython(file: string, snapshots: Map<string, string>): Registrati
   return JSON.parse(run.stdout);
 }
 
-/** Discover an explicit native registration, snapshot its production imports, and check each temporal goal. */
-export async function analyzeTemporal(file: string, ctx: RunContext): Promise<Evidence[] | null> {
+export interface TemporalProgram {
+  version: 1;
+  language: 'python' | 'typescript';
+  entry: string;
+  models: Registration['models'];
+  modules: SourceIR[];
+  sources: Record<string, { sha256: string; artifact: string }>;
+}
+
+/** Collect registered models and their source-bound operation bodies from the same snapshots. */
+export function collectTemporal(file: string, ctx: RunContext): TemporalProgram | null {
   file = path.relative(process.cwd(), path.resolve(file));
   const snapshots = new Map(
     [...ctx.sources].map(([p, s]) => [path.relative(process.cwd(), path.resolve(p)), s]),
@@ -50,7 +59,6 @@ export async function analyzeTemporal(file: string, ctx: RunContext): Promise<Ev
     files.map(([p]) => p),
     new Map(files),
   );
-  const entry = irs.find((ir) => ir.file === file)!;
   const tests = new Set(parsed.testFunctions);
   // Decorated property functions register separate claims and are never invoked by the modeled environment.
   for (const ir of irs) {
@@ -70,10 +78,27 @@ export async function analyzeTemporal(file: string, ctx: RunContext): Promise<Ev
     }
   }
   const invalid = parsed.models.find((model) => model.gaps.length);
-  const models = parsed.models.map((model) => {
+  for (const model of parsed.models) {
     if (invalid && !model.gaps.length)
       model.gaps.push(`Unsupported sibling model registration at line ${invalid.loc.line}`);
     stamp(model);
+  }
+  return {
+    version: 1,
+    language: file.endsWith('.py') ? 'python' : 'typescript',
+    entry: file,
+    models: parsed.models,
+    modules: irs,
+    sources,
+  };
+}
+
+/** Lower collected models to the finite relation and check each goal with TLC. */
+export function analyzeTemporal(program: TemporalProgram, ctx: RunContext): Promise<Evidence[]> {
+  const { modules: irs } = program;
+  const entry = irs.find((ir) => ir.file === program.entry);
+  if (!entry) throw Error(`Missing temporal entry module ${program.entry}`);
+  const models = program.models.map((model) => {
     const spec = lowerModel(model);
     const functions = irs.flatMap((ir) => ir.functions.filter((fn) => spec.operations.includes(fn.symbol)));
     for (const fn of functions) {
@@ -88,12 +113,12 @@ export async function analyzeTemporal(file: string, ctx: RunContext): Promise<Ev
       'native-model.json',
       JSON.stringify(
         {
-          version: 1,
-          language: file.endsWith('.py') ? 'python' : 'typescript',
-          entry: file,
+          version: program.version,
+          language: program.language,
+          entry: program.entry,
           model,
           functions,
-          sources,
+          sources: program.sources,
         },
         null,
         2,

@@ -10,7 +10,7 @@ function importsRegistrations(file: string): boolean {
       s.moduleSpecifier.text === 'veryveri')) return false;
   function visit(node: ts.Node): true | undefined {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-        ['model', 'property'].includes(node.expression.name.text)) return true;
+        ['model', 'property', 'unsafe_property'].includes(node.expression.name.text)) return true;
     return ts.forEachChild(node, visit);
   }
   return !!visit(source);

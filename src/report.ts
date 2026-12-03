@@ -79,6 +79,10 @@ export interface Report {
 export function openReport(path: string): Report {
   const data = JSON.parse(readFileSync(path, 'utf8')) as Report;
   if (data.schema_version !== 1 || !Array.isArray(data.evidence)) throw Error('unsupported report schema');
+  for (const row of data.evidence) {
+    const storedStatus: string = row.policy_result;
+    if (storedStatus === 'assumed') row.policy_result = 'unsafe';
+  }
   return data;
 }
 
@@ -97,12 +101,18 @@ export function render(report: Report, detail: boolean, query?: string): string 
   if (!query)
     for (const diag of report.diagnostics) lines.push(`${diag.loc.file}:${diag.loc.line}  ${diag.message}`);
   for (const e of rows) {
-    if (!detail && (e.policy_result === 'satisfied' || e.policy_result === 'accepted_with_downgrade')) continue;
+    const risks = e.risk_paths ?? [];
+    if (!detail && !risks.length && (e.policy_result === 'satisfied' || e.policy_result === 'accepted_with_downgrade')) continue;
+    const missingLevel = e.policy_result === 'unsafe' ? 'none' : 'unknown';
     lines.push(
       `${e.source_origin.file}:${e.source_origin.line}:${e.source_origin.column}  ${e.symbol}  ${e.policy_result}  ${e.predicate}`,
-      `  ${e.claim_id}  target=${e.target_level} effective=${e.effective_level ?? 'unknown'}  ${e.stop_reason}`,
+      `  ${e.claim_id}  target=${e.target_level} effective=${e.effective_level ?? missingLevel}  ${e.stop_reason}`,
     );
     if (e.counterexample != null) lines.push(`  counterexample ${JSON.stringify(e.counterexample)}`);
+    for (const { claims, trusted_scope: s } of risks) {
+      lines.push(`  unsafe ${claims.join(' -> ')} -> ${s.symbol} (${s.audit_status}) at ${s.loc.file}:${s.loc.line}:${s.loc.column}`);
+      if (detail) lines.push(`    ${s.reason}`, `    ${s.contract.split('\n').join('\n    ')}`, `    audit digest ${s.digest}`);
+    }
     if (detail) {
       lines.push(
         `  ${e.judgment} | ${e.observation_events.join(', ')} | ${e.path_condition}`,
@@ -110,7 +120,7 @@ export function render(report: Report, detail: boolean, query?: string): string 
       );
       for (const s of [...e.assumptions, ...e.coverage_gaps, ...(e.policy_reasons ?? [])]) lines.push(`  ${s}`);
       lines.push(
-        `  own=${e.own_level ?? 'unknown'} complete=${e.completion} budget=${e.max_downgrade ?? report.config.maxDowngrade} | ${e.applicability}`,
+        `  own=${e.own_level ?? missingLevel} complete=${e.completion} budget=${e.max_downgrade ?? report.config.maxDowngrade} | ${e.applicability}`,
       );
       for (const frame of e.coverage_trace ?? [])
         lines.push(`  blocked in ${frame.symbol} at ${frame.loc.file}:${frame.loc.line}  ${frame.reason}`);
@@ -127,7 +137,7 @@ export function render(report: Report, detail: boolean, query?: string): string 
           }
           const origin = dep.source_origin;
           lines.push(
-            `${indent}depends on ${dep.symbol}  ${dep.predicate}  [${dep.effective_level ?? 'unknown'}, ${dep.policy_result}]  ${origin.file}:${origin.line}  ${id}`,
+            `${indent}depends on ${dep.symbol}  ${dep.predicate}  [${dep.effective_level ?? (dep.policy_result === 'unsafe' ? 'no level' : 'unknown')}, ${dep.policy_result}]  ${origin.file}:${origin.line}  ${id}`,
           );
           if (seen.has(id)) continue;
           seen.add(id);
@@ -136,15 +146,6 @@ export function render(report: Report, detail: boolean, query?: string): string 
           for (const child of [...dep.dependencies].reverse()) pending.push({ id: child, depth: depth + 1 });
         }
       } else if (e.dependencies.length) lines.push(`  dependencies ${e.dependencies.join(', ')}`);
-      for (const p of e.risk_paths ?? []) {
-        const s = p.trusted_scope;
-        lines.push(
-          `  ${p.claims.join(' -> ')} -> ${s.symbol} (${s.audit_status})`,
-          `    ${s.loc.file}:${s.loc.line} ${s.reason}`,
-          `    ${s.contract.split('\n').join('\n    ')}`,
-          `    audit digest ${s.digest}`,
-        );
-      }
       if (e.explored_states_or_depth != null)
         lines.push(`  exploration ${JSON.stringify(e.explored_states_or_depth)}`);
       const source = report.sources[e.source_origin.file];

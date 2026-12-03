@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyze, proved } from './helpers/analysis.mjs';
 import { extract } from '../dist/frontends/index.js';
 
 for (const py of [false, true])
@@ -48,12 +47,4 @@ export function shadowed(Boolean:(text:string)=>boolean) {return Boolean("");}
     assert.equal(fn('container').op, 'truth');
     assert.equal(fn('omitted').value, false);
     assert.notEqual(fn('shadowed').op, 'truth');
-    const rows = await analyze(source, file);
-    for (const name of ['text', 'container', 'omitted']) proved(rows(name));
-    const mutated = source.replace(
-      py ? 'return bool(value)' : 'return Boolean(value)',
-      py ? 'return True' : 'return true',
-    );
-    const bad = await analyze(mutated, file);
-    assert.equal(bad('text').find((r) => r.policy_result === 'violated')?.counterexample?.inputs.value, '');
   });

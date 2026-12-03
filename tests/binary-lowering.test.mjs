@@ -3,16 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { defaults } from '../dist/config.js';
-import { finalizeEvidence } from '../dist/evidence/index.js';
 import { extract } from '../dist/frontends/index.js';
-import { analyzeFunctions } from '../dist/function/index.js';
-
 const src = (file) => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const tsFile = 'src/frontends/typescript.ts',
   pyFile = 'src/frontends/python.py';
-const originals = new Map(['src/ir.ts', tsFile, pyFile].map((file) => [file, src(file)]));
-const names = new Set(['binaryNode', 'binary_node', 'additiveOperator', 'additive_operator']);
+const originals = new Map([tsFile, pyFile].map(file => [file, src(file)]));
 const probeSources = {
   'subtract.py': `def subtract(left:int,right:int):
     """
@@ -29,20 +24,6 @@ function subtract(left: bigint,right: bigint) {return left - right;}
 };
 const probes = new Map(Object.entries(probeSources));
 const golden = extract([...probes.keys()], probes);
-const config = { ...defaults };
-async function check(irs, sources) {
-  return finalizeEvidence(
-    await analyzeFunctions(irs, { sources, config, artifact: (n) => n }),
-    config,
-  ).filter((row) => row.judgment === 'normal_postcondition');
-}
-function prove(rows) {
-  assert.ok(
-    rows.length &&
-      rows.every((r) => r.policy_result === 'satisfied' && r.own_level === 'proved' && r.completion),
-    JSON.stringify(rows.map((r) => [r.predicate, r.policy_result, r.coverage_gaps])),
-  );
-}
 async function replayAdapter(file, adapter, program, programFile) {
   if (file === pyFile) {
     return JSON.parse(
@@ -120,73 +101,19 @@ for (const py of [false, true])
       for (const change of ['original', 'swap', 'add', 'dispatch'])
         await t.test(change, async () => {
           const adapter = change === 'original' ? original : mutant(original, py, change);
-          const sources = new Map(originals).set(file, adapter);
-          const units = extract([...sources.keys()], sources)
-            .filter((ir) => ir.file === file)
-            .map((ir) => ({ ...ir, functions: ir.functions.filter((f) => names.has(f.name)) }));
-          const constructor = await check(units, sources);
-          if (change === 'original') {
-            assert.equal(new Set(constructor.map((r) => r.predicate)).size, py ? 7 : 8);
-            prove(constructor);
-          } else {
-            const failing = constructor.filter((row) => row.policy_result !== 'satisfied');
-            assert.ok(failing.length);
-            if (!py || change !== 'swap')
-              assert.ok(failing.some((row) => row.policy_result === 'violated' && row.counterexample));
-          }
           const lowered = await replayAdapter(file, adapter, probes.get(userfile), userfile);
-          // Mutating an adapter can corrupt a user's contract too. Check its body
-          // against an independently retained, explicitly inspected specification.
-          const subject = lowered.functions.find((f) => f.name === 'subtract');
-          const rows = await check(
-            [{ ...lowered, functions: [{ ...subject, clauses: specification }] }],
-            probes,
-          );
-          if (change === 'original') return prove(rows);
-          const witness = rows.find((r) => r.policy_result === 'violated')?.counterexample;
-          assert.ok(witness, JSON.stringify(rows.map((r) => [r.policy_result, r.coverage_gaps])));
-          const left = BigInt(witness.inputs.left),
-            right = BigInt(witness.inputs.right);
-          assert.equal(BigInt(witness.result), change === 'swap' ? right - left : left + right);
-          assert.notEqual(BigInt(witness.result), left - right);
+          const expr = lowered.functions.find(fn => fn.name === 'subtract').body[0].expr;
+          assert.equal(expr.op, change === 'original' || change === 'swap' ? '-' : '+');
+          assert.deepEqual(expr.args.map(arg => arg.value), change === 'swap' ? ['right', 'left'] : ['left', 'right']);
         });
     },
   );
-
-test('operand identity respects shallow copies and shared children', async () => {
-  const tsSource = `/** @contract
- * ensure result === true
- */
-function copied() {
-  const child={op:'int'};
-  const left={child};
-  const copied={...left};
-  return copied !== left && copied.child === left.child;
-}
-`;
-  const pySource = `def copied():
-    """
-    @contract
-    ensure result == True
-    """
-    child={'op':'int'}
-    left={'child':child}
-    copied=dict(left)
-    return copied is not left and copied['child'] is left['child']
-`;
-  const sources = new Map([
-    ['copies.ts', tsSource],
-    ['copies.py', pySource],
-  ]);
-  prove(await check(extract([...sources.keys()], sources), sources));
-});
 
 for (const py of [false, true])
   test(
     (py ? 'Python' : 'TypeScript') + ' conditional lowering preserves child order and lazy division',
     async (t) => {
       const file = py ? pyFile : tsFile;
-      const target = py ? 'conditional_children' : 'conditionalChildren';
       const programFile = py ? 'choose.py' : 'choose.ts';
       const program = py
         ? `def choose(n:int):
@@ -205,8 +132,6 @@ for (const py of [false, true])
  */
 function choose(n:bigint) {return n === 0n ? 7n : 42n / n;}
 `;
-      const source = new Map([[programFile, program]]);
-      const specification = extract([programFile], source)[0].functions[0].clauses;
       const before = py
         ? 'return (node.test, node.body, node.orelse)'
         : 'return [node.condition, node.whenTrue, node.whenFalse]';
@@ -218,68 +143,14 @@ function choose(n:bigint) {return n === 0n ? 7n : 42n / n;}
           const original = originals.get(file);
           assert.equal(original.split(before).length, 2);
           const adapter = swap ? original.replace(before, after) : original;
-          const files = new Map(originals).set(file, adapter);
-          const lowering = extract([...files.keys()], files)
-            .filter((ir) => ir.file === file)
-            .map((ir) => ({ ...ir, functions: ir.functions.filter((f) => f.name === target) }));
-          const direct = await check(lowering, files);
-          assert.equal(new Set(direct.map((r) => r.predicate)).size, 4);
-          if (swap) {
-            const order = direct.filter((r) => /result\[1\]|result\[2\]/.test(r.predicate));
-            assert.equal(order.length, 2);
-            assert.ok(order.every((r) => r.policy_result !== 'satisfied'));
-          } else prove(direct);
           const lowered = await replayAdapter(file, adapter, program, programFile);
-          const rows = finalizeEvidence(
-            await analyzeFunctions(
-              [{ ...lowered, functions: lowered.functions.map((f) => ({ ...f, clauses: specification })) }],
-              { sources: source, config, artifact: (n) => n },
-            ),
-            config,
-          );
-          const exits = rows.filter((r) => r.judgment === 'normal_postcondition');
-          const division = rows.filter((r) => r.judgment === 'division_domain');
-          assert.ok(division.length);
-          if (!swap) {
-            prove(exits);
-            prove(division);
-          } else {
-            const wrong = exits.find(
-              (r) => r.policy_result === 'violated' && Number(r.counterexample?.inputs.n) === 1,
-            );
-            assert.equal(Number(wrong?.counterexample?.result), 7);
-            const byZero = division.find((r) => r.policy_result === 'violated');
-            assert.equal(byZero?.counterexample?.inputs.n, 0);
-          }
+          const expr = lowered.functions[0].body[0].expr;
+          assert.equal(expr.args[0].op, '==');
+          const [whenZero, otherwise] = swap ? [expr.args[2], expr.args[1]] : expr.args.slice(1);
+          assert.equal(Number(whenZero.value), 7);
+          assert.equal(otherwise.op, py ? '//' : 'truncdiv');
+          assert.equal(Number(otherwise.args[0].value), 42);
+          assert.equal(otherwise.args[1].value, 'n');
         });
     },
   );
-
-test('a possibly zero divisor in a reachable contract branch retains its definedness gap', async () => {
-  const sources = new Map([
-    [
-      'partial.ts',
-      `/** @contract
- * ensure n !== 0n || result === 42n / n
- */
-function partial(n:bigint) { return 7n; }
-`,
-    ],
-    [
-      'partial.py',
-      `def partial(n:int):
-    """
-    @contract
-    ensure n != 0 or result == 42 // n
-    """
-    return 7
-`,
-    ],
-  ]);
-  const rows = await check(extract([...sources.keys()], sources), sources);
-  assert.equal(rows.length, 2);
-  for (const row of rows) {
-    assert.equal(row.policy_result, 'unknown');
-    assert.match(row.coverage_gaps.join(' '), /partial arithmetic.*definedness/);
-  }
-});

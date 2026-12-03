@@ -1,5 +1,5 @@
 import type { Config, Loc } from '../../ir.js';
-import type { Handler, SessionFragment } from './lower.js';
+import type { Handler, SessionFragment } from './ir.js';
 
 type Id = 'A' | 'B';
 const ids: Id[] = ['A', 'B'];

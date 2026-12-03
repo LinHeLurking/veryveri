@@ -9,18 +9,17 @@ import { finalizeEvidence } from './evidence/index.js';
 import { loadConfig } from './config.js';
 import { archive, digest, discover, openReport, render } from './report.js';
 import type { Report } from './report.js';
-import type { TestMode } from './properties/index.js';
 
 const version = '0.1.0-snapshot';
 const usage = `veryveri ${version}
-  veryveri test [file|directory ...] [--mode all|examples|finite|symbolic] [--config FILE] [--out DIR] [--details] [--json]
+  veryveri test [file|directory ...] [--mode symbolic|all] [--config FILE] [--out DIR] [--details] [--json]
   veryveri check [file|directory ...] [--config veryveri.json] [--out .veryveri] [--details] [--json]
   veryveri show REPORT.json [--claim ID|SYMBOL] [--json]
   veryveri replay LEAN-ARCHIVE.json [--current]
 
 check discovers Python and TypeScript sources in the current directory by default.
 show reads the saved analysis, including its pinned source and checker artifact references.
-test runs registered native tests. Concrete modes execute the supplied test modules.
+test checks source-declared properties and state machines. Both symbolic (default) and all run the verification backends.
 Exit codes: 0 report generated or displayed, 1 test found a violation, 2 input or operational error.
 Inspect the recorded scope and unknown obligations to determine proof coverage.`;
 
@@ -46,7 +45,7 @@ async function main(args: string[]) {
   }
   if (!['test', 'check', 'show'].includes(command)) throw Error(`unknown command ${command}`);
   const paths: string[] = [];
-  let mode: TestMode = 'all';
+  let mode: 'symbolic' | 'all' = 'symbolic';
   let directory = '.veryveri',
     details = false,
     json = false,
@@ -58,8 +57,8 @@ async function main(args: string[]) {
     else if (arg === '--json') json = true;
     else if (arg === '--mode' && command === 'test') {
       const value = rest[++i];
-      if (value !== 'all' && value !== 'examples' && value !== 'finite' && value !== 'symbolic')
-        throw Error('--mode requires all, examples, finite or symbolic');
+      if (value === 'examples' || value === 'finite') throw Error(`Unsupported test mode '${value}'. Use symbolic or all.`);
+      if (value !== 'symbolic' && value !== 'all') throw Error('--mode requires symbolic or all');
       mode = value;
     } else if (arg === '--out' || arg === '--config' || arg === '--claim') {
       const value = rest[++i];
@@ -89,12 +88,15 @@ async function main(args: string[]) {
   const ctx = { config, sources, artifact: store.artifact };
   let analysis;
   if (command === 'test') {
-    const { analyzeTests } = await import('./properties/index.js');
-    analysis = await analyzeTests(files, mode, ctx, paths);
+    const { collectTests, analyzeTests } = await import('./properties/index.js');
+    const entries = collectTests(files, ctx, paths);
+    analysis = await analyzeTests(entries, ctx);
   } else {
+    const { checkReturnContracts } = await import('./properties/contracts.js');
     for (const file of files) sources.set(file, readFileSync(file, 'utf8'));
     const ir = extract(files, sources);
-    analysis = {ir, rows: [...await analyzeFunctions(ir, ctx), ...await analyzeMachines(ir, ctx)],
+    const functions = await checkReturnContracts(ir, await analyzeFunctions(ir, ctx), ctx);
+    analysis = {ir, rows: [...functions, ...await analyzeMachines(ir, ctx)],
       diagnostics: ir.flatMap(module => module.diagnostics)};
   }
   const sourceIndex = Object.fromEntries([...sources].map(([file, text]) => [file,

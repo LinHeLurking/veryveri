@@ -20,6 +20,36 @@ function fixture(t, files, entry = 'spec.py') {
 const definition = (program, name) => program.functions.find(fn => fn.name === name);
 const ops = expr => [expr.op, ...expr.args.flatMap(ops)];
 
+test('unsafe registrations bind a Python stub statically through module and named import aliases', (t) => {
+  const stub = 'def adjust(value: int) -> int: ...\n';
+  const { collect, dir } = fixture(t, {
+    'vendor.pyi': stub, 'vendor.py': 'raise RuntimeError("never execute")\n',
+    'spec.py': `from veryveri import v as vv
+import vendor as service
+from vendor import adjust as score
+def caller(x: int) -> int: return service.adjust(x)
+@vv.unsafe_property('contract')
+def law(x: int): vv.ensure(score(x) == x)
+@vv.property('consumer')
+def check(x: int): vv.ensure(caller(x) == x)
+`,
+  });
+  const p = collect();
+  assert.deepEqual(p.diagnostics, []);
+  const file = join(dir, 'vendor.pyi');
+  assert.equal(p.sources[file], stub);
+  assert.equal(p.sources[join(dir, 'vendor.py')], undefined);
+  assert.deepEqual(p.externalModules.map(m => [m.declaration, m.loc.line]), [[file, 2], [file, 3]]);
+  assert.deepEqual(p.properties.map(v => v.unsafe), [true, undefined]);
+  const fn = definition(p, 'adjust');
+  assert.deepEqual([fn.effect, fn.returns.kind, fn.params[0].type.kind, fn.body], ['external', 'Int', 'Int', []]);
+  assert.equal(fn.symbol, file + '::adjust');
+  assert.equal(p.properties[0].steps[0].expr.args[0].value, fn.symbol);
+  assert.equal(definition(p, 'caller').body[0].expr.value, fn.symbol);
+  writeFileSync(file, 'def adjust(value: int) -> int: return value\n');
+  assert.ok(collect().diagnostics.some(d => /ellipsis body/.test(d.message)));
+});
+
 test('Python properties capture the real imported implementation, observation sites and independent predicate', () => {
   const file = join(examples, 'unique_ids.verify.py');
   const prod = join(examples, 'batch.py');
@@ -158,10 +188,22 @@ test('scalar steps preserve observation order, normal exits, guards and Python m
   assert.equal(g.properties[0].steps[0].expr.op, 'compareChain');
 });
 
-test('host-only domains and generator bodies retain locations and cannot produce a static proof', t => {
-  const f = fixture(t, { 'spec.py': `from veryveri import v\ndef cases():\n    return [(0,)]\n@v.property('p', finite=cases())\ndef test(x: int):\n    v.ensure(x == x)\n    yield x\n` });
+test('removed registration options are diagnosed at their source without evaluating expressions', t => {
+  const f = fixture(t, { 'spec.py': `from veryveri import v
+@v.property('p', examples=[(0,)], finite=open(__file__ + '.executed', 'w'))
+def prop(x: int):
+    v.ensure(x == x)
+` });
   const p = f.collect();
+  assert.deepEqual(p.diagnostics.map(d => [d.loc.line, d.message]), [
+    [2, 'Unsupported property registration option examples. Use @v.property(name).'],
+    [2, 'Unsupported property registration option finite. Use @v.property(name).'],
+  ]);
+  assert.equal(existsSync(join(f.dir, 'spec.py.executed')), false);
+});
+
+test('generator property bodies retain their assertion location and diagnostic', t => {
+  const p = fixture(t, { 'spec.py': source('', 'v.ensure(x == x)\n    yield x') }).collect();
   assert.deepEqual(p.properties[0].steps.map(s => s.kind), ['ensure', 'unsupported']);
-  assert.match(p.diagnostics.map(d => d.message).join('\n'), /dynamic registration/);
   assert.match(p.diagnostics.map(d => d.message).join('\n'), /do not execute synchronously/);
 });

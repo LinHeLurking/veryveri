@@ -4,7 +4,7 @@
 
 ## 一个断言的完整路径
 
-[TS 测试](../examples/properties/ts/ids.test.ts) 从生产模块导入 `uniqueIds`。测试对输入取快照，调用真实函数，将返回的布尔值与对快照逐对比较 ID 的结果做严格相等检查。[Python 测试](../examples/properties/python/unique_ids.verify.py) 用装饰器、类型标注和生成器表达同一性质。无论判定返回真还是假，都有一个应验证的结果。
+[TS 测试](../examples/properties/ts/ids.test.ts) 从生产模块导入 `uniqueIds`。测试对输入取快照，调用真实函数，将返回的布尔值与对快照逐对比较 ID 的结果做严格相等检查。[Python 测试](../examples/properties/python/unique_ids.verify.py) 用装饰器和类型标注表达同一性质。无论判定返回真还是假，都有一个应验证的结果。
 
 ```sh
 node dist/cli.js test examples/properties/ts examples/properties/python --out .veryveri/ids
@@ -20,31 +20,46 @@ node dist/cli.js replay path/to/lean-replay.json --current
 
 归档包含测试与依赖源码、函数及断言 IR、源位置、定理、用到的子定理和内核结果。重放重新生成 Lean 输入，固定 Lean 4.36.0 的工具链与提交，检查 `#print axioms` 输出。允许的基础公理为 `propext`、`Quot.sound`、`Classical.choice`，实际用到的子集在结果的 `axioms` 字段中。未完成的证明、归档不一致或检查器超时均不能给出 `proved`。
 
+## 显式使用 `v.unsafe_property`
+
+`v.unsafe_property(name, callback)` 和 Python 的 `@v.unsafe_property(name)` 把回调中的 `v.ensure` 声明为证明前提。`v.require` 仍限定适用域。下面的例子显式信任两项布尔条件，再用 Lean 证明依赖二者的合取。
+
+```ts
+import { v } from 'veryveri';
+
+v.unsafe_property('left', (x: boolean, y: boolean) => { v.ensure(x); });
+v.unsafe_property('right', (x: boolean, y: boolean) => { v.ensure(y); });
+v.property('both', (x: boolean, y: boolean) => { v.ensure(x && y); });
+```
+
+`both` 的 Lean 定理将 `left` 和 `right` 列为前提。两项声明各自的 `policy_result` 为 `unsafe`，证明等级为空。`show --claim both` 列出两项声明的位置和证据链，JSON 中的 `risk_paths` 保留到每个 `unsafe` 点位的路径。`trust: deny` 和按摘要审批的策略也适用于这些声明。
+
+审计摘要绑定声明源码和规约。Lean 在支持的表达式片段中将实际使用的 `unsafe` 声明写成显式定理前提，重放时核对其来源。前提能否通过审批与调用方定理能否通过内核检查分别记录。
+
 ## 前端和证据
 
-每条 `v.property` 注册包含类型化形参和按执行顺序排列的步骤。`v.require` 筛选输入，`v.snapshot` 在调用位置复制值，每个 `v.ensure` 产生一个带前缀和源码坐标的目标。来自生产函数的 `assert`、`raise`、`throw` 和普通返回保留宿主含义。TS 使用编译器符号解析，Python 检查 AST、模块导入和词法绑定。跨文件函数以源码身份链接。两个入口共用函数、语句、表达式和源位置表示。[IR 定义](../src/properties/ir.ts)
+每条 `v.property` 注册包含类型化形参和按执行顺序排列的步骤。`v.require` 声明性质的输入域，`v.snapshot` 表示调用位置的值，每个 `v.ensure` 产生一个带前缀和源码坐标的目标。来自生产函数的 `assert`、`raise`、`throw` 和普通返回保留宿主含义。TS 使用编译器符号解析，Python 检查 AST、模块导入和词法绑定。跨文件函数以源码身份链接。两个入口共用函数、语句、表达式和源位置表示。[IR 定义](../src/properties/ir.ts)
 
 报告中的 `ir_artifact` 指向 `format = veryveri.tests`、`version = 1` 的文档，列出每个入口的注册、生产函数、断言和前缀、源文件摘要，以及时序证据的入口和归档。每条证据的 `source_origin` 指向目标，`source_map` 记录相关源码，`dependencies` 和 `dependency_scopes` 记录实际使用的结论和调用点范围。`backend_artifact` 和 `backend_result_artifact` 相对于报告目录。报告的 `artifacts` 可用来逐件校验 SHA-256。
 
 | 要回答的问题 | 在报告中查看 |
 | --- | --- |
-| 这个输入实际通过或失败了吗？ | `host_examples` 或 `host_replay` 给出到达断言的计数与具体失败输入。样例通过时 `own_level` 为空。 |
-| 声明的有限域跑完了吗？ | `host_finite` 的 `bounds` 包含元组数和遍历输入的摘要。`explored_states_or_depth` 分别记录通过、失败、被筛除、异常和跳过。 |
-| 返回值的性质在什么路径上成立？ | Z3 的 `property_assertion` 保存路径条件、SMT 查询及检查器结果。`call_scope` 记录当前实参相对于已有子性质输入域的判定。 |
-| 这个断言有正常执行能到达吗？ | Z3 单列输入域不可满足、正常执行不可达、异常出口和未覆盖分支。Lean 的集合证明同时检查前缀可达性。 |
+| 有限状态性质成立吗？ | `bounded_proved` 仅由 TLA+/TLC 有限状态检查产生。可查看模型、配置、检查结果与环境假设。 |
+| 返回值的性质在什么条件下成立？ | `lean_property` 记录原断言和适用域，重放档案保留 Lean 定理及使用的前提。 |
+| 这个断言有正常执行能到达吗？ | 含前置条件的 Lean 目标需要相应的可达性证据。未覆盖的前缀会在报告中列出缺口。 |
 | 这个调用依赖哪个判断？ | `runtime_guard` 可降低使用该守卫的证据等级。Lean 调用方的依赖可展开到被调函数的内核定理。 |
 
 数组、列表和记录的符号验证限于报告所列值域。TS 的密集数组、自有数据字段、原生 `Set`/`Map` 和字符串键按该域解释。Python 的列表、字典、集合与支持的记录类型按 Python 相等语义解释。TS `number` 和 `bigint` 有不同表示，Python 比较链保留短路和中间操作数求值次序。重载相等、代理、动态查找、未解析调用和有副作用的初始化可能形成未覆盖路径。
 
-宿主执行假定受信任、同步且确定性的模块。TS 宿主和属性前端在解析相对 `.js`、`.mjs` 导入时优先选取相邻的 `.ts`、`.mts` 源文件，即使目录里也有已编译的 JavaScript。`examples`、`finite` 的每项都是按形参顺序排列的参数元组。宿主逐次复制参数，TS 快照支持普通记录与数组，Python 快照使用 `deepcopy`。Python 属性执行可通过 `VERYVERI_PYTHON` 选择 CPython 3.11+。有限枚举受 `max_states` 与 `timeout_ms` 限制。仅指定 `--mode symbolic` 时不会启动具体测试回调。
+测试仅作为 AST 输入。工具静态解析属性、生产函数及其相对导入，使用共同 IR 生成后端验证条件。求解器或模型检查器给出的反例进入报告。
 
 ## 可复现的验收场景
 
 | 场景 | 运行或观察 |
 | --- | --- |
-| 唯一性、调用方、表键 | [双语 CLI 验收](../tests/acceptance/properties.test.mjs) 验证 ID 集合与逐对不等的等价、仅在判断为真时交付，以及按 ID 覆写的表。将键加上下标、忽略返回值或改成按位置建表，真实宿主均能给出重复 ID。 |
-| 标量与调用范围 | [Z3 回归](../tests/property-z3.test.mjs) 核对有界调用、域外调用、混合域、异常及运行时守卫的证据与实参。 |
-| 依赖图自举 | [四个原生测试](../examples/properties/evidence/README.md) 分别枚举 2,592 个配置。Lean 证明拓扑编号 DAG 的等级归纳定理，报告列出实际 DFS、策略、信任路径与输出顺序四项尚待建立的精化义务。 |
+| 唯一性、调用方、表键 | [双语 CLI 验收](../tests/acceptance/properties.test.mjs) 验证 ID 集合与逐对不等的等价、仅在判断为真时交付，以及按 ID 覆写的表。将键加上下标、忽略返回值或改成按位置建表，可以使相应断言失去证明。 |
+| 显式前提和调用方 | [信任声明验收](../tests/acceptance/unsafe-property.test.mjs) 核对 Lean 定理的两个前提、源码、信任路径与审批摘要。 |
+| 依赖图自举 | [四项符号性质](../examples/properties/evidence/README.md) 使用生产签名检查行顺序、依赖等级、违规优先级与信任路径。通用后端目前逐项报告 `unknown`。 |
 | 请求最终完成 | [Python 模型](../examples/properties/models/request.verify.py) 从操作源码生成 TLC 模型。漏掉入队后，循环中请求从未排队；删除 `finish` 的弱公平性后，循环中有已排队且可一直等待的请求。 |
 | 转账中间状态 | [TS 模型](../examples/properties/models/transfer.verify.ts) 暴露扣款已发生、入账尚未发生的状态。显式 `atomic: true` 将观察限制在整个操作边界，记录的假设随之变化。 |
 | 同一会话的两次提交 | [Promise 调度模型](../examples/properties/session/README.md) 从真实 `Z3Session.run` 和请求清理回调生成有限调度图，检查提交重叠与活动请求互斥。报告列出成功响应、两个调用和一条会话等环境条件。 |
@@ -53,7 +68,7 @@ node dist/cli.js replay path/to/lean-replay.json --current
 node dist/cli.js test examples/properties/models/request.verify.py --out .veryveri/request
 node dist/cli.js test examples/properties/models/transfer.verify.ts --out .veryveri/transfer
 node dist/cli.js test examples/properties/session --out .veryveri/session
-node dist/cli.js test examples/properties/evidence --mode finite --out .veryveri/dag
+node dist/cli.js test examples/properties/evidence --mode symbolic --out .veryveri/dag
 npm test
 npm run acceptance
 ```

@@ -1,55 +1,31 @@
-"""Native VeryVeri test declarations and synchronous concrete checks."""
+"""Native VeryVeri property and state-machine declarations."""
 import copy
-import inspect
-import linecache
-import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 
-_registry = {}
-_observations = None
 
-
-class _Discarded(Exception):
-    pass
-
-
-class _AssertionFailed(AssertionError):
-    pass
-
-
-def property(name, *, examples=None, finite=None):
-    def register(fn):
-        if name in _registry:
-            raise ValueError(f"Duplicate veryveri property {name}")
-        _registry[name] = fn, {"examples": examples, "finite": finite}
+def property(name):
+    """Leave the declared function available for static analysis and ordinary calls."""
+    def declare(fn):
         return fn
-    return register
+    return declare
+
+
+unsafe_property = property
 
 
 def require(condition):
     if type(condition) is not bool:
         raise TypeError("v.require expects a boolean")
     if not condition:
-        raise _Discarded("precondition rejected this input")
+        raise AssertionError("v.require failed")
 
 
 def ensure(condition):
     if type(condition) is not bool:
         raise TypeError("v.ensure expects a boolean")
-    if _observations is None:
-        if not condition:
-            raise _AssertionFailed("v.ensure failed")
-        return
-    frame = sys._getframe(1)
-    # PEP 657 columns disambiguate multiple calls on the same source line.
-    position = inspect.getframeinfo(frame, context=0).positions
-    line = position.lineno or frame.f_lineno
-    prefix = linecache.getline(frame.f_code.co_filename, line).encode('utf-8')[:position.col_offset or 0]
-    column = len(prefix.decode('utf-8').encode('utf-16-le')) // 2 + 1
-    _observations.append([frame.f_code.co_filename, line, column, condition])
     if not condition:
-        raise _AssertionFailed("v.ensure failed")
+        raise AssertionError("v.ensure failed")
 
 
 def snapshot(value):
@@ -68,6 +44,6 @@ def _declare(*args):
     pass
 
 
-v = SimpleNamespace(property=property, require=require, ensure=ensure, snapshot=snapshot,
+v = SimpleNamespace(property=property, unsafe_property=unsafe_property, require=require, ensure=ensure, snapshot=snapshot,
                     model=model, operation=operation, invariant=_declare,
                     leads_to=_declare, weak_fair=_declare)

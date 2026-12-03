@@ -47,21 +47,6 @@ function scalar(n: ts.Expression): Scalar {
     return -Number(n.operand.text.slice(0, -1));
   throw Error('expected a Boolean, string or bigint literal');
 }
-function inertData(n: ts.Expression): boolean {
-  if (ts.isArrayLiteralExpression(n)) return n.elements.every(inertData);
-  if (ts.isObjectLiteralExpression(n)) return [...properties(n).values()].every(inertData);
-  if (ts.isPrefixUnaryExpression(n))
-    return (
-      n.operator === ts.SyntaxKind.MinusToken &&
-      (ts.isNumericLiteral(n.operand) || ts.isBigIntLiteral(n.operand))
-    );
-  return (
-    ts.isStringLiteral(n) ||
-    ts.isBigIntLiteral(n) ||
-    ts.isNumericLiteral(n) ||
-    [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(n.kind)
-  );
-}
 const operators: Record<string, string> = {
   '===': '==',
   '!==': '!=',
@@ -359,15 +344,11 @@ export function collectTS(file: string, snapshots: Map<string, string>): Registr
         if (sf === source && ts.isExpressionStatement(s)) {
           const registration = s.expression;
           if (method(registration) === 'model') continue;
-          if (ts.isCallExpression(registration) && method(registration) === 'property') {
+          if (ts.isCallExpression(registration) && ['property', 'unsafe_property'].includes(method(registration) ?? '')) {
             const args = registration.arguments;
             check(
-              args.length >= 2 &&
-                args.length <= 3 &&
-                ts.isStringLiteral(args[0]) &&
-                ts.isArrowFunction(args[1]) &&
-                (!args[2] || inertData(args[2])),
-              'unsupported sibling property registration',
+              args.length === 2 && ts.isStringLiteral(args[0]) && ts.isArrowFunction(args[1]),
+              'unsupported sibling property registration. Use v.property(name, callback).',
             );
             continue;
           }

@@ -1,5 +1,5 @@
 import { v } from 'veryveri';
-import { Z3Session } from '../../../src/function/z3-session.js';
+import { Z3Session } from './z3-session.js';
 
 v.model({
   initial: () => new Z3Session('z3'),

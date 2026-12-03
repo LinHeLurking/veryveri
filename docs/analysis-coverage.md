@@ -1,24 +1,26 @@
-# veryveri 的自检范围
+# 历史快照的自检范围
+
+下文的数字、SMT 查询、变异反例和测试文件对应生成快照时的源码。历史测试链接固定在版本 `63448a9`。当前的验证入口使用 Lean 4 和 TLA+/TLC，重跑结果见当次报告。[当前后端与证据](../README.md)
 
 ## 核心翻译链上的正确性证据
 
 | 翻译步骤 | 检查的性质 | 如何发现错译 |
 | --- | --- | --- |
-| Python / TypeScript 的加减表达式 → IR | 两个前端分别检查源 AST 的加减运算符与 IR 操作一致，左右两个 IR 子树保持各自的引用和顺序。独立算术后置条件要求减法结果加上右操作数等于左操作数。 | 交换左右后，输入 `1 - 0` 会返回 `-1`。误发加法时，`0 - 1` 会返回 `1`。见[真实前端变异测试](../tests/binary-lowering.test.mjs)。 |
-| 整数除法 IR → Z3 | 对任意非零除数，商和余数能重建被除数，余数的绝对值小于除数的绝对值。非零余数在 Python 中与除数同号，在 TS bigint 中与被除数同号。这三条性质唯一确定结果。除零另行验证拒绝。 | 对生产代码输出的 SMT 表达式使用独立的数学断言，覆盖全部正负数组合。交换操作数、取错整方式、算错余数均产生可在宿主重放的反例。见[TS 契约](../examples/functions/division.ts)、[Python 契约](../examples/functions/division.py)和[编码验证](../tests/division-semantics.test.mjs)。 |
-| 状态机 IR → TLA+ | 普通变量使用正确编号和取值时刻，`old` 在入口状态求值；减法保持左右操作数的次序，边界公式分别使用对应的入口和出口谓词。 | 将真实翻译器改错后，TS 和 Python 输入生成的模型都由 TLC 在 `advance` 首次把计数从 0 改为 1 时给出轨迹。见[TLC 翻译测试](../tests/tlc-translator.test.mjs)。 |
+| Python / TypeScript 的加减表达式 → IR | 两个前端分别检查源 AST 的加减运算符与 IR 操作一致，左右两个 IR 子树保持各自的引用和顺序。独立算术后置条件要求减法结果加上右操作数等于左操作数。 | 交换左右后，输入 `1 - 0` 会返回 `-1`。误发加法时，`0 - 1` 会返回 `1`。见[真实前端变异测试](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/binary-lowering.test.mjs)。 |
+| 整数除法 IR → Z3 | 对任意非零除数，商和余数能重建被除数，余数的绝对值小于除数的绝对值。非零余数在 Python 中与除数同号，在 TS bigint 中与被除数同号。这三条性质唯一确定结果。除零另行验证拒绝。 | 对生产代码输出的 SMT 表达式使用独立的数学断言，覆盖全部正负数组合。交换操作数、取错整方式、算错余数均产生可在宿主重放的反例。见[TS 契约](../examples/functions/division.ts)、[Python 契约](../examples/functions/division.py)和[编码验证](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/division-semantics.test.mjs)。 |
+| 状态机 IR → TLA+ | 普通变量使用正确编号和取值时刻，`old` 在入口状态求值；减法保持左右操作数的次序，边界公式分别使用对应的入口和出口谓词。 | 将真实翻译器改错后，TS 和 Python 输入生成的模型都由 TLC 在 `advance` 首次把计数从 0 改为 1 时给出轨迹。见[TLC 翻译测试](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/tlc-translator.test.mjs)。 |
 
-`Solver.check` 的独立回归覆盖了输入域被裁剪的情形。即使某个输入没有出现在待证公式中，它的约束也可能自相矛盾；返回有解前必须确认完整输入域可满足。[输入域回归](../tests/solver-domain.test.mjs)
+`Solver.check` 的独立回归覆盖了输入域被裁剪的情形。即使某个输入没有出现在待证公式中，它的约束也可能自相矛盾；返回有解前必须确认完整输入域可满足。[输入域回归](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/solver-domain.test.mjs)
 
-这些证据覆盖上表的运算和翻译步骤。递归表达式、整张机器图的生成还有未证明的路径。仓库当前实现了 Z3 和 TLA+/TLC 后端，Lean4 在设计的后续范围中。[后端范围](../README.md)
+这些证据覆盖上表的运算和翻译步骤。递归表达式、整张机器图的生成还有未证明的路径。历史函数证据由当时的 Z3 后端生成，有限状态机证据由 TLC 生成。[后端范围](../README.md)
 
 ## 2026-12-02 同源复跑
 
-对归档基线的同一批 23 个源码文件，提交 `fb2af87` 复跑后，仍有 `unknown` 的函数从 181 个减到 176 个。清掉最后一条诊断的五个函数是 `report.ts::isSource`、`report.ts::archive`、`machine/spec.ts::int`、`guards.ts::variable` 和 `Analyzer.facts`。部分函数没有显式后置条件。基线有 253 条 `unknown`、70 条 `satisfied`，本轮为 490 条和 76 条，0 条 `violated`。普通读取、缺项、异常、自定义迭代以及 switch 中各个分支现在分别出报告。[逐条基线](../tests/fixtures/unknowns/baseline.jsonl)
+对归档基线的同一批 23 个源码文件，提交 `fb2af87` 复跑后，仍有 `unknown` 的函数从 181 个减到 176 个。清掉最后一条诊断的五个函数是 `report.ts::isSource`、`report.ts::archive`、`machine/spec.ts::int`、`guards.ts::variable` 和 `Analyzer.facts`。部分函数没有显式后置条件。基线有 253 条 `unknown`、70 条 `satisfied`，本轮为 490 条和 76 条，0 条 `violated`。普通读取、缺项、异常、自定义迭代以及 switch 中各个分支现在分别出报告。[逐条基线](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/fixtures/unknowns/baseline.jsonl)
 
-原来 `graph.ts::evaluate` 和 `tlc.ts::predicate` 都停在第一条 `switch`。两种语言现通过同一套分支选择规则识别对应的 `switch` 和 `match`。在这两个函数的真实代码中，后续仍会遇到递归表达式缺少摘要、读取动态下标等问题。双语测试验证分支的求值顺序，改错后回放具体的 TS 和 Python 输入。机器模型也用相同的分支展开规则。[双语分支测试](../tests/selection.test.mjs) · [机器测试](../tests/machine.test.mjs)
+原来 `graph.ts::evaluate` 和 `tlc.ts::predicate` 都停在第一条 `switch`。两种语言现通过同一套分支选择规则识别对应的 `switch` 和 `match`。在这两个函数的真实代码中，后续仍会遇到递归表达式缺少摘要、读取动态下标等问题。双语测试验证分支的求值顺序，改错后回放具体的 TS 和 Python 输入。机器模型也用相同的分支展开规则。[双语分支测试](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/selection.test.mjs) · [机器测试](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/machine.test.mjs)
 
-`isSource` 的双语契约用任意长度的文件名检查五种后缀，并排除 `.d.ts`。工作区中的真实 `src/report.ts::isSource` 也有这条契约，自检结果为 `proved`。删掉对 `.mts` 的支持后，两种语言都能给出具体错判的文件名。Python 的正则还会在末尾换行前匹配，测试单独覆盖了这项差异。[正则回归](../tests/regex.test.mjs)
+`isSource` 的双语契约用任意长度的文件名检查五种后缀，并排除 `.d.ts`。工作区中的真实 `src/report.ts::isSource` 也有这条契约，自检结果为 `proved`。删掉对 `.mts` 的支持后，两种语言都能给出具体错判的文件名。Python 的正则还会在末尾换行前匹配，测试单独覆盖了这项差异。[正则回归](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/regex.test.mjs)
 
 ## 归档快照
 
@@ -32,13 +34,13 @@
 | `calls.ts::usable` | 长度 0 到 2。空列表返回假，首项证据未完成时也返回假。 | 未对任意数量的证据作归纳证明。 |
 | `python.py::spelling` | 在最多两层连续属性的合法 CPython AST 上检查名字节点的输出，以及直接属性引用的拼接。 | 把点号换成斜杠，会给出反例。 |
 | `tlc.ts::runTlc` | 超时参数小于等于零时，异步函数直接返回 `TLC timeout`。 | 正超时值进入外部环境路径，尚不能证明完整的 Java 调用和日志解析。 |
-| `index.ts::finalizeEvidence` | 默认检查真实函数的输出行数是否保持不变。额外对 0 到 2 行分别检查，空输入路径已得到静态证明。 | 普通对象路径能走到 `visit` 中的 `new Set(row.assumptions)`。数组长度无界时停在这里。可能触发代理行为的键枚举另有缺口。生产遍历的三节点检查覆盖 2,592 个配置。原生测试另用 Lean 证明拓扑编号 DAG 模型的可达最低等级；从实际 DFS、缓存与信任路径到该模型的精化义务见[依赖图自检](../examples/properties/evidence/README.md)。 |
+| `compose.ts::finalizeEvidence` | 默认检查真实函数的 `result.length === rows.length`。空输入路径已有 Z3 证明。 | 非空且长度无上界的路径在构建 ID 索引的第一个循环处需要不变量。历史缩域分析另记录了 `Set(row.assumptions)` 和代理对象的键枚举缺口。四项[依赖图自检](../examples/properties/evidence/README.md)覆盖完整生产签名。 |
 
-函数模型还覆盖局部 Map/Set 的别名读写、删除、有限循环、纯回调、部分类型守护、普通类方法、字面量默认值和 Python 命名实参。一个回归用例让递归的闭包把访问过的键放进 Set。移除写入后，分析器会沿调用链报深度耗尽。异步函数按正常返回和拒绝两种退出检查。对已建模的 Node 文件调用，报告会注明外部假设。同步子进程模型区分退出、信号、系统错误和同步抛出。超时回归用例返回的反例记录了环境错误码 `ETIMEDOUT`。共享对象在等待期间可能变化、编译器未建模的接口，以及异步子进程回调，仍会产生缺口。[回归用例](../tests/analysis-extensions.test.mjs)
+函数模型还覆盖局部 Map/Set 的别名读写、删除、有限循环、纯回调、部分类型守护、普通类方法、字面量默认值和 Python 命名实参。一个回归用例让递归的闭包把访问过的键放进 Set。移除写入后，分析器会沿调用链报深度耗尽。异步函数按正常返回和拒绝两种退出检查。对已建模的 Node 文件调用，报告会注明外部假设。同步子进程模型区分退出、信号、系统错误和同步抛出。超时回归用例返回的反例记录了环境错误码 `ETIMEDOUT`。共享对象在等待期间可能变化、编译器未建模的接口，以及异步子进程回调，仍会产生缺口。[回归用例](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/analysis-extensions.test.mjs)
 
 用两个版本检查旧快照里的同一批 21 个源码文件，仍有缺口的函数从 176 个降到 170 个。原先有 179 条 `unknown`，现在有 212 条。同一个函数的数组长度、类型和退出分支可以分别产生记录。原先有缺口的 6 个函数现在已能走完，部分函数没有写规约，因而没有输出性质可供证明。
 
-提交 `8ba0bce` 时仓库有 23 个源码文件，自检记录 230 条 `unknown`，涉及 177 个函数。当前仓库的清单随 `npm run snapshot` 重新生成。每一行给出函数、源码位置、范围、路径条件、阻断原因和可获得的调用链。发布包还包含 `mutant-and`、`mutant-interval` 和 `finalizer-static` 三份可用 CLI 展开的报告。[当前缺口清单](../evidence/unknowns.csv) · [快照索引](../evidence/snapshot.json)
+提交 `8ba0bce` 时仓库有 23 个源码文件，自检记录 230 条 `unknown`，涉及 177 个函数。仓库随附该版本的清单。今天运行 `npm run snapshot` 会在新快照目录生成本次结果。每一行给出函数、源码位置、范围、路径条件、阻断原因和可获得的调用链。发布包还包含 `mutant-and`、`mutant-interval` 和 `finalizer-static` 三份可用 CLI 展开的报告。[当前缺口清单](../evidence/unknowns.csv) · [快照索引](../evidence/snapshot.json)
 
 ## 本轮扩展后的实测
 
@@ -50,7 +52,7 @@
 
 按原始源码比较，只有 `completed` 的所有缺口都消失。它没有显式后置条件，本次也没有生成新的性质记录。15 条可选标量真假判断的旧阻断已消失，其中 8 个函数还有后续阻断。7 个函数通过了原先的 TS 默认参数检查，例如 `gap` 现在可以把序列传入 `dependencies`，接着会遇到集合副作用及调用摘要不完整。在同一函数内按完整阻断原因匹配并保留重复次数，原来 230 条和现在 248 条有 204 条能配对。这个匹配只比较原因，不能用它计算已经证明的路径数。
 
-新增的双语样例覆盖可选文字、默认和显式参数、数键、转传数组和闭包读记录。把“有文字”改成“字段存在”，两种语言都给出空字符串反例。空数组在 TS 中为真，空列表在 Python 中为假。Python 的空元组默认值可用于证明，共享的可变列表默认值仍保留缺口。[TS 样例](../tests/fixtures/analysis/coverage.ts) · [Python 样例](../tests/fixtures/analysis/coverage.py)
+新增的双语样例覆盖可选文字、默认和显式参数、数键、转传数组和闭包读记录。把“有文字”改成“字段存在”，两种语言都给出空字符串反例。空数组在 TS 中为真，空列表在 Python 中为假。Python 的空元组默认值可用于证明，共享的可变列表默认值仍保留缺口。[TS 样例](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/fixtures/analysis/coverage.ts) · [Python 样例](https://github.com/LinHeLurking/veryveri/blob/63448a9e4b3ed1b1bbda67ef8ebe871157718f33/tests/fixtures/analysis/coverage.py)
 
 对真实的 `finalizeEvidence` 保留原始 `Evidence.bounds: unknown`，只将输入行数限定为 0、1、2。空输入的输出长度已经静态证明。1 行和 2 行时，普通对象分支能按可枚举键的数量继续，也能进入闭包。它随后需要从长度未知的 `row.assumptions` 构造 Set。键枚举可能触发代理代码的分支单独记录。当前快照列出了真实源码的 253 条缺口，其中 TS 217 条、Python 36 条。[完整清单](../evidence/unknowns.csv) · [含 finalizer-static 报告的快照](../evidence/snapshot.json)
 
@@ -80,7 +82,7 @@
 | `{ nodes: number }` | 走到 `Object.keys(r.bounds)`，缺少可枚举自有键的模型。TS 声明中的字段清单不足以给出运行时键数。 |
 | `null` | 走到 `rows.map(visit)`。分析器已找到 `visit` 和它捕获的 6 个变量。传给它的 `row` 是记录对象，闭包调用目前只接收标量或空值。 |
 
-这两次收窄只用于定位下一处阻断。要覆盖非空图，需要对真实的 `bounds` 值按运行时类型分支，为 `Object.keys(...).length > 0` 建模，并在闭包调用中保留记录实参与 Map 中同一行之间的引用关系。验收时应分别保留空对象、含键对象和 `null`，再用一行无依赖、两行有依赖和成环的输入核对结论。[停在键检查的代码](../src/evidence/index.ts#L145) · [闭包实参检查](../src/function/flow.ts#L518)
+这两次收窄只用于定位下一处阻断。要覆盖非空图，需要对真实的 `bounds` 值按运行时类型分支，为 `Object.keys(...).length > 0` 建模，并在闭包调用中保留记录实参与 Map 中同一行之间的引用关系。验收时应分别保留空对象、含键对象和 `null`，再用一行无依赖、两行有依赖和成环的输入核对结论。[停在键检查的代码](../src/evidence/compose.ts#L37) · [闭包实参检查](../src/function/flow.ts#L518)
 
 ## 扩展前的 179 条 unknown
 
@@ -108,10 +110,10 @@
 | **1. 字符串、序列、可能缺失的元素**。让前端表达字面量、下标、解构和插值，让求解器理解元素、长度、拼接和相等。JS 数组需要明确空槽、越界读取和元素类型的假设。 | [and](../src/function/calls.ts)、[opposite](../src/function/flow.ts)、[tuple](../src/machine/tlc.ts) | `and([])` 得到 `'true'`，单元素原样返回，双元素插入空格；改错分隔符应给出两个元素的反例。可先限制长度和元素域，报告写明边界。 |
 | **2. 类型守护与分支收窄**。为 Option、带标签的 Union 和未知输入建立分支模型，支持 `typeof`、`isinstance`、`Array.isArray`、空值判断。为 JS `number` 保留浮点语义。 | [interval](../src/config.ts)、[spelling](../src/frontends/python.py) | 能区分合法区间、逆序区间与非安全整数；能区分 Python 名字节点和属性节点。后者还需要 AST 类型定义、方法摘要与递归。 |
 | **3. 方法、回调与参数**。绑定 `this/self`、本地函数和可确定的调用目标；建模纯回调、`every/some/map/filter`、省略实参、默认值及命名实参。 | [usable](../src/function/calls.ts)、[Lowerer.expression](../src/frontends/python.py) | 含一条不完整证据的列表应使 `usable` 返回假；内部的 `self.src.loc(node)` 应能追到源码。未知调用仍要保留其影响范围。 |
-| **4. 可变集合、循环与递归**。为 Map/Set 定义读写和成员关系，跟踪同一对象的不同引用；为循环建模迭代顺序、更新、提前退出和异常；为递归处理栈、环与缓存。 | [finalizeEvidence](../src/evidence/index.ts) | 从真实源程序的循环和递归推出最低证据等级、信任路径及环处理。初期可对节点数、边数和循环次数设界，超界留下覆盖缺口。要推广到任意大小，需要证明遍历期间的不变量和递归终止条件。 |
+| **4. 可变集合、循环与递归**。为 Map/Set 定义读写和成员关系，跟踪同一对象的不同引用；为循环建模迭代顺序、更新、提前退出和异常；为递归处理栈、环与缓存。 | [finalizeEvidence](../src/evidence/compose.ts) | 从真实源程序的循环和递归推出最低证据等级、信任路径及环处理。初期可对节点数、边数和循环次数设界，超界留下覆盖缺口。要推广到任意大小，需要证明遍历期间的不变量和递归终止条件。 |
 | **5. 异步与环境接口**。先覆盖单个可等待操作的成功值和拒绝，再处理有共享状态的交错执行。为文件系统、子进程、TS 编译器和 Python AST API 定义所用接口的效果。 | [Solver.check / execute](../src/function/solver.ts)、[runTlc](../src/machine/tlc.ts) | 能区分正常完成、超时、进程失败和结果解析失败，并说明结论依赖的环境假设。 |
 
-第 1–3 项会被两个前端和多个后端复用，对 `finalizeEvidence` 还须完成第 4 项。只认识空 `Map` 的构造，无法推导“写入键后能在下一轮读出”，更无法推导“经过两层依赖仍保留信任路径”。已有三节点枚举检查可作独立的结果对照。
+第 1–3 项会被两个前端和多个后端复用，对 `finalizeEvidence` 还须完成第 4 项。只认识空 `Map` 的构造，无法推导“写入键后能在下一轮读出”，更无法推导“经过两层依赖仍保留信任路径”。
 
 ## 怎样知道分析范围真的扩大了
 

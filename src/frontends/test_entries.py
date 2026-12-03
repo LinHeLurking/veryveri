@@ -17,7 +17,7 @@ def is_test(path):
         for s in body
     )
     return imported and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and
-                            n.func.attr in ('property', 'model') for s in body for n in ast.walk(s))
+                            n.func.attr in ('property', 'unsafe_property', 'model') for s in body for n in ast.walk(s))
 
 
 json.dump([path for path in json.load(sys.stdin) if is_test(path)], sys.stdout)

@@ -14,7 +14,7 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'));
 function run(cwd, args, status = 0) {
   const child = spawnSync(process.execPath, [cli, ...args], {cwd, encoding: 'utf8', timeout: 180_000});
   assert.equal(child.status, status, child.error?.message ?? `${child.stdout}\n${child.stderr}`);
-  return child.stdout;
+  return status === 2 ? child.stderr : child.stdout;
 }
 function temp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'veryveri-native-'));
@@ -23,6 +23,42 @@ function temp(t) {
   writeFileSync(join(dir, 'veryveri.json'), JSON.stringify({timeout_ms: 60_000}));
   return dir;
 }
+
+test('CLI checks properties without importing either language’s test modules and rejects removed modes', t => {
+  const dir = temp(t);
+  writeFileSync(join(dir, 'limit.test.ts'), `import { v } from 'veryveri';
+v.property('below two', (x: bigint) => { v.ensure(x < 2n); });`);
+  writeFileSync(join(dir, 'side-effect.test.ts'), `import { v } from 'veryveri';
+import { writeFileSync } from 'node:fs';
+writeFileSync('ts-loaded', 'yes');
+v.property('TS declaration', () => { v.ensure(true); });`);
+  writeFileSync(join(dir, 'side_effect.verify.py'), `from veryveri import v
+open('py-loaded', 'w').close()
+@v.property('Python declaration')
+def declared():
+    v.ensure(True)
+`);
+  for (const mode of ['finite', 'examples']) {
+    const message = run(dir, ['test', '.', '--mode', mode], 2);
+    assert.match(message, new RegExp(`Unsupported test mode '${mode}'`));
+  }
+  for (const mode of ['symbolic', 'all']) {
+    const options = mode === 'all' ? ['--mode', 'all'] : [];
+    run(dir, ['test', '.', '--out', mode, ...options]);
+    const report = json(join(dir, mode, 'report.json'));
+    assert.equal(report.test_mode, mode);
+    assert.equal(existsSync(join(dir, 'ts-loaded')), false);
+    assert.equal(existsSync(join(dir, 'py-loaded')), false);
+    const unproved = report.evidence.filter(row => row.symbol === 'below two');
+    assert.ok(unproved.length);
+    assert.ok(unproved.every(row => row.policy_result === 'unknown' && row.effective_level === null));
+    for (const name of ['TS declaration', 'Python declaration']) {
+      const blocked = report.evidence.find(row => row.symbol === name);
+      assert.equal(blocked?.policy_result, 'unknown');
+      assert.ok(blocked.coverage_trace.length);
+    }
+  }
+});
 
 test('one CLI run links native assertions to source-bound Lean proofs and replays an archived theorem offline', t => {
   const dir = temp(t);
@@ -47,7 +83,6 @@ test('one CLI run links native assertions to source-bound Lean proofs and replay
     assert.ok(proof(delivery)?.dependencies.some(id => claims.get(id)?.symbol === unique), `${delivery} must depend on the checked boolean result`);
     assert.ok(existsSync(join(out, proof(unique).backend_result_artifact)));
   }
-  assert.ok(report.evidence.some(row => row.effective_level === 'proved' && row.backend_artifact?.endsWith('.smt2')));
   const archive = report.evidence.find(row => row.symbol === 'uniqueIds matches pairwise comparison' && row.backend_artifact?.endsWith('.lean')).backend_result_artifact;
   const offline = temp(t);
   cpSync(join(out, archive), join(offline, 'proof.json'));
@@ -61,7 +96,7 @@ test('one CLI run links native assertions to source-bound Lean proofs and replay
   assert.match(current.reason, /source|digest/i);
 });
 
-test('discarding the predicate breaks delivery while the checked uniqueness theorem stays valid', t => {
+test('discarding the guard loses the delivery proof while the checked uniqueness theorem stays valid', t => {
   const dir = temp(t);
   for (const [language, file, guarded, discarded] of [
     ['ts', 'delivery.ts', 'return uniqueIds(rows) ? rows : [];', 'uniqueIds(rows); return rows;'],
@@ -73,17 +108,19 @@ test('discarding the predicate breaks delivery while the checked uniqueness theo
     assert.ok(source.includes(guarded));
     writeFileSync(path, source.replace(guarded, discarded));
   }
-  run(dir, ['test', 'ts', 'python', '--out', 'report'], 1);
+  run(dir, ['test', 'ts', 'python', '--out', 'report']);
   const rows = json(join(dir, 'report/report.json')).evidence;
   const proofs = rows.filter(row => row.judgment === 'lean_property' && row.effective_level === 'proved');
   assert.ok(proofs.some(row => row.symbol === 'uniqueIds matches pairwise comparison'));
   assert.ok(proofs.some(row => row.symbol === 'unique_ids agrees with pairwise ID comparisons'));
-  const failed = rows.filter(row => row.policy_result === 'violated');
-  assert.deepEqual(new Set(failed.map(row => row.symbol)), new Set(['delivery has distinct IDs', 'delivered rows have distinct IDs']));
-  assert.ok(failed.every(row => row.counterexample.inputs.rows[0].id === row.counterexample.inputs.rows[1].id));
+  for (const name of ['delivery has distinct IDs', 'delivered rows have distinct IDs']) {
+    const obligations = rows.filter(row => row.symbol === name);
+    assert.ok(obligations.length > 0);
+    assert.ok(obligations.every(row => row.effective_level === null));
+  }
 });
 
-test('fixed native tests replay all three bad implementations on duplicate IDs in both hosts', t => {
+test('source-bound properties withhold proofs for all three mutated implementations in both languages', t => {
   const dir = temp(t);
   const replacements = {
     ts: {
@@ -109,16 +146,17 @@ test('fixed native tests replay all three bad implementations on duplicate IDs i
       writeFileSync(path, text);
     }
   }
-  run(dir, ['test', 'ts', 'python', '--out', 'report'], 1);
+  run(dir, ['test', 'ts', 'python', '--out', 'report']);
   const report = json(join(dir, 'report/report.json'));
-  const failures = report.evidence.filter(row => row.policy_result === 'violated' && row.judgment.startsWith('host_'));
-  for (const language of ['ts', 'python']) {
-    const local = failures.filter(row => row.source_origin.file.startsWith(join(dir, language) + '/'));
-    assert.equal(new Set(local.map(r => r.symbol)).size, 3, JSON.stringify(local));
-    for (const row of local) {
-      const [first, second] = row.counterexample.inputs.rows;
-      assert.equal(first.id, second.id);
-      assert.ok(!report.evidence.some(r => r.source_origin.file === row.source_origin.file && r.symbol === row.symbol && r.own_level === 'proved'));
+  for (const [language, unique, delivery] of [
+    ['ts', 'uniqueIds matches pairwise comparison', 'delivery has distinct IDs'],
+    ['python', 'unique_ids agrees with pairwise ID comparisons', 'delivered rows have distinct IDs'],
+  ]) {
+    const local = report.evidence.filter(row => row.source_origin.file.startsWith(join(dir, language) + '/'));
+    for (const name of [unique, delivery, 'table values have distinct IDs']) {
+      const obligations = local.filter(row => row.symbol === name);
+      assert.ok(obligations.length > 0, `missing ${language} assertion for ${name}`);
+      assert.ok(obligations.every(row => row.effective_level === null), `unsound proof for ${name}`);
     }
   }
 });

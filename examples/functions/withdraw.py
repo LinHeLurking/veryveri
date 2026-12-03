@@ -11,8 +11,7 @@ class Account:
 def withdraw(account: Account, amount: int) -> Account:
     """
     @contract
-    verify: bounded_proved
-    bounds: account.balance=0..4, amount=0..4
+    verify: proved
     require account.status == 'active'
     require 0 <= amount <= account.balance
     ensure result.balance == account.balance - amount
@@ -24,7 +23,7 @@ def withdraw(account: Account, amount: int) -> Account:
 def positive(n: int) -> int:
     """
     @contract
-    verify: bounded_proved
+    verify: proved
     ensure result > 0
     """
     if n > 0:

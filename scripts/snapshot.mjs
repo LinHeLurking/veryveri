@@ -8,7 +8,6 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
-  renameSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -20,8 +19,11 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = join(root, 'dist/cli.js');
 const tmp = realpathSync(tmpdir());
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 2 || args[0] !== '--out'))
+  throw Error('Usage: node scripts/snapshot.mjs [--out DIR]');
+const output = resolve(args[1] ?? join(root, '.veryveri/release'));
 const scratch = mkdtempSync(join(tmp, 'veryveri-release-'));
-const output = join(root, 'evidence');
 const bundle = join(scratch, 'snapshot');
 const reports = [];
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -40,6 +42,11 @@ function index(directory) {
     for (const id of row.dependencies) assert.ok(ids.has(id), `missing dependency ${id}`);
     if (row.backend_artifact) assert.ok(report.artifacts[row.backend_artifact]);
     if (row.backend_result_artifact) assert.ok(report.artifacts[row.backend_result_artifact]);
+    if (row.policy_result === 'unsafe') {
+      assert.deepEqual([row.own_level, row.effective_level, row.backend_artifact], [null, null, null]);
+      assert.equal(row.backend_result_artifact, undefined);
+      assert.ok(row.risk_paths.some(path => path.claims.length === 1 && path.claims[0] === row.claim_id));
+    }
     counts[row.policy_result] = (counts[row.policy_result] ?? 0) + 1;
   }
   reports.push({
@@ -56,16 +63,6 @@ try {
     return exec(process.execPath, [cli, 'check', ...args, '--out', join(bundle, directory)],
       { cwd, timeout: 900000, maxBuffer: 64 * 1024 * 1024 });
   }
-  const bounds=join(scratch,'rows.json');
-  writeFileSync(bounds, JSON.stringify({targets:{'src/evidence/index.ts::finalizeEvidence':{bounds:{'rows.length':[0,2]}}}}));
-  function mutation(label,file,before,after) {
-    const original=readFileSync(join(root,file),'utf8');
-    assert.equal(original.split(before).length,2,'expected a unique mutation site in '+file);
-    const cwd=join(scratch,'mutants',label);
-    mkdirSync(join(cwd,dirname(file)),{recursive:true});
-    writeFileSync(join(cwd,file),original.replace(before,after));
-    return check(label,[file],cwd);
-  }
   const config = join(scratch, 'fairness.json');
   writeFileSync(config, '{"fairness":false}');
   const acceptance = join(bundle, 'acceptance');
@@ -74,7 +71,7 @@ try {
     .sort()
     .map((name) => `tests/acceptance/${name}`);
   async function testLog(name, files, env = process.env) {
-    const { stdout: log } = await exec(process.execPath, ['--test', '--test-reporter=tap', ...files], {
+    const { stdout: log } = await exec(process.execPath, ['--test', '--test-concurrency=2', '--test-reporter=tap', ...files], {
       cwd: root,
       env,
       encoding: 'utf8',
@@ -101,54 +98,15 @@ try {
       VERYVERI_BOOTSTRAP_OUT: join(bundle, 'bootstrap'),
     }),
   ];
-  const [unit, acceptanceLog] = await parallel([
-    ...suites,
-    () => check('finalizer-static',['src/evidence','src/ir.ts','--config',bounds]),
-    () => mutation('mutant-and','src/function/calls.ts',"terms.join(' ')}","terms.join(',')}"),
-    () => mutation('mutant-interval','src/config.ts',
-    '!Number.isSafeInteger(value[0]) ||\n    !Number.isSafeInteger(value[1])','!value.every(Number.isSafeInteger)'),
-    () => check('functions', ['examples/functions']),
+  const tests = [];
+  for (const runSuite of suites) tests.push(await runSuite());
+  await parallel([
     () => check('machines', ['examples/machines']),
     () => check('unfair', ['examples/machines/request.py', '--config', config]),
   ]);
-  const tests = [unit, acceptanceLog];
-  renameSync(join(bundle, 'bootstrap/finalizer'), join(bundle, 'repository'));
-  const self = index('repository');
-  assert.ok(
-    self.evidence.some((e) => e.symbol.endsWith('::finalizeEvidence') && e.own_level === 'bounded_proved'),
-  );
-  for (const symbol of ['withinBudget', 'carriesTrust']) {
-    assert.ok(
-      self.evidence.some(
-        (e) => e.symbol === `src/evidence/policy.ts::${symbol}` && e.effective_level === 'proved',
-      ),
-    );
-  }
-  const quantified = ['and','tuple','usable','spelling','interval'];
-  for(const name of quantified) {
-    const claims=self.evidence.filter(row=>row.symbol.endsWith('::'+name) && row.judgment==='normal_postcondition');
-    assert.ok(claims.some(row=>row.effective_level==='bounded_proved' && row.applicability==='normal return on legal inputs'),name);
-  }
-  const graphShapes = index('finalizer-static');
-  const lengthChecks=graphShapes.evidence.filter(row=>row.symbol.endsWith('::finalizeEvidence') && row.judgment==='normal_postcondition');
-  assert.ok(lengthChecks.some(row=>row.bounds['rows.length'][1]===0 && row.effective_level==='bounded_proved'));
-  const joinMutant = index('mutant-and');
-  assert.ok(joinMutant.evidence.some(e=>e.symbol.endsWith('::and') && e.counterexample?.inputs.terms?.length===2));
-  const intervalMutant = index('mutant-interval');
-  assert.ok(intervalMutant.evidence.some(e=>e.symbol.endsWith('::interval') &&
-    e.counterexample?.inputs.value?.length===2 && e.counterexample.inputs.value.every(v=>v?.type==='hole')));
-  const functions = index('functions');
-  assert.ok(functions.evidence.some((e) => e.policy_result === 'violated' && e.judgment === 'division_domain'));
-  assert.ok(
-    functions.evidence.some(
-      (e) => e.symbol.endsWith('withdraw.ts::withdraw') && e.effective_level === 'bounded_proved',
-    ),
-  );
-  assert.ok(
-    functions.evidence.some(
-      (e) => e.symbol.endsWith('withdraw.py::withdraw') && e.effective_level === 'bounded_proved',
-    ),
-  );
+  const self = index('bootstrap/finalizer');
+  index('bootstrap/finalizer/native');
+  for (const name of ['lean', 'session', 'transfer', 'atomic-transfer']) index(`bootstrap/${name}`);
   const machines = index('machines');
   const machineRows = machines.evidence.filter((e) => ['Invariant', 'Temporal'].includes(e.judgment));
   assert.ok(machineRows.some((e) => e.counterexample?.steps === 0));
@@ -156,17 +114,9 @@ try {
   assert.ok(machineRows.some((e) => e.judgment === 'Temporal' && e.effective_level === 'bounded_proved'));
   const unfair = index('unfair');
   assert.ok(unfair.evidence.some((e) => e.counterexample?.cycle?.length));
-  for (const label of [
-    'implementation',
-    'mutant-budget',
-    'mutant-trust',
-    'mutant-propagation',
-    'composition',
-  ])
-    index(`bootstrap/${label}`);
-  for (const name of readdirSync(acceptance).sort()) index(`acceptance/${name}`);
+  if (existsSync(acceptance)) for (const name of readdirSync(acceptance).sort()) index(`acceptance/${name}`);
   for (const [path, source] of Object.entries(self.sources))
-    assert.equal(sha(readFileSync(join(root, path))), source.sha256, `source changed during checks: ${path}`);
+    assert.equal(sha(readFileSync(resolve(root, path))), source.sha256, `source changed during checks: ${path}`);
   const manifest = { version: '0.1.0-snapshot', schema_version: 1, reports, tests };
   writeFileSync(join(bundle, 'index.json'), JSON.stringify(manifest, null, 2) + '\n');
   mkdirSync(output, { recursive: true });

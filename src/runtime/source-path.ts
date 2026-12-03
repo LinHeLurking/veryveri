@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-/** Resolve the relative ESM source import exactly as the concrete TS host will load it. */
+/** Resolve relative ESM imports to the TypeScript files used by the source collectors. */
 export function resolveSourceImport(
   specifier: string,
   importer: string,

@@ -17,7 +17,22 @@ export interface Application {
   theorem: string; claim: string; index: number; symbol: string; arguments: string[];
   substitution: { parameter: string; actual: string; type: Type }[]; loc: Loc; at: string;
 }
+export interface UnsafePremise {
+  model: GoalModel;
+  index: number;
+  claim: string;
+}
+export interface UnsafeBinding { source: UnsafePremise; guards: number[] }
+export interface UnsafeUse {
+  index: number;
+  claim: string;
+  parameter: string;
+  proposition: string;
+  guards: number[];
+  loc: Loc;
+}
 export interface Generated {
+  unsafeUses: UnsafeUse[];
   statement: string;
   declarations: Map<string, string>;
   applications: Application[];
@@ -112,6 +127,19 @@ export class LeanModel {
     const arity = (n: number) => { if (e.args.length !== n) stop(`Invalid arity for ${e.op}`); };
     const term = (op: string, type: Type, args: Term[], value?: string): Term => ({ op, type, args, value, loc: e.loc });
     if (e.op === 'var') { arity(0); return env.get(String(v)) ?? stop('Unbound variable'); }
+    if (e.op === 'every' || e.op === 'some') {
+      arity(3);
+      const rows = this.expr(e.args[0], env);
+      const element = item(rows.type);
+      const binder = e.args[1];
+      if (binder.op !== 'binder' || binder.args.length || typeof binder.value !== 'string' ||
+          !binder.type || env.has(binder.value)) return stop('Invalid or shadowed predicate binder');
+      this.same(element, binder.type);
+      const bound: Term = { op: 'bound', args: [], type: element, loc: binder.loc };
+      const body = this.expr(e.args[2], new Map(env).set(binder.value, bound));
+      this.same(body.type, bool);
+      return term(e.op, bool, [rows, bound, body]);
+    }
     if (e.op === 'sequence') {
       const t = expected?.kind === 'Seq' ? expected : e.type;
       if (!t || t.kind !== 'Seq') return stop('Sequence element type unavailable');
@@ -155,20 +183,38 @@ export class LeanModel {
     switch (e.op) {
       case 'length': arity(1); item(args[0].type); return term('length', integer, args);
       case 'nodup': arity(1); if (!eqScalar(item(args[0].type))) stop('Unsupported key equality'); return term('nodup', bool, args);
-      case 'project': case 'tableValues': {
+      case 'field': case 'project': case 'tableValues': {
         arity(1);
-        const row = item(args[0].type);
+        const row = e.op === 'field' ? args[0].type : item(args[0].type);
         if (e.op === 'tableValues' && v === undefined) return args[0];
         if (row.kind !== 'Record' || typeof v !== 'string' || !Object.hasOwn(row.fields, v)) return stop('Unresolved data field');
         const ty = row.fields[v];
         if (e.op === 'tableValues' && !eqScalar(ty)) stop('Unsupported table key equality');
         const field = `${this.type(row)}.field${Object.keys(row.fields).sort().indexOf(v)}`;
-        return term(e.op, e.op === 'project' ? seq(ty) : args[0].type, args, field);
+        return term(e.op, e.op === 'field' ? ty : e.op === 'project' ? seq(ty) : args[0].type, args, field);
       }
       case '==': case '===': case '!=': case '!==':
         arity(2); this.same(args[0].type, args[1].type);
         if (!eqScalar(args[0].type)) stop('Unsupported host equality');
         return term(e.op.startsWith('!') ? 'ne' : 'eq', bool, args);
+      case 'not': case 'and': case 'or':
+        arity(e.op === 'not' ? 1 : 2);
+        args.forEach(a => this.same(a.type, bool));
+        return term(e.op, bool, args);
+      case '<': case '<=': case '>': case '>=':
+        arity(2);
+        args.forEach(a => this.same(a.type, integer));
+        return term(e.op, bool, args);
+      case 'int':
+        arity(0);
+        if (typeof v !== 'string' || !/^-?\d+$/.test(v)) return stop('Invalid integer literal');
+        return term('int', integer, [], v);
+      case 'str': {
+        arity(0);
+        if (typeof v !== 'string' || this.program.language !== 'typescript') return stop('Unsupported string literal');
+        const units = Array.from({ length: v.length }, (_, i) => v.charCodeAt(i));
+        return term('str', { kind: 'String' }, [], `([${units.join(', ')}] : List Nat)`);
+      }
       case 'bool': arity(0); if (typeof v !== 'boolean') stop('Invalid Boolean literal'); return term('bool', bool, [], String(v));
       default: return stop(`Unsupported Lean operation ${e.op}`);
     }
@@ -211,21 +257,62 @@ export class LeanModel {
     return { goal, predicate, requires, summary: formal ? lhs.value : undefined, locations: this.locations, symbols: [...symbols] };
   }
   private params(binders: Fn['params']) { return binders.map(({type}, i) => `(x${i} : ${this.type(type)})`).join(' '); }
-  generate(model: GoalModel, index: number, summaries: Summary[]): Generated {
+  /** Match one pointwise premise at the consumer's inputs. Only a goal or a positive
+   * conjunct may request it. Quantifier binders are compared in their lexical scopes. */
+  matchUnsafe(model: GoalModel, premise: UnsafePremise): number[] | undefined {
+    const source = premise.model;
+    const params = model.goal.binders;
+    if (source.goal.binders.length !== params.length || source.goal.binders.some((p, i) => this.type(p.type) !== this.type(params[i].type))) return;
+    let budget = 25000;
+    const same = (a: Term, b: Term, bound: Map<Term, Term>): boolean => {
+      if (--budget < 0 || a.op !== b.op || a.value !== b.value || a.args.length !== b.args.length || this.type(a.type) !== this.type(b.type)) return false;
+      if (a.op === 'bound') return bound.get(a) === b;
+      if (a.op === 'every' || a.op === 'some') {
+        return same(a.args[0], b.args[0], bound) && same(a.args[2], b.args[2], new Map(bound).set(a.args[1], b.args[1]));
+      }
+      return a.args.every((arg, i) => same(arg, b.args[i], bound));
+    };
+    const requested = (term: Term): boolean => budget > 0 && (same(source.predicate, term, new Map()) ||
+      (term.op === 'and' && term.args.some(requested)));
+    if (!requested(model.predicate)) return;
+    const guards = source.requires.map(guard => model.requires.findIndex(req => same(guard, req, new Map())));
+    if (guards.every(i => i >= 0)) return guards;
+  }
+  generate(model: GoalModel, index: number, summaries: Summary[], bindings: UnsafeBinding[] = []): Generated {
     const declarations = new Map<string, string>();
     const applications: Application[] = [];
     const theorem = `vvClaim${index}`;
     let nodes = 0;
+    let quantified = false;
+    const boundNames = new Map<Term, string>();
     type Value = { text: string; prop?: string };
     const asProp = (x: Value) => x.prop ?? `(${x.text} = true)`;
     const pred = (prop: string): Value => ({ prop, text: `(decide ${prop})` });
     const emit = (t: Term, expand: boolean, at: string, vars?: Value[]): Value => {
       if (++nodes > 25000) return stop('Lean call expansion limit exceeded');
+      if (t.op === 'every' || t.op === 'some') {
+        quantified = true;
+        const [rows, binder, body] = t.args;
+        const list = emit(rows, expand, at, vars);
+        const name = `row${boundNames.size}`;
+        boundNames.set(binder, name);
+        const predicate = emit(body, expand, at, vars);
+        boundNames.delete(binder);
+        const method = t.op === 'every' ? 'List.all' : 'List.any';
+        return { text: `(${method} ${list.text} (fun ${name} => ${predicate.text}))` };
+      }
       const args = t.args.map(x => emit(x, expand, at, vars));
       const [a, b, c] = args.map(x => x.text);
       switch (t.op) {
         case 'param': return vars?.[Number(t.value!.slice(1))] ?? { text: t.value! };
-        case 'bool': return { text: t.value! };
+        case 'bound': return { text: boundNames.get(t) ?? stop('Predicate variable outside its binder') };
+        case 'bool': case 'str': return { text: t.value! };
+        case 'int': return { text: `(${t.value} : Int)` };
+        case 'field': return { text: `(${t.value} ${a})` };
+        case 'not': return { text: `(!${a})` };
+        case 'and': return { text: `(${a} && ${b})` };
+        case 'or': return { text: `(${a} || ${b})` };
+        case '<': case '<=': case '>': case '>=': return pred(`(${a} ${t.op} ${b})`);
         case 'eq': return pred(`(${a} = ${b})`);
         case 'ne': return pred(`(${a} ≠ ${b})`);
         case 'sequence': return { text: `([${args.map(x => x.text).join(', ')}] : ${this.type(t.type)})` };
@@ -243,7 +330,8 @@ export class LeanModel {
           }
           const text = `(${[def.name, ...args.map(x => x.text)].join(' ')})`;
           if (!expand) return { text };
-          const summary = summaries.find(s => s.target === t.value);
+          // A theorem application under a predicate lambda is local to its binder.
+          const summary = !boundNames.size && summaries.find(s => s.target === t.value);
           if (!summary) return emit(def.body, true, at, args);
           const use = { theorem: summary.theorem, claim: summary.id, index: summary.index, symbol: def.fn.symbol,
             arguments: args.map(x => x.text), loc: t.loc, at,
@@ -262,13 +350,26 @@ export class LeanModel {
     const conditions = model.requires.map(req => propositionAt(req, false, ''));
     const premises = conditions.map((cond, i) => `(h${i} : ${cond})`);
     const proposition = propositionAt(model.predicate, false, '');
-    const proof = model.requires.map((req, i) => `  change ${propositionAt(req, true, `h${i}`)} at h${i}`);
+    const unsafeUses = bindings.map(({source, guards}): UnsafeUse => {
+      const parameter = `u${source.index}`;
+      const conclusion = propositionAt(source.model.predicate, false, '');
+      const hypothesis = [...guards.map(i => conditions[i]), conclusion].join(' → ');
+      premises.push(`(${parameter} : ${hypothesis})`);
+      return { index: source.index, claim: source.claim, parameter, proposition: hypothesis, guards, loc: source.model.goal.loc };
+    });
+    const proof = unsafeUses.map(use => {
+      const name = unsafeUses.length === 1 ? 'usedPremise' : `usedPremise${use.index}`;
+      return `  have ${name} := ${[use.parameter, ...use.guards.map(i => `h${i}`)].join(' ')}`;
+    });
+    proof.push(...model.requires.map((req, i) => `  change ${propositionAt(req, true, `h${i}`)} at h${i}`));
     proof.push(`  change ${propositionAt(model.predicate, true, '')}`);
     for (const use of applications) proof.push(`  rw [${[use.theorem, ...use.arguments].join(' ')}]${use.at ? ` at ${use.at}` : ''}`);
     // Rewriting requires a match. A missing or stale call summary cannot manufacture a dependency edge.
     const summarized = [...new Set(applications.map(use => this.defs.get(use.symbol)!.name))];
     const unfold = [...declarations.keys()].filter(name => !summarized.includes(name));
-    proof.push(`  all_goals try simp_all [${['Int.ofNat_inj', ...unfold].join(', ')}]`);
+    const simpRules = ['Int.ofNat_inj', ...unfold];
+    if (quantified) simpRules.push('List.all_eq_not_any_not');
+    proof.push(`  all_goals try simp_all [${simpRules.join(', ')}]`);
     proof.push('  all_goals split <;> simp_all');
     let reach = '';
     if (conditions.length) {
@@ -281,6 +382,6 @@ export class LeanModel {
     // At the consumer, the summarized implementation stays opaque; the equation is its interface.
     const statement = reach + (summarized.length
       ? `section\nattribute [local irreducible] ${summarized.join(' ')}\n${claim}\nend` : claim);
-    return { statement, theorem, declarations: new Map([...this.records, ...declarations]), applications };
+    return { statement, theorem, declarations: new Map([...this.records, ...declarations]), applications, unsafeUses };
   }
 }

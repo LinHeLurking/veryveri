@@ -1,5 +1,21 @@
-import { ensure, property, requireCondition } from './registration.js';
-export { ensure, property, requireCondition as require };
+/** The source collector reads the property body without invoking it. */
+export function property<Args extends unknown[]>(_name: string, _body: (...args: Args) => void): void {
+  if (arguments.length !== 2) throw new TypeError('v.property expects a name and a property body');
+}
+
+/** Declare an explicitly trusted contract for static verification. */
+export const unsafe_property: typeof property = property;
+
+function requireCondition(condition: boolean): void {
+  if (typeof condition !== 'boolean') throw new TypeError('v.require expects a boolean');
+  if (!condition) throw new Error('v.require failed');
+}
+export { requireCondition as require };
+
+export function ensure(condition: boolean): void {
+  if (typeof condition !== 'boolean') throw new TypeError('v.ensure expects a boolean');
+  if (!condition) throw new Error('v.ensure failed');
+}
 
 /** Snapshot a plain data graph, retaining aliases within the copy. */
 export function snapshot<T>(value: T): T {
@@ -52,6 +68,7 @@ export function serialUse(_operation: unknown, _resource: string): { kind: 'seri
 
 export const v = {
   property,
+  unsafe_property,
   require: requireCondition,
   ensure,
   snapshot,

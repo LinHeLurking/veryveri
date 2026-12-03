@@ -118,7 +118,8 @@ test('risk paths follow used branches, keep diamond links, and survive trust den
     row('root', { dependencies: ['left', 'right'] }),
     row('left', { dependencies: ['leaf'] }),
     row('right', { dependencies: ['leaf'] }),
-    row('leaf', { trusted_scopes: [unsafe], assumptions: ['native ABI'] }),
+    row('leaf', { own_level: null, policy_result: 'unsafe', completion: true,
+      trusted_scopes: [unsafe], assumptions: ['native ABI'] }),
     row('other'),
   ];
   for (const [trust, audits, policy, audit] of [
@@ -127,7 +128,9 @@ test('risk paths follow used branches, keep diamond links, and survive trust den
     ['approved', { [unsafe.symbol]: 'old' }, 'unmet', 'stale'],
     ['approved', { [unsafe.symbol]: unsafe.digest }, 'satisfied', 'approved'],
   ]) {
-    const [root, , , , other] = finalizeEvidence(data, { ...config, trust, audits });
+    const [root, , , leaf, other] = finalizeEvidence(data, { ...config, trust, audits });
+    assert.deepEqual([leaf.own_level, leaf.effective_level, leaf.policy_result],
+      [null, null, policy === 'satisfied' ? 'unsafe' : 'unmet']);
     assert.deepEqual(
       root.risk_paths.map((p) => p.claims),
       [
@@ -138,10 +141,42 @@ test('risk paths follow used branches, keep diamond links, and survive trust den
     assert.deepEqual(root.assumptions, ['native ABI']);
     assert.equal(root.trusted_scopes.length, 1);
     assert.equal(root.trusted_scopes[0].audit_status, audit);
-    assert.equal(root.effective_level, 'proved');
+    assert.equal(root.effective_level, policy === 'satisfied' ? 'proved' : null);
     assert.equal(root.policy_result, policy);
     assert.deepEqual(other.risk_paths, []);
   }
+});
+
+test('direct and inherited unsafe sources retain their own location and audit outcome', () => {
+  const other = { ...unsafe, symbol: 'native.py::other', loc: { ...loc, file: 'native.py', line: 5 }, digest: 'def' };
+  const rows = [row('root', { dependencies: ['middle'], trusted_scopes: [other] }),
+    row('middle', { dependencies: ['leaf'] }),
+    row('leaf', { own_level: null, completion: true, policy_result: 'unsafe', trusted_scopes: [unsafe] })];
+  const [root] = finalizeEvidence(rows, { ...config, trust: 'approved', audits: { [other.symbol]: other.digest } });
+  assert.equal(root.policy_result, 'unmet');
+  assert.deepEqual(root.risk_paths.map(({ claims, trusted_scope: s }) => [claims, s.loc, s.audit_status]), [
+    [['root'], other.loc, 'approved'], [['root', 'middle', 'leaf'], unsafe.loc, 'unaudited'],
+  ]);
+});
+
+test('conditional proofs require a complete, scoped assumption and a matching bounded call', () => {
+  const assumption = { own_level: null, completion: true, policy_result: 'unsafe', trusted_scopes: [unsafe] };
+  const match = { required: 'x=0', provided: 'x in 0..10', covered: true };
+  const result = finalizeEvidence([
+    row('finite', { ...assumption, bounds: { x: [0, 10] } }),
+    row('inside', { dependencies: ['finite'], dependency_scopes: { finite: match } }),
+    row('outside', { dependencies: ['finite'], dependency_scopes: { finite: { ...match, covered: false } } }),
+    row('no-witness', { dependencies: ['finite'] }),
+    row('incomplete', { ...assumption, coverage_gaps: ['missing contract'] }),
+    row('missing-scope', { ...assumption, trusted_scopes: [] }),
+    row('unverified', { own_level: null, dependencies: ['finite'], dependency_scopes: { finite: match } }),
+    row('spurious-level', { ...assumption, own_level: 'proved' }),
+  ], config);
+  assert.equal(result.at(-1).own_level, null);
+  assert.deepEqual(result.map(r => [r.effective_level, r.policy_result]), [
+    [null, 'unsafe'], ['proved', 'satisfied'], [null, 'unmet'], [null, 'unmet'],
+    [null, 'unknown'], [null, 'unknown'], [null, 'unknown'], [null, 'unsafe'],
+  ]);
 });
 
 test('partial checks, unusable dependencies and cycles cannot pass', () => {

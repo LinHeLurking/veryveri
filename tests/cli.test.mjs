@@ -47,18 +47,43 @@ test('directory discovery de-duplicates inputs and excludes generated paths', (t
   assert.match(files[0], /src\/evidence\/fn.ts$/);
 });
 
-test('check and show pin the original source, IR, SMT query and report after a repair', (t) => {
+test('summary and show include direct unsafe sources and read the historical status', (t) => {
   const cwd = fixture(t);
   const run = (...args) => execFileSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' });
-  const original = 'def divide(n: int, d: int) -> int:\n    return n // d\n';
+  const source = readFileSync(new URL('../examples/functions/dependencies.ts', import.meta.url));
+  writeFileSync(join(cwd, 'lib.ts'), source);
+  const summary = run('check', 'lib.ts', '--out', 'reports');
+  const reportPath = join(cwd, 'reports/report.json');
+  const report = JSON.parse(readFileSync(reportPath));
+  const leaf = report.evidence.find(row => row.policy_result === 'unsafe');
+  assert.ok(leaf);
+  const path = leaf.risk_paths[0];
+  const { loc, symbol } = path.trusted_scope;
+  const chain = `unsafe ${path.claims.join(' -> ')} -> ${symbol} (unaudited) at ${loc.file}:${loc.line}:${loc.column}`;
+  assert.ok(summary.includes(chain));
+  assert.ok(run('show', reportPath, '--claim', leaf.claim_id).includes(chain));
+  leaf.policy_result = 'assumed'; // spelling used by older schema-version 1 reports
+  const historical = JSON.stringify(report);
+  writeFileSync(reportPath, historical);
+  const loaded = JSON.parse(run('show', reportPath, '--json', '--claim', leaf.claim_id)).evidence[0];
+  assert.equal(loaded.policy_result, 'unsafe');
+  assert.deepEqual(loaded.risk_paths, leaf.risk_paths);
+  assert.equal(readFileSync(reportPath, 'utf8'), historical);
+});
+
+test('check and show pin source, IR and reports across a guard change', (t) => {
+  const cwd = fixture(t);
+  const run = (...args) => execFileSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' });
+  const original = 'def guarded(n: int) -> int:\n    assert n >= 0\n    return n\n';
   writeFileSync(join(cwd, 'demo.py'), original);
   run('check', '--out', 'reports');
   const reports = join(cwd, 'reports');
   const archived = readdirSync(reports).find((name) => /^report-.*\.json$/.test(name));
   const first = JSON.parse(readFileSync(join(reports, archived)));
-  const row = first.evidence.find((r) => r.policy_result === 'violated' && r.source_origin.line === 2);
-  assert.ok(row?.backend_artifact);
-  assert.match(JSON.stringify(row.counterexample), /"d"\s*:\s*"?0\b/);
+  const row = first.evidence.find(r => r.judgment === 'runtime_guard' && r.source_origin.line === 2);
+  assert.equal(row?.effective_level, 'runtime_checked');
+  assert.equal(row.source_origin.version, first.sources['demo.py'].sha256);
+  assert.ok(first.artifacts[first.ir_artifact]);
   for (const [ref, hash] of Object.entries(first.artifacts))
     assert.equal(
       createHash('sha256')
@@ -69,12 +94,13 @@ test('check and show pin the original source, IR, SMT query and report after a r
   assert.equal(readFileSync(join(reports, first.sources['demo.py'].artifact), 'utf8'), original);
   writeFileSync(
     join(cwd, 'demo.py'),
-    original.replace('    return', '    if d == 0:\n        return 0\n    return'),
+    original.replace('    assert n >= 0\n', ''),
   );
   run('check', 'demo.py', '--out', 'reports');
   const current = JSON.parse(readFileSync(join(reports, 'report.json')));
-  assert.ok(!current.evidence.some((r) => r.policy_result === 'violated'));
-  assert.match(run('show', join(reports, archived), '--claim', row.claim_id), /counterexample/);
+  assert.ok(!current.evidence.some(r => r.judgment === 'runtime_guard'));
+  assert.notEqual(current.sources['demo.py'].sha256, first.sources['demo.py'].sha256);
+  assert.match(run('show', join(reports, archived), '--claim', row.claim_id), /runtime_checked/);
   assert.equal(readdirSync(reports).filter((name) => /^report-.*\.json$/.test(name)).length, 2);
   const error = spawnSync(process.execPath, [cli, 'check', '--out'], { cwd, encoding: 'utf8' });
   assert.equal(error.status, 2);

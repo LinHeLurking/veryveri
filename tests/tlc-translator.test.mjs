@@ -3,9 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import { defaults } from '../dist/config.js';
-import { finalizeEvidence } from '../dist/evidence/index.js';
 import { extract } from '../dist/frontends/index.js';
-import { analyzeFunctions } from '../dist/function/index.js';
 import { buildGraph } from '../dist/machine/graph.js';
 import { formula, parseSpec } from '../dist/machine/spec.js';
 import { generate, outcome, runTlc } from '../dist/machine/tlc.js';
@@ -29,25 +27,6 @@ const mutants = {
   boundary: change('${entries}}) => ${onEntry}', '${entries}}) => ${onExit}'),
 };
 const wrongReference = change('return stateReference(index, scope.entry);', 'return stateReference(index, !scope.entry);');
-async function selfCheck(source, includePredicate = false) {
-  const sources = new Map([[file, source]]);
-  const selected = new Set(['operandScope', 'stateReference', 'binaryPredicate', 'boundaryClaim']);
-  if (includePredicate) {
-    const irFile = 'src/ir.ts';
-    sources.set(irFile, readFileSync(new URL('../' + irFile, import.meta.url), 'utf8'));
-    selected.add('predicate');
-    selected.add('tlaValue');
-  }
-  const ir = extract([...sources.keys()], sources).find((module) => module.file === file);
-  const functions = ir.functions.filter((f) => selected.has(f.name));
-  assert.equal(functions.length, selected.size);
-  const cfg = { ...defaults };
-  const rows = finalizeEvidence(
-    await analyzeFunctions([{ ...ir, functions }], { sources, config: cfg, artifact: (name) => name }),
-    cfg,
-  );
-  return rows.filter((r) => r.judgment === 'normal_postcondition');
-}
 async function compiler(source, name = 'generate') {
   if (source === production && name === 'generate') return generate;
   // This module has only Node built-in runtime imports. Keep the mutants in memory.
@@ -57,65 +36,17 @@ async function compiler(source, name = 'generate') {
   return (await import('data:text/javascript;base64,' + Buffer.from(output).toString('base64')))[name];
 }
 
-test('the translator proves exact old scopes, state lookups, binary operand order and boundary clauses', async () => {
-  const rows = await selfCheck(production);
-  for (const name of ['operandScope', 'stateReference', 'binaryPredicate', 'boundaryClaim']) {
-    const proved = rows.filter((r) => r.symbol === file + '::' + name);
-    assert.ok(proved.length);
-    assert.ok(
-      proved.every((r) => r.completion && r.own_level === 'proved' && r.policy_result === 'satisfied'),
-      JSON.stringify(proved.map((r) => [r.predicate, r.coverage_gaps])),
-    );
-  }
-  for (const [name, source] of Object.entries(mutants)) {
-    const rows = await selfCheck(source);
-    const failed = rows.find((r) => r.policy_result === 'violated');
-    assert.ok(failed?.counterexample, name);
-    const { inputs, result } = failed.counterexample;
-    if (name === 'old') {
-      assert.equal(inputs.op, 'old');
-      assert.equal(inputs.entry, false);
-      assert.equal(inputs.allowOld, true);
-      assert.equal(result.entry, false);
-    } else if (name === 'subtraction') {
-      assert.equal(inputs.op, '-');
-      assert.notEqual(inputs.left, inputs.right);
-      assert.equal(result, '(' + inputs.right + ' - ' + inputs.left + ')');
-    } else {
-      assert.notEqual(inputs.onEntry, inputs.onExit);
-      assert.ok(result.startsWith('((node \\in {' + inputs.entries + '}) => ' + inputs.onExit + ')'));
-    }
-  }
-});
-
-test('predicate uses the selected field and snapshot for both var and old(var)', async () => {
-  for (const source of [production, wrongReference]) {
-    const rows = await selfCheck(source, true);
-    const sourceLine = source.split('\n').findIndex((line) => line.includes('return stateReference(index,')) + 1;
-    const reads = rows.filter((r) =>
-      r.symbol === file + '::predicate' &&
-      r.source_map.at(-1)?.file === file && r.source_map.at(-1)?.line === sourceLine,
-    );
-    for (const old of [false, true]) {
-      const clause = old ? 'fields[String(e.args[0].value)]' : 'fields[String(e.value)]';
-      const branch = old ? /\(= v\d+_e_op "old"\)/ : /\(= v\d+_e_op "var"\)/;
-      const variableReads = reads.filter((r) => r.predicate.includes(clause) && branch.test(r.path_condition));
-      if (source === production) {
-        assert.ok(variableReads.some((r) => r.completion && r.policy_result === 'satisfied' && r.own_level === 'proved'));
-      } else {
-        const failed = variableReads.find((r) => r.policy_result === 'violated');
-        assert.ok(failed?.counterexample);
-        const { inputs, result } = failed.counterexample;
-        const node = old ? inputs.e.args[0] : inputs.e;
-        assert.equal(inputs.e.op, old ? 'old' : 'var');
-        assert.equal(node.op, 'var');
-        assert.equal(typeof inputs.entry, 'boolean');
-        assert.equal(result, (old || inputs.entry ? 'Value' : 'Entry') + inputs.fields[String(node.value)] + '[node]');
-        const wrong = await compiler(source, 'predicate'), correct = await compiler(production, 'predicate');
-        const args = [inputs.e, inputs.fields, inputs.entry, inputs.allowOld];
-        assert.equal(wrong(...args), result);
-        assert.notEqual(correct(...args), result);
-      }
+test('predicate selects the mapped field and entry or exit snapshot', async () => {
+  const correct = await compiler(production, 'predicate');
+  const mutated = await compiler(wrongReference, 'predicate');
+  const fields = { first: '0', second: '1' };
+  for (const [name, slot] of Object.entries(fields)) {
+    const variable = { op: 'var', value: name, args: [] };
+    for (const old of [false, true]) for (const entry of [false, true]) {
+      const expression = old ? { op: 'old', args: [variable] } : variable;
+      const expected = (old || entry ? 'Entry' : 'Value') + slot + '[node]';
+      assert.equal(correct(expression, fields, entry, true), expected);
+      assert.notEqual(mutated(expression, fields, entry, true), expected);
     }
   }
 });

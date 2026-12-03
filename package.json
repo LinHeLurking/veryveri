@@ -18,7 +18,7 @@
   "files": [
     "dist",
     "src/frontends/*.py",
-    "src/properties/dag/*.lean",
+    "backends/lean/Prelude.lean",
     "examples/properties/ts/*.ts",
     "examples/properties/python/*.py",
     "examples/properties/models/*.ts",
@@ -26,17 +26,18 @@
     "veryveri/*.py",
     "pyproject.toml",
     "scripts/setup.sh",
+    "scripts/clean-dist.mjs",
     "docs/native-properties.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "prepare": "npm run build",
     "setup:tools": "bash scripts/setup.sh",
     "setup:lean": "elan toolchain install leanprover/lean4:v4.36.0",
-    "test": "npm run build && node --test tests/*.test.mjs",
-    "acceptance": "npm run build && node --test tests/acceptance/*.test.mjs tests/machine.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=2 tests/*.test.mjs",
+    "acceptance": "npm run build && node --test --test-concurrency=2 tests/acceptance/*.test.mjs tests/machine.test.mjs",
     "bootstrap": "npm run build && node scripts/bootstrap.mjs",
     "snapshot": "npm run build && node scripts/snapshot.mjs"
   },

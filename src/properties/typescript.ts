@@ -51,22 +51,6 @@ class Unsupported extends Error {
 function reject(node: ts.Node, message: string): never {
   throw new Unsupported(node, message);
 }
-function plainType(type: Type): boolean {
-  switch (type.kind) {
-    case 'Int':
-    case 'String':
-    case 'Bool':
-    case 'Float64':
-    case 'Literal':
-      return true;
-    case 'Record':
-      return Object.values(type.fields).every(plainType);
-    case 'Seq':
-      return !type.elements && type.items.length === 1 && plainType(type.items[0]);
-    default:
-      return false;
-  }
-}
 function scalar(type: Type | undefined): boolean {
   return !!type && ['Int', 'Bool', 'String', 'Literal', 'Float64'].includes(type.kind);
 }
@@ -79,15 +63,8 @@ function keyField(type: Type | undefined, name: string): Type | undefined {
 function expr(node: ts.Node, op: string, args: Expr[], type: Type, value?: string | boolean): Expr {
   return { op, args, type, loc: location(node), ...(value === undefined ? {} : { value }) };
 }
-function simpleParams(params: readonly ts.ParameterDeclaration[]): boolean {
-  return params.every(
-    (p) =>
-      ts.isIdentifier(p.name) &&
-      !p.initializer &&
-      !p.questionToken &&
-      !p.dotDotDotToken &&
-      !p.modifiers?.length,
-  );
+function simpleParam(p: ts.ParameterDeclaration): boolean {
+  return ts.isIdentifier(p.name) && !p.initializer && !p.questionToken && !p.dotDotDotToken && !p.modifiers?.length;
 }
 function callback(node: ts.Node | undefined, arity: number): ts.ArrowFunction | undefined {
   if (
@@ -96,7 +73,7 @@ function callback(node: ts.Node | undefined, arity: number): ts.ArrowFunction | 
     !node.modifiers?.length &&
     !node.typeParameters &&
     node.parameters.length === arity &&
-    simpleParams(node.parameters)
+    node.parameters.every(simpleParam)
   )
     return node;
 }
@@ -140,8 +117,10 @@ class Collector {
   // For an unaliased local collection, store exactly its supported observation.
   // The assignment stays at the constructor site so its operand is evaluated eagerly.
   private readonly observedCollections = new Map<ts.Symbol, 'size' | 'values'>();
+  private readonly rejectedBindings = new Map<ts.Symbol, string>();
   private readonly active = new Set<Definition>();
   private readonly moduleErrors: PropertyStep[] = [];
+  private diagnosticOwner?: { property: string } | { callee: string };
   constructor(
     private readonly compiler: ts.Program,
     entry: string,
@@ -214,7 +193,7 @@ class Collector {
   }
   private diagnostic(node: ts.Node, message: string) {
     const loc = location(node);
-    this.program.diagnostics.push({ message, loc });
+    this.program.diagnostics.push({ message, loc, ...this.diagnosticOwner });
     return { kind: 'unsupported' as const, reason: message, loc };
   }
   private problem(error: unknown) {
@@ -225,11 +204,57 @@ class Collector {
     const expected = ts.isStringLiteralLike(spec) && resolveSourceImport(spec.text, source.fileName);
     const file = expected && this.compiler.getSourceFile(expected);
     const declared = this.symbol(spec)?.declarations?.find(ts.isSourceFile);
+    if (declared?.isDeclarationFile && ts.isImportDeclaration(spec.parent)) {
+      try {
+        this.externalImport(spec.parent, declared);
+      } catch (err) {
+        this.moduleErrors.push(this.problem(err));
+      }
+      return;
+    }
     if (!file || file.isDeclarationFile || (declared && declared !== file)) {
       this.moduleErrors.push(this.diagnostic(spec, `Unmodeled module ${spec.getText()}`));
       return;
     }
     this.collectModule(file);
+  }
+  private externalImport(node: ts.ImportDeclaration, file: ts.SourceFile) {
+    const clause = node.importClause;
+    const bindings = clause?.namedBindings;
+    if (clause?.isTypeOnly || !bindings || !ts.isNamedImports(bindings) || !bindings.elements.length || clause.name)
+      return reject(node, 'External modules require named value imports from a declaration file');
+    if (this.compiler.getSyntacticDiagnostics(file).length) return reject(node, 'Invalid external declaration file syntax');
+    const declaration = path.resolve(file.fileName);
+    this.program.sources[declaration] = file.text;
+    (this.program.externalModules ??= []).push({ declaration, loc: location(node.moduleSpecifier) });
+    const scalarType = (annotation: ts.TypeNode | undefined): Type => {
+      switch (annotation?.kind) {
+        case ts.SyntaxKind.BigIntKeyword: return int;
+        case ts.SyntaxKind.BooleanKeyword: return bool;
+        case ts.SyntaxKind.StringKeyword: return { kind: 'String' };
+        case ts.SyntaxKind.NumberKeyword: return { kind: 'Float64' };
+        default: return reject(annotation ?? node, 'Expected an explicit primitive scalar type in the external signature');
+      }
+    };
+    for (const binding of bindings.elements) {
+      const local = this.symbol(binding.name);
+      if (binding.isTypeOnly || !local || !(local.flags & ts.SymbolFlags.Alias)) return reject(binding, 'Expected a named external value import');
+      const symbol = this.checker.getAliasedSymbol(local);
+      const def = symbol.valueDeclaration;
+      if (!def || !ts.isFunctionDeclaration(def) || def.parent !== file || symbol.declarations?.length !== 1 ||
+          !def.name || def.body || def.typeParameters || !def.parameters.every(p => simpleParam(p) && p.name.getText() !== 'this') ||
+          new Set(def.parameters.map(p => p.name.getText())).size !== def.parameters.length ||
+          !def.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) ||
+          def.modifiers.some(m => m.kind !== ts.SyntaxKind.ExportKeyword && m.kind !== ts.SyntaxKind.DeclareKeyword))
+        return reject(binding, 'Expected a direct, non-overloaded named function in an external declaration file');
+      if (this.functions.has(def)) continue;
+      const name = def.name.text;
+      const fn: Fn = { name, symbol: `${declaration}::${name}`, language: 'typescript', loc: location(def),
+        params: def.parameters.map(p => ({ name: p.name.getText(), type: scalarType(p.type) })),
+        returns: scalarType(def.type), clauses: [], body: [], effect: 'external' };
+      this.functions.set(def, fn);
+      this.program.functions.push(fn);
+    }
   }
   private collectModule(sf: ts.SourceFile) {
     if (this.sources.has(sf)) return;
@@ -271,30 +296,28 @@ class Collector {
       if (ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)) {
         const call = s.expression;
         const name = this.api(call);
-        if (name === 'property' || name === 'model') {
-          // Registration options are evaluated during module initialization. Dynamic
-          // finite domains can run concretely, but can also mutate globals.
-          if (
-            name === 'property' &&
-            (!call.arguments[0] ||
-              !ts.isStringLiteralLike(call.arguments[0]) ||
-              !call.arguments[1] ||
-              !(ts.isArrowFunction(call.arguments[1]) || ts.isFunctionExpression(call.arguments[1])) ||
-              call.arguments.slice(2).some((a) => !pureData(a)))
-          ) {
-            this.moduleErrors.push(
-              this.diagnostic(s, 'Symbolic checking requires inert registration arguments'),
-            );
+        if (name === 'property' || name === 'unsafe_property') {
+          const [title, body, options] = call.arguments;
+          if (options) {
+            this.moduleErrors.push(this.diagnostic(options,
+              'Property registration options are unsupported. Remove the third argument to v.property.'));
           }
-          if (name === 'model' && call.arguments.some((a) => !ts.isArrowFunction(a) && !pureData(a)))
+          if (!title || !ts.isStringLiteralLike(title) || !body ||
+              !(ts.isArrowFunction(body) || ts.isFunctionExpression(body))) {
+            this.moduleErrors.push(this.diagnostic(s, 'Expected literal property name and typed function callback'));
+          }
+          continue;
+        }
+        if (name === 'model') {
+          if (call.arguments.some((a) => !ts.isArrowFunction(a) && !pureData(a)))
             this.moduleErrors.push(this.diagnostic(s, 'Unmodeled model registration arguments'));
           continue;
         }
       }
       this.moduleErrors.push(this.diagnostic(s, 'Unmodeled module initialization or effect'));
     }
-    // Literal dynamic imports can be reached during concrete replay even when their
-    // enclosing function has no symbolic lowering. Archive their source as well.
+    // Include statically resolvable dynamic imports in the source snapshot, even
+    // when their enclosing function has no symbolic lowering.
     const dynamicImports = (node: ts.Node) => {
       if (
         ts.isCallExpression(node) &&
@@ -331,7 +354,7 @@ class Collector {
       if (
         ts.isExpressionStatement(statement) &&
         ts.isCallExpression(statement.expression) &&
-        this.api(statement.expression) === 'property'
+        ['property', 'unsafe_property'].includes(this.api(statement.expression) ?? '')
       )
         this.property(statement.expression);
     }
@@ -343,13 +366,45 @@ class Collector {
     for (const p of this.program.properties) p.steps.unshift(...this.moduleErrors);
     return this.program;
   }
-  private parameters(params: readonly ts.ParameterDeclaration[], scope: Scope) {
-    if (!simpleParams(params)) reject(params[0], 'Only simple required typed parameters are supported');
-    return params.map((p) => {
-      const type = this.type(p);
+  private typeProblem(site: ts.Node, role: string, name: string, type: Type, sourceType: ts.Type) {
+    const failures: string[] = [];
+    // Follow the existing symbolic schema. The checker supplies source type names
+    // even where the IR collapses distinct unsupported types to Opaque or Unknown.
+    const visit = (schema: Type, actual: ts.Type, path: string) => {
+      if (scalar(schema)) return;
+      if (schema.kind === 'Record') {
+        for (const field of actual.getProperties()) {
+          visit(schema.fields[field.name], this.checker.getTypeOfSymbolAtLocation(field, site), `${path}.${field.name}`);
+        }
+      } else if (schema.kind === 'Seq' && !schema.elements && schema.items.length === 1) {
+        visit(schema.items[0], this.checker.getTypeArguments(actual as ts.TypeReference)[0], `${path}[]`);
+      } else {
+        const kind = schema.kind === 'Seq' && schema.elements ? 'tuple' : schema.kind;
+        failures.push(`${path}: ${this.checker.typeToString(actual)} (${kind})`);
+      }
+    };
+    visit(type, sourceType, name);
+    if (failures.length) {
+      const description = `${name}: ${this.checker.typeToString(sourceType)}`;
+      const detail = failures.length === 1 && failures[0].startsWith(`${description} (`)
+        ? failures[0] : `${description} — ${failures.join(', ')}`;
+      return this.diagnostic(site, `Unsupported ${role} ${detail}`);
+    }
+  }
+  private parameters(params: readonly ts.ParameterDeclaration[], scope: Scope, role: string) {
+    const invalid = params.find(p => !simpleParam(p));
+    if (invalid) reject(invalid, 'Only simple required typed parameters are supported');
+    const issues: Extract<PropertyStep, {kind: 'unsupported'}>[] = [];
+    const bindings = params.map((p) => {
+      const name = p.name.getText();
+      const actual = this.checker.getTypeAtLocation(p);
+      const type = describeType(this.checker, actual, p);
+      const issue = this.typeProblem(p.type ?? p.name, role, name, type, actual);
+      if (issue) issues.push(issue);
       scope.set(this.symbol(p.name)!, type);
-      return { name: p.name.getText(), type };
+      return { name, type };
     });
+    return { bindings, issues };
   }
   private binding(statement: ts.VariableStatement, scope: Scope) {
     const list = statement.declarationList;
@@ -394,21 +449,25 @@ class Collector {
       !ts.isStringLiteralLike(name) ||
       !body ||
       !(ts.isArrowFunction(body) || ts.isFunctionExpression(body))
-    ) {
-      this.moduleErrors.push(
-        this.diagnostic(call, 'Expected literal property name and typed function callback'),
-      );
-      return;
-    }
+    ) return; // collectModule already diagnosed the invalid registration.
     const p: NativeProperty = { name: name.text, params: [], loc: location(call), steps: [] };
+    if (this.api(call) === 'unsafe_property') p.unsafe = true;
     this.program.properties.push(p);
+    this.diagnosticOwner = { property: p.name };
+    try {
+      this.propertyBody(body, p);
+    } finally {
+      this.diagnosticOwner = undefined;
+    }
+  }
+  private propertyBody(body: ts.ArrowFunction | ts.FunctionExpression, p: NativeProperty) {
     const scope: Scope = new Map();
     try {
-      if (call.arguments.length > 3 || body.modifiers?.length || body.asteriskToken || body.typeParameters)
+      if (body.modifiers?.length || body.asteriskToken || body.typeParameters)
         reject(body, 'Unsupported property callback signature');
-      p.params = this.parameters(body.parameters, scope);
-      if (p.params.some((param) => !plainType(param.type)))
-        reject(body, 'Unsupported input type for symbolic checking');
+      const { bindings, issues } = this.parameters(body.parameters, scope, 'property parameter');
+      p.params = bindings;
+      p.steps.push(...issues);
     } catch (err) {
       p.steps.push(this.problem(err));
     }
@@ -449,7 +508,14 @@ class Collector {
           p.steps.push({ kind, expr: value, loc: location(s) });
         } else reject(s, 'Unsupported property statement or effect');
       } catch (err) {
-        p.steps.push(this.problem(err));
+        const issue = this.problem(err);
+        p.steps.push(issue);
+        if (ts.isVariableStatement(s)) {
+          for (const decl of s.declarationList.declarations) {
+            const symbol = this.symbol(decl.name);
+            if (symbol) this.rejectedBindings.set(symbol, issue.reason);
+          }
+        }
       }
     }
     if (!p.steps.some((step) => step.kind === 'ensure'))
@@ -485,6 +551,8 @@ class Collector {
     this.functions.set(node, fn);
     this.active.add(node);
     this.program.functions.push(fn);
+    const caller = this.diagnosticOwner;
+    this.diagnosticOwner = { callee: fn.symbol };
     try {
       if (
         !node.body ||
@@ -494,20 +562,27 @@ class Collector {
       )
         reject(node, 'Unsupported production function signature');
       const scope: Scope = new Map();
-      fn.params = this.parameters(node.parameters, scope);
-      const signature = this.checker.getSignatureFromDeclaration(node)!;
-      fn.returns = describeType(this.checker, signature.getReturnType(), node);
-      if (fn.params.some((param) => !plainType(param.type)))
-        reject(node, 'Unsupported production parameter type');
-      if (!plainType(fn.returns)) reject(node, 'Unsupported production return type');
-      fn.body = ts.isBlock(node.body)
-        ? this.block(node.body.statements, scope)
-        : [{ kind: 'return', expr: this.lower(node.body, scope), loc: location(node.body) }];
+      const { bindings, issues } = this.parameters(node.parameters, scope, 'production parameter');
+      fn.params = bindings;
+      const result = this.checker.getSignatureFromDeclaration(node)!.getReturnType();
+      fn.returns = describeType(this.checker, result, node);
+      const returnIssue = this.typeProblem(node.type ?? node.name ?? node, 'production return type', 'result', fn.returns, result);
+      if (returnIssue) issues.push(returnIssue);
+      if (issues.length) {
+        fn.body = issues;
+        fn.effect = 'unknown';
+      } else {
+        fn.body = ts.isBlock(node.body)
+          ? this.block(node.body.statements, scope)
+          : [{ kind: 'return', expr: this.lower(node.body, scope), loc: location(node.body) }];
+      }
     } catch (err) {
       fn.body = [this.problem(err)];
       fn.effect = 'unknown';
+    } finally {
+      this.diagnosticOwner = caller;
+      this.active.delete(node);
     }
-    this.active.delete(node);
     return fn;
   }
   private block(statements: readonly ts.Statement[], scope: Scope): Stmt[] {
@@ -607,6 +682,23 @@ class Collector {
     }
     return reject(node, 'Unsupported map callback');
   }
+  private typeName(node: ts.Node) {
+    return this.checker.typeToString(this.checker.getTypeAtLocation(node));
+  }
+  private binaryDescription(node: ts.BinaryExpression) {
+    return `operator '${node.operatorToken.getText()}' on ${this.typeName(node.left)} and ${this.typeName(node.right)}`;
+  }
+  private unsupportedEvery(receiver: ts.Expression, predicate: ts.Expression): never {
+    const message = `Unsupported indexed .every predicate on ${this.typeName(receiver)}`;
+    const body = ts.isArrowFunction(predicate) || ts.isFunctionExpression(predicate) ? predicate.body : predicate;
+    if (ts.isBlock(body)) return reject(body.getFirstToken()!, `${message}: block callback`);
+    if (ts.isBinaryExpression(body)) return reject(body.operatorToken, `${message}: ${this.binaryDescription(body)}`);
+    if (ts.isCallExpression(body) && ts.isPropertyAccessExpression(body.expression)) {
+      const member = body.expression;
+      return reject(member.name, `${message}: call to .${member.name.text} on ${this.typeName(member.expression)}`);
+    }
+    return reject(body, `${message}: ${ts.SyntaxKind[body.kind]} of type ${this.typeName(body)}`);
+  }
   private noDuplicates(
     node: ts.CallExpression & { expression: ts.PropertyAccessExpression },
     scope: Scope,
@@ -618,28 +710,22 @@ class Collector {
     const start = slice?.arguments[0];
     const other = inner && callback(inner.arguments[0], 1);
     const compare = other && callbackResult(other);
-    if (
-      !fn ||
-      !other ||
-      !slice ||
-      !ts.isIdentifier(rows) ||
-      !this.bound(slice.expression.expression, rows) ||
-      !start ||
-      !ts.isBinaryExpression(start) ||
-      start.operatorToken.kind !== ts.SyntaxKind.PlusToken ||
-      !this.bound(start.left, fn.parameters[1].name) ||
-      !ts.isNumericLiteral(start.right) ||
-      Number(start.right.text) !== 1 ||
-      !compare ||
-      !ts.isBinaryExpression(compare) ||
-      compare.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken
-    )
-      return reject(node, 'Unsupported pairwise comparison');
+    if (!fn || !slice) return this.unsupportedEvery(rows, node.arguments[0]);
+    if (!ts.isIdentifier(rows) || !this.bound(slice.expression.expression, rows))
+      return reject(slice.expression.expression, 'The pairwise slice must use the outer sequence');
+    if (!start || !ts.isBinaryExpression(start) || start.operatorToken.kind !== ts.SyntaxKind.PlusToken ||
+        !this.bound(start.left, fn.parameters[1].name) || !ts.isNumericLiteral(start.right) ||
+        Number(start.right.text) !== 1)
+      return reject(start ?? slice, 'Expected the pairwise slice to start at the current index + 1');
+    if (!other || !compare || !ts.isBinaryExpression(compare))
+      return reject(inner!.arguments[0], 'Expected a pairwise field comparison in the inner .every predicate');
+    if (compare.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken)
+      return reject(compare.operatorToken, `Expected !== for pairwise comparison, got ${this.binaryDescription(compare)}`);
     const field = this.rowField(compare.left, fn.parameters[0]);
     const base = this.lower(rows, scope);
     const item = field && base.type?.kind === 'Seq' && keyField(base.type.items[0], field);
     if (!field || !item || this.rowField(compare.right, other.parameters[0]) !== field)
-      return reject(node, 'Pairwise comparison must check the same scalar field on both records');
+      return reject(compare.operatorToken, `Expected the same equality-comparable field for pairwise comparison, got ${this.binaryDescription(compare)}`);
     return expr(
       node,
       'nodup',
@@ -680,6 +766,27 @@ class Collector {
       return reject(node, 'Unsupported Map key');
     return expr(node, 'tableValues', [base], base.type, positional ? undefined : key);
   }
+  private quantify(
+    node: ts.CallExpression & { expression: ts.PropertyAccessExpression },
+    op: 'every' | 'some',
+    scope: Scope,
+  ): Expr {
+    const fn = callback(node.arguments[0], 1);
+    if (!fn) return reject(node.arguments[0], `Unsupported .${op} predicate on ${this.typeName(node.expression.expression)}: expected a single-parameter arrow`);
+    if (ts.isBlock(fn.body)) return reject(fn.body.getFirstToken()!, `Unsupported .${op} predicate on ${this.typeName(node.expression.expression)}: block callback`);
+    const rows = this.lower(node.expression.expression, scope);
+    if (rows.type?.kind !== 'Seq' || rows.type.elements || rows.type.items.length !== 1)
+      return reject(node, `${op} needs a homogeneous sequence`);
+    const parameter = fn.parameters[0].name;
+    const symbol = this.symbol(parameter);
+    if (!symbol || [...scope.keys()].some(outer => outer.name === symbol.name))
+      return reject(parameter, `Unresolved or shadowed ${op} parameter`);
+    const element = rows.type.items[0];
+    const predicate = this.lower(fn.body, new Map(scope).set(symbol, element));
+    if (predicate.type?.kind !== 'Bool') return reject(fn.body, `${op} needs a Boolean predicate`);
+    const binder = expr(parameter, 'binder', [], element, symbol.name);
+    return expr(node, op, [rows, binder, predicate], bool);
+  }
   private cardinality(node: ts.Node, constructor: ts.NewExpression, scope: Scope): Expr {
     if (constructor.arguments?.length !== 1) return reject(node, 'Expected one argument to Set');
     const arg = constructor.arguments[0];
@@ -702,7 +809,9 @@ class Collector {
         reject(node, 'The local collection may only be read through its supported observation');
       const type = scope.get(symbol);
       if (type) return expr(node, 'var', [], type, node.text);
-      return reject(node, 'Unbound or mutable value ' + node.text);
+      const reason = this.rejectedBindings.get(symbol);
+      if (reason) return reject(node, `Unsupported binding ${node.text}: ${this.typeName(node)} (${reason})`);
+      return reject(node, `Unbound or mutable value ${node.text}: ${this.typeName(node)}`);
     }
     if (ts.isStringLiteralLike(node)) return expr(node, 'str', [], { kind: 'String' }, node.text);
     if (ts.isBigIntLiteral(node))
@@ -717,6 +826,7 @@ class Collector {
         return expr(node, 'not', [value], bool);
       if (node.operator === ts.SyntaxKind.MinusToken && ['Int', 'Float64'].includes(value.type!.kind))
         return expr(node, 'neg', [value], value.type!);
+      return reject(node.getFirstToken()!, `Unsupported unary operator '${ts.tokenToString(node.operator)}' on ${this.typeName(node.operand)}`);
     }
     if (ts.isArrayLiteralExpression(node)) {
       if (node.elements.length === 1 && ts.isSpreadElement(node.elements[0]))
@@ -731,12 +841,13 @@ class Collector {
     }
     if (ts.isBinaryExpression(node)) {
       const op = operators.get(node.operatorToken.getText());
-      if (!op) return reject(node, 'Unsupported operator or mutation');
+      if (!op) return reject(node.operatorToken, `Unsupported ${this.binaryDescription(node)}`);
       const left = this.lower(node.left, scope),
         right = this.lower(node.right, scope);
-      if (!scalar(left.type) || !scalar(right.type)) return reject(node, 'Non-scalar binary operation');
+      if (!scalar(left.type) || !scalar(right.type))
+        return reject(node.operatorToken, `Expected scalar operands for ${this.binaryDescription(node)}`);
       if (['and', 'or'].includes(op) && (left.type!.kind !== 'Bool' || right.type!.kind !== 'Bool'))
-        return reject(node, 'Logical operators require booleans');
+        return reject(node.operatorToken, `Expected boolean operands for ${this.binaryDescription(node)}`);
       return expr(node, op, [left, right], this.type(node));
     }
     if (ts.isConditionalExpression(node)) {
@@ -766,7 +877,12 @@ class Collector {
       const map = this.method(node, 'map', 1);
       if (map) return this.project(map, scope, false);
       const every = this.method(node, 'every', 1);
-      if (every) return this.noDuplicates(every, scope);
+      if (every) {
+        if (callback(every.arguments[0], 2)) return this.noDuplicates(every, scope);
+        return this.quantify(every, 'every', scope);
+      }
+      const some = this.method(node, 'some', 1);
+      if (some) return this.quantify(some, 'some', scope);
       const from = this.method(node, 'from', 1);
       if (from && this.builtin(from.expression.expression, 'Array'))
         return this.table(node, node.arguments[0], scope);
@@ -778,7 +894,9 @@ class Collector {
           !ts.isIdentifier(callee.expression) ||
           !this.symbol(callee.expression)?.declarations?.some(ts.isNamespaceImport)
         )
-          return reject(node, 'Unsupported method call');
+          return ts.isPropertyAccessExpression(callee)
+            ? reject(callee.name, `Unsupported method .${callee.name.text} on ${this.typeName(callee.expression)}`)
+            : reject(callee, `Unsupported call target of type ${this.typeName(callee)}`);
         callee = callee.name;
       }
       let symbol = this.symbol(callee);
@@ -787,8 +905,8 @@ class Collector {
       const def = decl && ts.isVariableDeclaration(decl) ? decl.initializer : decl;
       if (
         !def ||
-        !this.sources.has(def.getSourceFile()) ||
-        !(ts.isFunctionDeclaration(def) || ts.isArrowFunction(def) || ts.isFunctionExpression(def))
+        !(ts.isFunctionDeclaration(def) || ts.isArrowFunction(def) || ts.isFunctionExpression(def)) ||
+        (!this.sources.has(def.getSourceFile()) && this.functions.get(def)?.effect !== 'external')
       )
         return reject(node, 'Unresolved production call');
       const fn = this.fn(def);
@@ -812,12 +930,13 @@ class Collector {
       });
       return expr(node, 'call', args, fn.returns, fn.symbol);
     }
-    return reject(node, `Unsupported symbolic expression ${ts.SyntaxKind[node.kind]}`);
+    const form = node.kind === ts.SyntaxKind.NullKeyword ? 'null literal' : `${ts.SyntaxKind[node.kind]} of type ${this.typeName(node)}`;
+    const context = ts.isBinaryExpression(node.parent) ? ` in ${this.binaryDescription(node.parent)}` : '';
+    return reject(node, `Unsupported ${form}${context}`);
   }
 }
 
-/** Resolve the real import graph without evaluating project code. The native runtime
- * is pinned to this installation, matching the host replay loader. */
+/** Resolve the source import graph and the installed DSL types without evaluating project code. */
 export function collectTypescript(file: string): PropertyProgram {
   const entry = path.resolve(file);
   const options: ts.CompilerOptions = {

@@ -182,7 +182,7 @@ export interface Evidence {
   target_level: Level;
   own_level: Level | null;
   effective_level: Level | null;
-  policy_result: 'satisfied' | 'accepted_with_downgrade' | 'unmet' | 'violated' | 'unknown';
+  policy_result: 'satisfied' | 'accepted_with_downgrade' | 'unsafe' | 'unmet' | 'violated' | 'unknown';
   max_downgrade?: number;
   policy_reasons?: string[];
   scope: string;

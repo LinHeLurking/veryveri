@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { defaults } from '../dist/config.js';
-import { analyzeTemporal } from '../dist/properties/temporal/index.js';
+import { analyzeTemporal, collectTemporal } from '../dist/properties/temporal/index.js';
 
 const dir = 'examples/properties/models/';
 async function check(entry, changes = {}, options = {}) {
@@ -13,7 +13,7 @@ async function check(entry, changes = {}, options = {}) {
       return [path, edit(readFileSync(path, 'utf8'))];
     }),
   );
-  const rows = await analyzeTemporal(dir + entry, {
+  const ctx = {
     sources,
     config: { ...defaults, ...options },
     artifact(name, contents) {
@@ -21,8 +21,10 @@ async function check(entry, changes = {}, options = {}) {
       artifacts.set(path, contents);
       return path;
     },
-  });
-  if (!rows) return null;
+  };
+  const program = collectTemporal(dir + entry, ctx);
+  if (!program) return null;
+  const rows = await analyzeTemporal(JSON.parse(JSON.stringify(program)), { ...ctx, sources: new Map() });
   assert.equal(rows.length, 1);
   const [row] = rows;
   const manifest = JSON.parse(artifacts.get(row.backend_artifact));
@@ -125,7 +127,11 @@ test('TLC model registration rejects rebound, fabricated and dynamic bindings', 
     ['transfer.verify.ts', { 'transfer.ts': (s) => s.replace('debit: bigint;', 'debit: number;') }],
     [
       'transfer.verify.ts',
-      { 'transfer.verify.ts': (s) => s + "\nv.property('bad', () => {}, {examples: mutate()});" },
+      { 'transfer.verify.ts': (s) => s + "\nv.property('bad', () => {}, {examples: [[]]});" },
+    ],
+    [
+      'request.verify.py',
+      { 'request.verify.py': (s) => s + "\n@v.property('bad', finite=[(0,)])\ndef prop(x: int):\n    v.ensure(x == x)\n" },
     ],
     [
       'transfer.verify.ts',

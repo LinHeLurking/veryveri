@@ -5,7 +5,6 @@ import { readFileSync } from 'node:fs';
 import { defaults } from '../dist/config.js';
 import { extract } from '../dist/frontends/index.js';
 import { analyzeMachines } from '../dist/machine/index.js';
-import { analyzeFunctions } from '../dist/function/index.js';
 
 function context(file, edit = (text) => text, overrides = {}) {
   const path = `examples/machines/${file}`;
@@ -89,12 +88,8 @@ describe('independent machine checks', { concurrency: Math.min(4, availableParal
     assert.equal(fixed.rows[0].own_level, 'bounded_proved');
   });
 
-  test('a caller-only precondition maps to the concrete invalid invocation', async () => {
-    const { irs, ctx, path } = context('caller.py');
-    const row = (await analyzeFunctions(irs, ctx)).find((e) => e.judgment === 'call_precondition');
-    assert.equal(row.policy_result, 'violated');
-    assert.match(ctx.sources.get(path).split('\n')[row.source_origin.line - 1], /return withdraw\(s\)/);
-    assert.match(row.symbol, /close_then_withdraw$/);
+  test('a module containing only caller preconditions has no machine properties', async () => {
+    const { irs, ctx } = context('caller.py');
     assert.deepEqual(await analyzeMachines(irs, ctx), []);
   });
 

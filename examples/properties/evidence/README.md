@@ -1,31 +1,18 @@
 # 证据依赖图自检
 
-在仓库根目录执行四个原生属性测试，报告包括每个断言的源码位置、实际执行次数及结论。
+[原生属性](./finalizer.test.ts)直接接收生产签名的 `rows: Evidence[]` 和 `config: Config`，调用 `finalizeEvidence`。从仓库根目录运行：
 
 ```sh
-node dist/cli.js test examples/properties/evidence/finalizer.test.ts --mode finite --out .veryveri/dag-finite
-node dist/cli.js test examples/properties/evidence/finalizer.test.ts --mode symbolic --out .veryveri/dag-symbolic
+node dist/cli.js test examples/properties/evidence/finalizer.test.ts --mode symbolic --out .veryveri/finalizer
 ```
 
-## 三节点执行
+四个断言描述正常返回时应满足的性质：
 
-四个测试分别调用生产函数 `finalizeEvidence`，检查有效等级、策略结果、受信任范围的全部路径、返回行的标识顺序。每个测试独立运行同样的 2,592 个配置。域由三个节点间三条可选前向边、各节点的三个自有等级、叶节点是否带信任范围、三个降级预算及正反两种行顺序构成。输入证据均已完成，所有依赖范围均匹配，目标均为 `proved`，信任策略为 `allow`。
+- 返回的 claim ID 数量和顺序与调用前相同。
+- 一个节点有有效等级时，该等级等于它的自有等级与直接依赖的有效等级中最弱的一档。
+- 原有反例或 `violated` 结果在汇总后仍为 `violated`，有效等级为空。
+- 一个节点有有效等级时，它保留每条子节点信任路径，前缀是自身 ID，终点信任摘要相同。
 
-路径预期值来自对可能路径的直接列举，其中包括 `root → leaf` 与 `root → mid → leaf` 同时存在的配置。对集合内的每个节点，等级预期值来自所有可达终点的最低等级，策略预期值由该等级与预算计算。路径检查包含终点信任范围及路径重数。行顺序检查直接比较返回标识数组与该配置的输入顺序。
+当前四项均为 `unknown`。原生规约的输入包含可空等级、可选信任路径、词典和 `unknown` 字段。报告将具体的形参或表达式定位到源码。简单的纯 `every` / `some` 可翻译为 Lean 的 `List.all` / `List.any`；这里还涉及带索引的比较、块回调、`filter`、可空值和递归生产调用。
 
-运行 `npm run bootstrap` 会另外检查一个只保留直接继承路径的生产代码变异。它仍能通过等级、策略和顺序检查，在跨层路径检查上返回失败。自举报告的 `mutant-propagation/native/report.json` 保存四个断言的原生结果，外层报告的 `counterexample.chain` 保存从失败元组重放出的缺失路径。
-
-## 图归纳与 TypeScript 实现
-
-`EvidenceDag.rank_is_reachable_min` 证明一个节点的等级是其所有可达等级的下界，并且等于某个可达节点的自有等级。前提是每个节点有有限依赖列表，每条边沿拓扑编号严格下降，所有等级均有定义。Lean 验证依赖列表的 `foldl` 累积不变量、每次递归调用的下降性及按节点编号的强归纳。孤立节点和共享后继都包含在这个模型内。
-
-分析器解析测试实际调用的函数，检查归档的实现及其导入的策略模块，读取生产分支内的等级比较并生成相应 Lean 更新表达式。报告保存模块摘要、比较位置、Lean 输入和内核输出。把比较符号反向会导致最小值引理证明失败。
-
-| 实现结论 | 报告中仍待证明的义务 |
-| --- | --- |
-| 等级 | 从字符串标识建立拓扑编号。证明 DFS 祖先集合、已完成结果缓存和每次依赖迭代实现上述递归。处理缺失边、环、空等级、未完成证据及未覆盖范围。 |
-| 策略 | 将等级定理接入目标、降级预算覆写、信任批准与拒绝、旧审计信息和已有反例的分支优先级。 |
-| 路径 | 对直接信任与所有继承路径逐项归纳，证明菱形图的多条路线都保留。核对范围身份、重数、审计、摘要去重、排序及环截断的语义。 |
-| 返回顺序 | 证明缓存和递归访问不修改输入行，因而外层 `rows.map(visit)` 保持顺序。说明重复标识、稀疏数组、代理、访问器、重入及堆栈耗尽时的行为。 |
-
-模型归纳证据与四项实现义务使用独立记录。带有具体范围的三节点执行结果仍可在任一实现义务处于 `unknown` 时单独查看。
+另可运行 `node dist/cli.js check src/evidence src/ir.ts --out .veryveri/finalizer-static`，独立检查生产函数上的长度后置条件。`npm run bootstrap` 将生产汇总函数与信任传播规则的证据写入 `.veryveri/bootstrap/finalizer`，并在其 `native` 子目录保存四项原生性质的结果。每个已由 Lean 证明的目标带有可重放的定理；超出支持范围的目标附有诊断。

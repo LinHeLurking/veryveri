@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-python3 -m venv "$root/.venv"
-"$root/.venv/bin/python" -m pip install --disable-pip-version-check 'z3-solver==4.13.4.0'
-"$root/.venv/bin/z3" -version
 mkdir -p "$root/.tools"
 jar="$root/.tools/tla2tools.jar"
 checksum=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88

@@ -209,12 +209,11 @@ class Collector:
                 for default in fn.args.defaults + [d for d in fn.args.kw_defaults if d is not None]:
                     ast.literal_eval(default)
             if (src is self.entry and isinstance(node, ast.FunctionDef) and len(node.decorator_list) == 1
-                    and call_name(node.decorator_list[0], self.aliases) == 'property'):
+                    and call_name(node.decorator_list[0], self.aliases) in ('property', 'unsafe_property')):
                 decorator = node.decorator_list[0]
                 require(len(decorator.args) == 1 and isinstance(decorator.args[0], ast.Constant)
                         and isinstance(decorator.args[0].value, str), 'expected literal sibling property name')
-                for value in keywords(decorator, ('examples', 'finite')).values():
-                    ast.literal_eval(value)
+                require(not decorator.keywords, 'unsupported sibling property registration options. Use @v.property(name).')
                 self.tests.append(src.file + '::' + node.name)
                 continue
             if isinstance(node, ast.ImportFrom):
