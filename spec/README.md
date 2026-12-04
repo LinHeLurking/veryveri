@@ -22,6 +22,8 @@
 | 协议 | `core/verification/{Task,Result}.cpp` | 任务/结果序列化往返、等级与信任分离、`bounds` 只在有界结论出现 |
 | 测试库 | `lib/verification.cpp` | `require`/`ensure`/`run`：一条 claim 的注册与判定，报告字段与判定一致 |
 | 驱动 | `tools/veryveri-verify/main.cpp` | 依赖链降级、摘要发布与重试、报告与各层判定一致 |
+| 转译（Lean） | `backends/lean/{Translate,TaskIO,LeanTool}.cpp`、`Semantics.lean` | 生成定理被内核接受 ⇒ 该 claim 在 IR 语义下成立；未建模构造不产生结论 |
+| 转译（TLA+） | `backends/tlc/{Model,Tla,Backend}.cpp` | 模型到 TLA+ 的保持：迁移/不变式/原子性/弱公平；`bounded_proved` 只覆盖声明范围 |
 | 顶层 | `spec/program.verify.cpp` | 若报告把某程序判为 `satisfied`，则该程序的性质确实由证据与预算支撑 |
 
 ## 顶层命题
@@ -38,6 +40,35 @@ V_ENSURE(r.verdict == Verified  =>  for each claim c in p, c.holds  =>  ... );
 - 报告里每个 `violated` 的 claim 带一个具体反例或一个被拒绝的入口；
 - 报告里 `unknown` / `incomplete` 的 claim 不被当作通过；
 - 报告的结论只依赖上面各层规格所断言的输入输出关系，不依赖未写规格的实现细节。
+
+## 转译层：整条链的可信基座
+
+上层每一层都假设"IR → 内核定理"这一步是忠实的。这一步不写规格，整条链的结论就
+只依赖一个未声明的假设。转译层的命题分三类：
+
+1. **参考语义（reference semantics）。** 为 `vv` 的每个操作在 C++ 里写一个可执行的
+   解释器，作为"IR 语义"的唯一定义。没有它，"转译忠实"这句话无法陈述——只能凭直觉。
+2. **逐构造的忠实性。** 对每个操作与每种控制流形状陈述：
+
+   ```
+   内核接受 ⟦claim⟧_Lean  ⇒  对解释器在声明域内的每个输入，claim 的条件求值为真
+   ```
+
+   它目前不可证（跨语言语义对应），所以同时要求两条可执行的替代证据：
+   - **差分测试**：解释器与 Lean 定义在同一批输入上的结果必须一致（随机 + 边界）；
+   - **反例复检**：每个 `violated` 的证人必须被内核重新检查过，这不仅证明反例，
+     还顺带把转译在那些实例上验证了一次。
+3. **缺口的保守性。** 这是可以真正做成命题的部分：
+
+   ```
+   proved ⇒ 该 claim 的每条可行路径上都没有未建模构造
+   ```
+
+   即"报 proved 就不能有沉默的缺口"。它约束的是路径枚举的完整性与缺口的传播规则，
+   是转译层里最值得先写、也最可能证出来的命题。
+
+TLA+ 侧同理，但对象不同：状态编码、迁移关系、原子性粒度、固定弱公平、以及
+"`bounded_proved` 的结论仅覆盖 `bounds` 给出的范围"。
 
 ## 工作顺序
 
