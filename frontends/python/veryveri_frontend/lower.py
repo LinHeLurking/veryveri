@@ -1760,56 +1760,54 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
         return ir.UNKNOWN
 
 
-def _branch_return_value(statements: list[ast.stmt]) -> ast.expr | None:
-    """The value a branch returns when every path of it ends in one `return`."""
-    if len(statements) == 1:
-        statement = statements[0]
-        if isinstance(statement, ast.Return) and statement.value is not None:
-            return statement.value
-        if isinstance(statement, ast.If):
-            return _if_return_value(statement, None)
+def _tail_return_value(statements: list[ast.stmt]) -> ast.expr | None:
+    """The value of a statement list in which every path returns.
+
+    A sequence of `if <c>: return a` checks followed by a final `return b` is
+    one nested conditional: `return a if c else (… if … else b)`.  The merge is
+    only allowed when there is nothing else in the list, so a branch with an
+    effect or a statement before the checks is left alone and stays the
+    explicit gap it is today.
+    """
+    if not statements:
+        return None
+    first, rest = statements[0], statements[1:]
+    if isinstance(first, ast.Return):
+        if rest or first.value is None:
+            return None
+        return first.value
+    if isinstance(first, ast.If):
+        then_value = _tail_return_value(first.body)
+        if then_value is None:
+            return None
+        if first.orelse:
+            if rest:
+                # Both arms return, so the statements after are unreachable;
+                # leave that shape to the gap instead of guessing.
+                return None
+            else_value = _tail_return_value(first.orelse)
+        else:
+            else_value = _tail_return_value(rest)
+        if else_value is None:
+            return None
+        return ast.copy_location(
+            ast.IfExp(test=first.test, body=then_value, orelse=else_value), first
+        )
     return None
 
 
-def _if_return_value(node: ast.If, fallthrough: ast.expr | None) -> ast.expr | None:
-    then_value = _branch_return_value(node.body)
-    if then_value is None:
-        return None
-    if node.orelse:
-        else_value = _branch_return_value(node.orelse)
-    else:
-        else_value = fallthrough
-    if else_value is None:
-        return None
-    return ast.copy_location(
-        ast.IfExp(test=node.test, body=then_value, orelse=else_value), node
-    )
-
-
 def _merge_tail_returns(body: list[ast.stmt]) -> list[ast.stmt]:
-    """Turn terminal `if ...: return a` / `return b` into one returning ternary.
+    """Collapse a fully-returning body into one `return <conditional>`.
 
     A `func.return` cannot live inside an `scf.if` region, so a branch that
-    returns would otherwise be an unmodelled path.  When every path of an `if`
-    ends in a bare `return` and the only statement after it is a `return`, the
-    two are the same expression: `return a if c else b`.  The rewrite is
-    conservative — a branch with any statement other than a `return` is left
-    alone and stays the explicit gap it is today.
+    returns would otherwise be an unmodelled path.  When every path of the body
+    ends in a bare `return`, the body is one returning expression; the rewrite
+    preserves the order in which the conditions are evaluated.
     """
-    statements = list(body)
-    if len(statements) >= 2 and isinstance(statements[-1], ast.Return):
-        trailing = statements[-1]
-        if isinstance(statements[-2], ast.If) and trailing.value is not None:
-            merged = _if_return_value(statements[-2], trailing.value)
-            if merged is not None:
-                return statements[:-2] + [
-                    ast.copy_location(ast.Return(value=merged), trailing)
-                ]
-    if len(statements) == 1 and isinstance(statements[0], ast.If):
-        merged = _if_return_value(statements[0], None)
-        if merged is not None:
-            return [ast.copy_location(ast.Return(value=merged), statements[0])]
-    return statements
+    merged = _tail_return_value(body)
+    if merged is None:
+        return list(body)
+    return [ast.copy_location(ast.Return(value=merged), body[-1])]
 
 
 def _pure_expression(node: ast.expr) -> bool:
