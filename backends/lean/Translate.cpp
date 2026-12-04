@@ -231,6 +231,11 @@ struct Term {
 
 /// Formal parameter values during a concrete evaluation.
 const std::vector<ConcreteValue> *gCurrentArgs = nullptr;
+/// While a fold, quantify or any body is checked for closedness, its element and
+/// accumulator binders count as closed: they depend on the sequence, and the
+/// sequence is checked separately.  Anything else the body reads (a parameter)
+/// still makes the whole node open.
+bool gCellsClosed = false;
 
 struct EvalNode {
   virtual ~EvalNode() = default;
@@ -694,7 +699,15 @@ struct QuantifyNode : EvalNode {
   std::shared_ptr<EvalNode> body;
   std::shared_ptr<ConcreteValue> elementCell;
   bool isAll = true;
-  bool isClosed() const override { return sequence->isClosed(); }
+  bool isClosed() const override {
+    if (!sequence->isClosed())
+      return false;
+    bool saved = gCellsClosed;
+    gCellsClosed = true;
+    bool closed = body->isClosed();
+    gCellsClosed = saved;
+    return closed;
+  }
   ConcreteValue run() const override {
     ConcreteValue items = sequence->run();
     if (!items.defined)
@@ -718,8 +731,8 @@ struct CellNode : EvalNode {
   std::shared_ptr<ConcreteValue> cell;
   explicit CellNode(std::shared_ptr<ConcreteValue> cell) : cell(std::move(cell)) {}
   ConcreteValue run() const override { return *cell; }
-  // A fold binder: its value depends on the sequence, not on the input.
-  bool isClosed() const override { return false; }
+  // A fold binder: closed only while the enclosing body is being checked.
+  bool isClosed() const override { return gCellsClosed; }
 };
 
 /// Left fold over a finite sequence; the body reads the element and the
@@ -731,7 +744,13 @@ struct FoldNode : EvalNode {
   std::shared_ptr<ConcreteValue> elementCell;
   std::shared_ptr<ConcreteValue> accCell;
   bool isClosed() const override {
-    return sequence->isClosed() && init->isClosed();
+    if (!sequence->isClosed() || !init->isClosed())
+      return false;
+    bool saved = gCellsClosed;
+    gCellsClosed = true;
+    bool closed = body->isClosed();
+    gCellsClosed = saved;
+    return closed;
   }
   ConcreteValue run() const override {
     ConcreteValue items = sequence->run();
@@ -865,7 +884,9 @@ struct OpState {
   PathTrace *trace = nullptr;
   size_t scriptPosition = 0;
   unsigned foldCounter = 0;
+  std::vector<FoldSite> foldSites;
   unsigned quantifyCounter = 0;
+  unsigned binderDepth = 0;
   /// Callees whose bodies were compiled, in order; sliced per path.
   std::vector<std::string> calleeLog;
   /// An inlined callee path was dropped because the source marks it unreachable.
@@ -2235,6 +2256,19 @@ bool Compiler::compileOp(Operation *op) {
     node->elementCell = elementCell;
     node->accCell = accCell;
     std::string expr = "(List.foldl (fun (" + accName + " : " + accType->lean + ") (" + elementName + " : " + elementType->lean + ") => " + next.expr + ") (" + init.expr + ") (" + sequence.expr + "))";
+    FoldSite site;
+    if (auto binderAttr = op->getAttrOfType<StringAttr>("binder"))
+      site.binder = binderAttr.getValue().str();
+    site.accName = accName;
+    site.elementName = elementName;
+    site.accType = accType->lean;
+    site.elementType = elementType->lean;
+    site.expr = expr;
+    site.initExpr = init.expr;
+    site.seqExpr = sequence.expr;
+    site.bodyExpr = next.expr;
+    site.loc = sourceLocOf(loc);
+    st.foldSites.push_back(std::move(site));
     env[op->getResult(0)] = makeTerm(st.typeOf(fold.getResult().getType(), loc), expr, "", node);
     return true;
   }
@@ -2303,6 +2337,75 @@ bool Compiler::compileOp(Operation *op) {
                                       sourceLocOf(loc)));
       return true;
     }
+  }
+
+  if (auto any = dyn_cast<AnyOp>(op)) {
+    Term sequence;
+    if (!termFor(any.getSequence(), &sequence))
+      return false;
+    // Any over a literally empty sequence is false: the body never runs, so it
+    // is not compiled and a branch on the result folds.
+    if (sequence.eval && sequence.eval->isClosed()) {
+      ConcreteValue items = sequence.eval->run();
+      if (items.defined && items.kind == ConcreteValue::Kind::Seq &&
+          items.elements.empty()) {
+        env[op->getResult(0)] = makeTerm(st.boolType(), "(false)", "",
+                                         std::make_shared<BoolNode>(false));
+        return true;
+      }
+    }
+    if (!any.getBody().hasOneBlock())
+      return fail(loc, "`vv.any` body with several blocks is not modelled");
+    Block &body = any.getBody().front();
+    if (body.getNumArguments() != 1)
+      return fail(loc, "`vv.any` body must take one element");
+    // The binder is named by nesting depth, not by a global counter, so two
+    // `vv.any` with the same body over the same sequence render identically and
+    // the complement test sees them as the same atom.
+    unsigned id = st.binderDepth;
+    struct DepthGuard {
+      unsigned &d;
+      explicit DepthGuard(unsigned &d) : d(d) { ++d; }
+      ~DepthGuard() { --d; }
+    } depthGuard(st.binderDepth);
+    std::string elementName = "vv_a_" + std::to_string(id);
+    auto elementCell = std::make_shared<ConcreteValue>();
+    LeanTypePtr elementType = st.typeOf(body.getArgument(0).getType(), loc);
+    env[body.getArgument(0)] = makeTerm(elementType, elementName, "",
+                                        std::make_shared<CellNode>(elementCell));
+    size_t obligationsBefore = st.obligations.size();
+    Term next;
+    bool yielded = false;
+    for (Operation &nested : body) {
+      if (auto yield = dyn_cast<YieldOp>(nested)) {
+        if (yield.getNumOperands() != 1)
+          return fail(nested.getLoc(), "`vv.yield` of several values is not modelled (expected one boolean)");
+        if (!termFor(yield.getOperand(0), &next))
+          return false;
+        yielded = true;
+        break;
+      }
+      if (nested.hasTrait<OpTrait::IsTerminator>())
+        return fail(nested.getLoc(), "nested terminator '" + opName(&nested) + "' in a `vv.any` body is not modelled");
+      if (skipped(&nested))
+        continue;
+      if (!compileOp(&nested))
+        return false;
+    }
+    if (!yielded)
+      return fail(loc, "`vv.any` body without `vv.yield`");
+    if (st.obligations.size() != obligationsBefore)
+      return fail(loc, "a definedness obligation inside a `vv.any` body is not modelled (it would depend on the element)");
+    auto node = std::make_shared<QuantifyNode>();
+    node->sequence = sequence.eval;
+    node->body = next.eval;
+    node->elementCell = elementCell;
+    node->isAll = false;
+    env[op->getResult(0)] = makeTerm(
+        st.boolType(),
+        "((" + sequence.expr + ").any (fun (" + elementName + " : " + elementType->lean + ") => " + next.expr + "))",
+        "", node);
+    return true;
   }
 
   if (auto quantify = dyn_cast<QuantifyOp>(op)) {
@@ -2507,6 +2610,21 @@ bool Compiler::compileOp(Operation *op) {
     if (!termFor(op->getOperand(0), &lhs) || !termFor(op->getOperand(1), &rhs))
       return false;
     if (isa<arith::XOrIOp>(op)) {
+      // `x xor true` is the complement of x and `x xor false` is x.  Compiling
+      // them that way gives the result the same proposition the branch edges
+      // use (`¬ (P)`), so an entry clause stated as a complement is recognised
+      // as the negation of the atom it complements.
+      auto constantOf = [](const Term &t) -> std::optional<bool> {
+        return t.eval ? t.eval->constantBool() : std::nullopt;
+      };
+      if (std::optional<bool> r = constantOf(rhs)) {
+        env[op->getResult(0)] = *r ? negate(lhs) : lhs;
+        return true;
+      }
+      if (std::optional<bool> l = constantOf(lhs)) {
+        env[op->getResult(0)] = *l ? negate(rhs) : rhs;
+        return true;
+      }
       auto eval = std::make_shared<XorNode>(lhs.eval, rhs.eval);
       env[op->getResult(0)] = makeTerm(
           st.boolType(),
@@ -3660,6 +3778,7 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         detail::propOf(condition);
   }
   if (found) {
+    model.claimProp = detail::propOf(model.state->claim);
     model.claimDef = "def " + model.claimName + " " + params + ": Prop := " +
                      detail::propOf(model.state->claim);
   } else {
@@ -3687,6 +3806,8 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
   model.state->intLiterals = state.intLiterals;
   model.state->stringLiterals = state.stringLiterals;
   model.recordDecls = state.recordDecls;
+  model.foldSites = state.foldSites;
+  model.inductionSite = model.inductionCandidate();
   model.gaps = state.gaps;
   model.ok = true;
 
@@ -3968,11 +4089,33 @@ std::string ClaimModel::renderProofFile(bool withObligationTheorems) const {
     }
   }
 
+  if (useInduction)
+    text += inductionTheoremsText();
   text += "-- claim: " + observationNote + "\n";
   text += "theorem " + claimTheoremName() + " : " +
           theoremStatement(/*includeObligationHyps=*/true) + " := by\n";
-  text += proofBattery(lemmas, introNamesFor(*this, /*includeObligations=*/true)) +
-          "\n";
+  if (useInduction && inductionSite >= 0) {
+    // Inductive route: the claim is its own invariant, abstracted over the
+    // fold result, and `vv_foldl_preserves` (proved once in the prelude)
+    // closes it from the base and step theorems.
+    const FoldSite &site = foldSites[inductionSite];
+    std::string args = argumentList();
+    std::string names = introNamesFor(*this, /*includeObligations=*/true);
+    std::string plain = introNamesFor(*this, /*includeObligations=*/false);
+    if (!names.empty())
+      text += "  intro " + names + "\n";
+    text += "  exact vv_foldl_preserves (fun (vv_r : " + site.accType + ") => " +
+            claimName + "_inv" + (args.empty() ? std::string() : " " + args) +
+            " vv_r) (fun (" + site.accName + " : " + site.accType + ") (" +
+            site.elementName + " : " + site.elementType + ") => (" +
+            site.bodyExpr + ")) (" + site.seqExpr + ") (" + site.initExpr +
+            ") (" + claimName + "_ind_base" +
+            (plain.empty() ? std::string() : " " + plain) + ") (" + claimName +
+            "_ind_step" + (plain.empty() ? std::string() : " " + plain) + ")\n";
+  } else {
+    text += proofBattery(lemmas, introNamesFor(*this, /*includeObligations=*/true)) +
+            "\n";
+  }
   text += "#print axioms " + claimTheoremName() + "\n\n";
 
   if (withObligationTheorems) {
@@ -3998,6 +4141,70 @@ std::string ClaimModel::renderProofFile(bool withObligationTheorems) const {
     text += applications + "\n";
     text += "#print axioms " + provedTheoremName() + "\n";
   }
+  return text;
+}
+
+static std::string replaceAllText(std::string text, const std::string &from,
+                                  const std::string &to) {
+  if (from.empty())
+    return text;
+  size_t position = 0;
+  while ((position = text.find(from, position)) != std::string::npos) {
+    text.replace(position, from.size(), to);
+    position += to.size();
+  }
+  return text;
+}
+
+int ClaimModel::inductionCandidate() const {
+  if (claimProp.empty())
+    return -1;
+  for (size_t index = 0; index < foldSites.size(); ++index)
+    if (!foldSites[index].expr.empty() &&
+        claimProp.find(foldSites[index].expr) != std::string::npos)
+      return (int)index;
+  return -1;
+}
+
+std::string ClaimModel::inductionTheoremsText() const {
+  if (inductionSite < 0)
+    return std::string();
+  const FoldSite &site = foldSites[inductionSite];
+  std::string args = argumentList();
+  std::string invName = claimName + "_inv";
+  auto invOf = [&](const std::string &value) {
+    return "(" + invName + (args.empty() ? std::string() : " " + args) + " " +
+           value + ")";
+  };
+  std::vector<std::string> lemmas = simpLemmas();
+  lemmas.push_back(invName);
+  // The hypotheses are the same as the claim theorem's, without obligations.
+  std::string prefix;
+  if (!params.empty())
+    prefix = "∀ " + paramBinders() + ", ";
+  for (const Param &parameter : params)
+    for (const std::string &bound : parameter.bounds)
+      prefix += bound + " → ";
+  for (const std::string &name : condNames)
+    prefix += "(" + name + " " + args + ") → ";
+  std::string intro = introNamesFor(*this, /*includeObligations=*/false);
+  std::string text;
+  text += "-- inductive route over the fold at " + site.loc.str() +
+          ": the invariant is the claim itself, abstracted over the fold result\n";
+  text += "def " + invName + " " + paramBinders() + "(vv_r : " + site.accType +
+          ") : Prop := " + replaceAllText(claimProp, site.expr, "vv_r") + "\n\n";
+  text += "theorem " + claimName + "_ind_base : " + prefix +
+          invOf("(" + site.initExpr + ")") + " := by\n";
+  text += proofBattery(lemmas, intro) + "\n";
+  text += "#print axioms " + claimName + "_ind_base\n\n";
+  text += "theorem " + claimName + "_ind_step : " + prefix + "∀ (" +
+          site.accName + " : " + site.accType + ") (" + site.elementName +
+          " : " + site.elementType + "), " + invOf(site.accName) + " → " +
+          invOf("(" + site.bodyExpr + ")") + " := by\n";
+  text += proofBattery(lemmas, intro + (intro.empty() ? std::string() : " ") +
+                                   site.accName + " " + site.elementName +
+                                   " hinv") + "\n";
+  text += "#print axioms " + claimName + "_ind_step\n\n";
   return text;
 }
 

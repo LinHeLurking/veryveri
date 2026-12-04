@@ -508,10 +508,15 @@ CASES_LIST = [
         "expect": {'kind': 'proved', 'level': 'proved'},
     },
     {
-        "name": 'seq-fold-symbolic-unknown',
-        "module": 'seq-fold-symbolic.mlir',
-        "task": task('weakest_symbolic#ensure1', 'seq.c', 13, 3, function='weakest_symbolic'),
-        "expect": {'kind': 'unknown', 'level': 'none', 'proof_present': False, 'obligations': [{'line': 13, 'column': 3}]},
+        "name": "seq-fold-symbolic-inductive",
+        "module": "seq-fold-symbolic.mlir",
+        "task": task("weakest_symbolic#ensure1", "seq.c", 13, 3,
+                     function="weakest_symbolic"),
+        "expect": {
+            "kind": "proved",
+            "level": "proved",
+            "premises_contain": ["inductive over d"],
+        },
     },
     {
         "name": 'gap-refuted-branch-proved',
@@ -781,6 +786,48 @@ CASES_LIST = [
         "task": task("record_claim#ensure1", "rec.c", 21, 3,
                      function="record_claim"),
         "expect": {"kind": "proved", "level": "proved"},
+    },
+    {
+        "name": 'any-empty-refuted-edge',
+        "module": 'any-empty.mlir',
+        "task": task('any_empty#ensure1', 'any.c', 18, 3, function='any_empty', entry_conditions=[]),
+        "expect": {'kind': 'proved', 'level': 'proved', 'paths': {'count': 0}},
+    },
+    {
+        "name": 'any-exit-edge-required',
+        "module": 'any-paths.mlir',
+        "task": task('any_exit#ensure1', 'any.c', 32, 3, function='any_exit', entry_conditions=['require@30']),
+        "expect": {'kind': 'proved', 'level': 'proved', 'premises_contain': ['require@30', '.any']},
+    },
+    {
+        "name": 'any-continue-complement-required',
+        "module": 'any-paths.mlir',
+        "task": task('any_continue#ensure1', 'any.c', 42, 3, function='any_continue', entry_conditions=['require@40']),
+        "expect": {'kind': 'proved', 'level': 'proved', 'premises_contain': ['require@40', '¬ (']},
+    },
+    {
+        "name": 'any-open-unknown-gap',
+        "module": 'any-paths.mlir',
+        "task": task('any_open#ensure1', 'any.c', 52, 3, function='any_open', entry_conditions=[]),
+        "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['native.risky']},
+    },
+    {
+        "name": 'fold-induct-proved',
+        "module": 'seq-fold-induct.mlir',
+        "task": task('weakest_induct#ensure1', 'ind.c', 13, 3, function='weakest_induct', entry_conditions=[]),
+        "expect": {'kind': 'proved', 'level': 'proved', 'premises_contain': ['inductive over d']},
+    },
+    {
+        "name": 'fold-not-inductive-unknown',
+        "module": 'seq-fold-induct.mlir',
+        "task": task('not_inductive#ensure1', 'ind.c', 38, 3, function='not_inductive', entry_conditions=[]),
+        "expect": {'kind': 'unknown', 'level': 'none', 'gaps_contain': ['not inductive for this fold'], 'proof_present': False},
+    },
+    {
+        "name": 'fold-wrong-claim-violated',
+        "module": 'seq-fold-induct.mlir',
+        "task": task('wrong_claim#ensure1', 'ind.c', 52, 3, function='wrong_claim', entry_conditions=[]),
+        "expect": {'kind': 'violated', 'level': 'none'},
     },
     {
         "name": "observation-not-found",

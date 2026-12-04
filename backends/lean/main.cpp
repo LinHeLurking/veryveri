@@ -902,6 +902,56 @@ int main(int argc, char **argv) {
     }
   }
 
+  // Inductive route over a fold: the claim, abstracted over the fold result, is
+  // the candidate invariant (a check, not a synthesis).  Only the kernel's
+  // acceptance of the whole file may give `proved`; a failed step theorem only
+  // leaves the claim open and never produces `violated`.
+  std::string inductionNote;
+  if (!claimAccepted && model->inductionSite >= 0 && !model->rejection &&
+      !model->guardConditions && !model->hasGaps()) {
+    model->useInduction = true;
+    const lean::FoldSite &site = model->foldSites[model->inductionSite];
+    std::string inductionName = "induction-" + baseName + ".lean";
+    std::string inductionText =
+        leanFileHeader(*task, modulePath) + prelude + "\n" +
+        model->renderProofFile(/*withObligationTheorems=*/true);
+    Expected<LeanRun> inductionRun = runWithBudget(inductionName, inductionText);
+    if (!inductionRun) {
+      consumeError(inductionRun.takeError());
+      inductionNote = "the inductive check could not run";
+    } else if (inductionRun->timedOut) {
+      inductionNote = "the kernel timed out on the inductive check";
+    } else {
+      const AxiomReport *indAxioms = inductionRun->axiomsOf(provedTheorem);
+      if (inductionRun->errors().empty() && indAxioms &&
+          axiomsAllowed(*indAxioms)) {
+        result.kind = ResultKind::Proved;
+        result.level = Level::Proved;
+        result.completion =
+            "the Lean 4 kernel accepted theorem " + provedTheorem +
+            " by induction over the fold at " + site.loc.str();
+        ProofFacts facts;
+        facts.theorem = provedTheorem;
+        facts.axioms = indAxioms->axioms;
+        facts.premises = premises;
+        facts.premises.push_back("inductive over " +
+                                 (site.binder.empty() ? site.accName
+                                                      : site.binder));
+        result.proof = std::move(facts);
+        result.scope += "; proved inductively over the fold at " +
+                        site.loc.str() + "; proved on the full declared input domain";
+        return finish(0);
+      }
+      for (const LeanMessage *message : inductionRun->errors()) {
+        inductionNote = message->text.substr(0, 160);
+        break;
+      }
+    }
+    if (inductionNote.empty())
+      inductionNote = "the step theorem was not accepted";
+    model->useInduction = false;
+  }
+
   if (provedAccepted && claimAccepted && failedObligations.empty()) {
     result.kind = ResultKind::Proved;
     result.level = Level::Proved;
@@ -1075,5 +1125,14 @@ int main(int argc, char **argv) {
       "predicate at the observation point", model->observation,
       "the generated theorem could not be proved" +
           (kernelMessage.empty() ? "" : ": " + kernelMessage)));
+  if (!inductionNote.empty() && model->inductionSite >= 0) {
+    const lean::FoldSite &site = model->foldSites[model->inductionSite];
+    std::string what = "the claim is not inductive for this fold";
+    result.obligations.push_back(makeObligation(
+        what, site.loc,
+        "the claim, abstracted over the fold result, was not accepted as an "
+        "invariant (" + inductionNote + ")"));
+    result.coverageGaps.push_back(what + " at " + site.loc.str());
+  }
   return finish(0);
 }

@@ -119,6 +119,18 @@ namespace detail {
 struct ModelState;
 } // namespace detail
 
+/// A `vv.fold` met while translating the claim: the text of the whole
+/// `List.foldl` expression (so the claim can be abstracted over its result) and
+/// the pieces the inductive route needs.
+struct FoldSite {
+  std::string binder;
+  std::string accName, elementName;
+  std::string accType, elementType;
+  std::string expr;      // the full `(List.foldl ...)` text as it occurs in claims
+  std::string initExpr, seqExpr, bodyExpr;
+  SourceLoc loc;
+};
+
 struct ClaimModel {
   bool ok = false;
   /// The observation is on a rejection exit (`vv.ensure {on = "reject"}`).
@@ -160,6 +172,18 @@ struct ClaimModel {
   std::vector<std::string> inlinedFunctions;
   /// Theorem hints that were not used, with the reason.
   std::vector<std::string> hintNotes;
+  /// The claim proposition (without the `def` header), the folds it passed
+  /// through, and the inductive route over one of them.  The route is only a
+  /// way of proving the claim theorem: the verdict still comes from the
+  /// composed theorem the kernel accepts.
+  std::string claimProp;
+  std::vector<FoldSite> foldSites;
+  bool useInduction = false;
+  int inductionSite = -1;
+  /// Index of the first fold whose result the claim mentions, or -1.
+  int inductionCandidate() const;
+  /// `inv` over the fold result, plus the `h0` and `hstep` theorems.
+  std::string inductionTheoremsText() const;
   std::string scope;
   std::vector<Param> params;
 

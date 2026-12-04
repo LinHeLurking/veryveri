@@ -35,3 +35,30 @@ theorem vvEdivEmdIdentity (x y : Int) :
 theorem vvEdivDefined (x y : Int) (h : y ≠ 0) :
     Int.ediv x y * y + Int.emod x y = x :=
   Int.ediv_mul_add_emod x y
+
+/-- Induction over a left fold, proved once.  A claim about the result of a fold
+    is established by an invariant `P` that holds initially and is preserved by
+    every step; the backend only ever instantiates `P` with the claim itself
+    (a check, not a synthesis). -/
+theorem vv_foldl_preserves {α β : Type} (P : β → Prop) (f : β → α → β)
+    (xs : List α) (init : β) (h0 : P init)
+    (hstep : ∀ acc x, P acc → P (f acc x)) : P (xs.foldl f init) := by
+  induction xs generalizing init with
+  | nil => simpa using h0
+  | cons x rest ih => exact ih (f init x) (hstep init x h0)
+
+/-- `vv.any` over an empty sequence is false. -/
+theorem vv_any_nil {α : Type} (p : α → Bool) : ([] : List α).any p = false := rfl
+
+theorem vv_any_singleton {α : Type} (p : α → Bool) (x : α) :
+    [x].any p = p x := by simp [List.any]
+
+theorem vv_any_append {α : Type} (p : α → Bool) (xs ys : List α) :
+    (xs ++ ys).any p = (xs.any p || ys.any p) := by simp [List.any_append]
+
+/-- No element satisfies the predicate exactly when `any` is false. -/
+theorem vv_any_eq_false_iff {α : Type} (p : α → Bool) (xs : List α) :
+    xs.any p = false ↔ ∀ x, x ∈ xs → p x = false := by
+  induction xs with
+  | nil => simp
+  | cons y rest ih => simp [List.any_cons, ih]
