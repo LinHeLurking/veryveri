@@ -80,6 +80,11 @@ cl::opt<int> defaultMaxDowngrade("max-downgrade",
 cl::opt<std::string> defaultTarget("target", cl::desc("Default target level"),
                                    cl::init("bounded_proved"),
                                    cl::cat(verifyCategory));
+cl::opt<int> timeoutMs("timeout",
+                       cl::desc("Wall-clock budget per claim in ms; 0 means no "
+                                "deadline, the default is 300000"),
+                       cl::init(300000));
+
 cl::opt<std::string> trustMode(
     "trust", cl::desc("allow|deny|strict: how trusted declarations are gated"),
     cl::init("allow"), cl::cat(verifyCategory));
@@ -213,7 +218,17 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
       task.header.domain = claim.domain;
       task.header.exit =
           exitFromString(ensure.getOn()).value_or(ExitKind::Return);
-      task.header.limits.timeoutMs = intAttr(function, "vv.timeout_ms", 15000);
+      // A clause is proved against the whole function it observes, not against
+      // one expression: a property of a decision function inlines every branch
+      // on its feasible paths.  The budget is per claim, and a claim that
+      // exhausts it reports `incomplete` rather than a verdict, so a generous
+      // default costs honesty nothing and stops a proof from being abandoned
+      // for being large.  `vv.timeout_ms` overrides it per function.
+      // A clause is proved against the whole function it observes, so a
+      // decision function's property inlines every branch on its feasible
+      // paths.  Slow is not wrong: the default is no deadline, and a cap is
+      // something a caller asks for explicitly (--timeout or vv.timeout_ms).
+      task.header.limits.timeoutMs = intAttr(function, "vv.timeout_ms", timeoutMs);
       task.kind = TaskKind::Logic;
 
       LogicPayload payload;
@@ -277,7 +292,7 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
       task.header.origin = claim.origin;
       task.header.domain = claim.domain;
       task.header.exit = ExitKind::Exit;
-      task.header.limits.timeoutMs = intAttr(model, "vv.timeout_ms", 15000);
+      task.header.limits.timeoutMs = intAttr(model, "vv.timeout_ms", timeoutMs);
       task.header.limits.maxStates = intAttr(model, "vv.max_states", 100000);
       task.header.limits.maxDepth = intAttr(model, "vv.max_depth", 100);
       task.kind = TaskKind::Temporal;

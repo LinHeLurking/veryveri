@@ -79,7 +79,7 @@ Expected<Task> readTask(StringRef path) {
   }
 
   if (const json::Object *limits = root->getObject("limits")) {
-    task.header.limits.timeoutMs = uintField(*limits, "timeout_ms", 15000);
+    task.header.limits.timeoutMs = uintField(*limits, "timeout_ms", 300000);
     task.header.limits.maxStates = uintField(*limits, "max_states", 100000);
     task.header.limits.maxDepth = uintField(*limits, "max_depth", 100);
   }

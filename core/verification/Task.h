@@ -59,7 +59,12 @@ llvm::StringRef toString(ExitKind kind);
 std::optional<ExitKind> exitFromString(llvm::StringRef text);
 
 struct ResourceLimits {
-  uint32_t timeoutMs = 15000;
+  /// Wall-clock budget for the whole task, in milliseconds.  A proof that takes
+  /// minutes is still a proof, so the budget is generous rather than tight; but
+  /// it is finite, because a run that never returns produces no report at all.
+  /// Exhausting it is reported as `incomplete` with the budget named - never as
+  /// a verdict on the claim.  `0` means no deadline, for a caller who asks.
+  uint32_t timeoutMs = 300000;
   uint32_t maxStates = 100000;
   uint32_t maxDepth = 100;
 };
