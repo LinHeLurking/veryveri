@@ -56,7 +56,7 @@ PY
 "$driver" "$work/module.mlir" --out "$work/report" \
   --logic-backend "$backend" --target proved || true
 
-python3 - "$work/report/report.json" "$work/frontend.log" <<'CHECK'
+python3 - "$work/report/report.json" "$work/frontend.log" "$work/module.mlir" <<'CHECK'
 import json, pathlib, sys
 
 report = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -88,10 +88,17 @@ for contract in claims[2:]:
     assert contract["coverage_gaps"] == [], contract
     assert not contract["obligations"], contract
 
-# Whatever the claims decide, the unmodelled loop must stay visible in the
-# frontend's own record.
-log = pathlib.Path(sys.argv[2]).read_text() if len(sys.argv) > 2 else ""
-assert "Evidence.cpp:78" in log, log[-400:]
+# The early-return loop over trusted scopes in `gate` is a search: it leaves on a
+# condition and carries nothing from one iteration to the next, so the frontend
+# lowers it to `vv.any` and the writes on its exit branch belong to the path
+# that takes it.  It is therefore no longer a gap, and a regression that turns it
+# back into one - or that drops the loop silently - fails here.
+log = pathlib.Path(sys.argv[2]).read_text()
+module = pathlib.Path(sys.argv[3]).read_text()
+assert "Evidence.cpp:78" not in log, log[-600:]
+gaps = [line for line in log.splitlines() if "gap:" in line]
+assert not gaps, gaps
+assert "vv.any" in module, "the trusted-scope search must be lowered, not dropped"
 
-print("bootstrap checks passed: ordering and both gate contracts proved; unmodelled loop still recorded")
+print("bootstrap checks passed: ordering and both gate contracts proved; the trusted-scope loop is lowered to vv.any with no gap")
 CHECK
