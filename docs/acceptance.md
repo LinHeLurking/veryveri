@@ -15,7 +15,7 @@
 | 一个性质经过四个分支 | `vv-branches`、`vv-callsites`、Lean `four-branch-*` | 每个分支一条 claim：能证的保留证明、失败分支各自给出内核检查过的反例、未知调用分支列出缺口 |
 | A→B→C 组合（补证后自动获证 / 被调出反例） | `vv-composition`、`vv-retry`、Lean `summary-*` | 摘要被接受后调用方由摘要判定（记 `used theorem`）；被调出反例时调用方不继承任何结论 |
 | 有界依赖只覆盖金额 0..100 | `vv-bounded-scope`、`vv-bounds` | 域外不继承（`unknown` 并说明范围），域内按降级预算判定 |
-| 自举：目标 `proved`、实际 `runtime_checked`、依赖间接 unsafe | `vv-bootstrap`、`vv-downgrade-trust`、`vv-dependencies`、`vv-declaration`、`vv-trust` | 三条自举 claim 全部 `proved`；预算 1 时目标 `proved` 只达 `runtime_checked` 被报不足、预算 2 才接受；声明本身无等级、风险路径指回其源码；策略拒绝未审计依赖 |
+| 自举：目标 `proved`、实际 `runtime_checked`、依赖间接 unsafe | `vv-bootstrap`、`vv-downgrade-trust`、`vv-dependencies`、`vv-declaration`、`vv-trust` | 自举只 include 头文件，前端经项目编译数据库跟进生产 TU；排序性质 `proved`，`gate` 的两条符号契约在真实控制流上声明，目前被 `Evidence.cpp:78` 未建模循环挡住（测试要求它们要么 `proved`、要么被该循环挡住）；预算 1 时目标 `proved` 只达 `runtime_checked` 被报不足、预算 2 才接受；声明本身无等级、风险路径指回其源码；策略拒绝未审计依赖 |
 | 账本初始余额为负 | `vv-tlc-acceptance`（`ledger_negative`） | 零步反例，轨迹只有初态，未执行任何操作 |
 | 初始余额 `(1, 0)`，检查余额总和 | `vv-tlc-acceptance`（`ledger`、`ledger_split`） | 两个原子操作时在扣款后出现中间反例；`transfer` 单步时在原子边界上守恒 |
 | 请求入队后 `finish` 持续就绪，执行后设置 `done` | `vv-tlc-acceptance`（`request`） | 固定弱公平下 `bounded_proved`，报告检查范围 |
