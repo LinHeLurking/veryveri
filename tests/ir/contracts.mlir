@@ -139,3 +139,16 @@ func.func private @transfer(%s: !vv.record<debit: !vv.int, credit: !vv.int>) -> 
 func.func private @read_balance(%s: !vv.record<debit: !vv.int, credit: !vv.int>) -> !vv.int
 
 func.func private @ids(%rows: !vv.seq<!vv.record<id: !vv.string>>) -> !vv.seq<!vv.int>
+
+// A search loop: the result is true as soon as one element satisfies the
+// predicate, and false on an empty sequence.  It carries no state between
+// iterations, so it needs no invariant.
+func.func @any_negative(%items: !vv.seq<!vv.int>) -> i1 {
+  %zero = vv.int.const 0
+  %found = vv.any %items {binder = "item"} : !vv.seq<!vv.int> {
+  ^bb0(%item: !vv.int):
+    %negative = vv.cmp %item, %zero {predicate = "slt"} : !vv.int, !vv.int
+    vv.yield %negative : i1
+  }
+  return %found : i1
+}

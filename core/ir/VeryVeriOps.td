@@ -216,6 +216,28 @@ def VeryVeri_FoldOp : VeryVeri_Op<"fold", [
   let hasVerifier = 1;
 }
 
+def VeryVeri_AnyOp : VeryVeri_Op<"any", [
+    RecursiveMemoryEffects, SingleBlockImplicitTerminator<"YieldOp">]> {
+  let summary = "Whether some element of a finite sequence satisfies a predicate";
+  let description = [{
+    The body runs once per element, in order, and yields a boolean; the result
+    is true as soon as one element yields true and false when none does, so it
+    is false on an empty sequence.  This is the meaning of a
+    `for element in sequence` loop that leaves early on a condition and carries
+    no state from one iteration to the next: whatever the source does on the
+    exit branch belongs to the path that takes it, not to the loop.  It is a
+    total operation on a finite sequence, so it needs no loop invariant: a
+    backend models it as `List.any`.  A loop that also updates something on a
+    path that continues is not a search and stays a gap.  `binder` names the
+    element in the source for diagnostics.
+  }];
+  let arguments = (ins AnyType:$sequence, StrAttr:$binder);
+  let results = (outs I1:$result);
+  let regions = (region SizedRegion<1>:$body);
+  let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Contract and observation points
 //===----------------------------------------------------------------------===//

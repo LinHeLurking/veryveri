@@ -38,3 +38,14 @@ func.func @fold_yields_the_accumulator(%items: !vv.seq<!vv.int>, %start: !vv.int
   }
   return %bad : !vv.int
 }
+
+// -----
+
+func.func @any_yields_a_boolean(%items: !vv.seq<!vv.int>) -> i1 {
+  // expected-error@+1 {{expects the body to yield one i1 saying whether the element satisfies the predicate}}
+  %bad = vv.any %items {binder = "item"} : !vv.seq<!vv.int> {
+  ^bb0(%item: !vv.int):
+    vv.yield %item : !vv.int
+  }
+  return %bad : i1
+}

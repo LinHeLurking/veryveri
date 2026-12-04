@@ -353,6 +353,66 @@ LogicalResult FoldOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// AnyOp
+//===----------------------------------------------------------------------===//
+
+ParseResult AnyOp::parse(OpAsmParser &parser, OperationState &result) {
+  OpAsmParser::UnresolvedOperand sequence;
+  Type sequenceType;
+  if (parser.parseOperand(sequence) ||
+      parser.parseOptionalAttrDict(result.attributes) ||
+      parser.parseColonType(sequenceType))
+    return failure();
+  if (parser.resolveOperand(sequence, sequenceType, result.operands))
+    return failure();
+
+  auto seq = dyn_cast<SeqType>(sequenceType);
+  if (!seq)
+    return parser.emitError(parser.getCurrentLocation())
+           << "expects a sequence to search, got " << sequenceType;
+  result.addTypes(parser.getBuilder().getI1Type());
+
+  OpAsmParser::Argument element;
+  element.type = seq.getElementType();
+  Region *body = result.addRegion();
+  if (parser.parseRegion(*body, {element}))
+    return failure();
+  return success();
+}
+
+void AnyOp::print(OpAsmPrinter &printer) {
+  printer << ' ' << getSequence();
+  printer.printOptionalAttrDict(getOperation()->getAttrs());
+  printer << " : " << getSequence().getType() << ' ';
+  printer.printRegion(getBody(), /*printEntryBlockArgs=*/true);
+}
+
+LogicalResult AnyOp::verify() {
+  auto sequence = dyn_cast<SeqType>(getSequence().getType());
+  if (!sequence)
+    return emitOpError() << "searches " << getSequence().getType()
+                         << ", expected a sequence";
+
+  Block &entry = getBody().front();
+  if (entry.getNumArguments() != 1)
+    return emitOpError()
+           << "expects the body to bind only the element, got "
+           << entry.getNumArguments() << " block arguments";
+  if (entry.getArgument(0).getType() != sequence.getElementType())
+    return emitOpError() << "binds the element as "
+                         << entry.getArgument(0).getType()
+                         << " but the sequence holds "
+                         << sequence.getElementType();
+
+  auto yield = dyn_cast<YieldOp>(entry.getTerminator());
+  if (!yield || yield.getValues().size() != 1 ||
+      !yield.getValues().front().getType().isInteger(1))
+    return emitOpError() << "expects the body to yield one i1 saying whether "
+                            "the element satisfies the predicate";
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // EnsureOp
 //===----------------------------------------------------------------------===//
 
