@@ -70,6 +70,7 @@ assert ids == [
     "a_counterexample_is_a_violation#ensure1",
     "a_checker_failure_is_never_a_verdict#ensure1",
     "the_effective_level_is_never_stronger_than_the_claim_s_own#ensure1",
+    "evidence_that_reaches_the_target_is_accepted#ensure1",
     "a_denied_declaration_is_a_violation#ensure1",
 ], ids
 
@@ -89,10 +90,11 @@ for decided in ("a_counterexample_is_a_violation#ensure1",
 # remaining property must be blocked by the same, named gap.  When that gap is
 # closed these assertions are flipped to proved; a different blocker fails here
 # so progress cannot be mistaken for regressions or the reverse.
-BLOCKED_ON = "container operation 'vv.len' is not modelled by the Lean backend"
+BLOCKED_ON = "operation 'vv.string.of_int' is not modelled by the Lean backend"
 for pending in ("acceptance_requires_the_evidence_to_reach_the_target#ensure1",
                 "a_refuted_or_unchecked_claim_is_never_accepted#ensure1",
                 "the_effective_level_is_never_stronger_than_the_claim_s_own#ensure1",
+                "evidence_that_reaches_the_target_is_accepted#ensure1",
                 "a_denied_declaration_is_a_violation#ensure1"):
     claim = by_id[pending]
     if claim["policy_result"] == "satisfied":
@@ -107,5 +109,5 @@ module = pathlib.Path(sys.argv[3]).read_text()
 assert "Evidence.cpp:78" not in log, log[-600:]
 assert "vv.any" in module, "the trusted-scope search must be lowered, not dropped"
 
-print("bootstrap checks passed: 2 of 6 gate properties proved, the other 4 blocked only by string length")
+print("bootstrap checks passed: 2 of 7 gate properties proved, the other 5 blocked by one unmodelled operation")
 CHECK

@@ -70,6 +70,23 @@ V_VERIFY_PROPERTY("the effective level is never stronger than the claim's own", 
   V_ENSURE(strengthRank(outcome.effective) <= strengthRank(input.own));
 }
 
+// S7. Completeness of rejection and acceptance: the gate accepts exactly when
+// the evidence, plus the budget, reaches the target - nothing is rejected for
+// a reason the report does not name.  This is the direction S1 does not give:
+// S1 says an acceptance is deserved, S7 says a deserved acceptance happens.
+V_VERIFY_PROPERTY("evidence that reaches the target is accepted", (GateInput input)) {
+  V_REQUIRE(!input.counterexample);
+  V_REQUIRE(!input.toolError);
+  V_REQUIRE(!input.unresolved);
+  V_REQUIRE(input.trust == TrustPolicy::Allow);
+  V_REQUIRE(input.trustedScopes.empty());
+  V_REQUIRE(strengthRank(input.target) <=
+            strengthRank(input.own) + input.maxDowngrade);
+  GateOutcome outcome = gate(input);
+  V_ENSURE(outcome.result == PolicyResult::Satisfied ||
+           outcome.result == PolicyResult::AcceptedWithDowngrade);
+}
+
 // S6. Trust is not strength: whatever a declaration claims, a policy that
 // denies it must produce a violation rather than an acceptance.
 V_VERIFY_PROPERTY("a denied declaration is a violation", (GateInput input)) {
