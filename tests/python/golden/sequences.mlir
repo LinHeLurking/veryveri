@@ -118,8 +118,9 @@ module {
 
   func.func @early_exit(%arg0: !vv.seq<!vv.int>) -> !vv.int {
     %0 = vv.int.const 0 loc("tests/python/fixtures/sequences/listops.py":48:11)
-    %1 = vv.unsupported {what = "for statement is not a fold: an early return leaves the loop"} : !vv.int loc("tests/python/fixtures/sequences/listops.py":51:13)
-    return %1 : !vv.int loc("tests/python/fixtures/sequences/listops.py":53:5)
+    %1 = vv.unsupported {what = "for statement is not a fold or a search: the continuing path writes 'acc'"} : !vv.int loc("tests/python/fixtures/sequences/listops.py":52:9)
+    %2 = vv.unsupported {what = "for statement is not a fold or a search: the continuing path writes 'acc'"} : !vv.int loc("tests/python/fixtures/sequences/listops.py":53:5)
+    return %2 : !vv.int loc("tests/python/fixtures/sequences/listops.py":53:5)
   } loc("tests/python/fixtures/sequences/listops.py":47:1)
 
   func.func @two_carried(%arg0: !vv.seq<!vv.int>) -> !vv.int {

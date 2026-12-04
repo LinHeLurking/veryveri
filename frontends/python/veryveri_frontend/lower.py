@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from . import contract as contract_module
-from . import exceptions, folds, ir, sequences, symbols
+from . import exceptions, folds, ir, searches, sequences, symbols
 from .emitter import FunctionEmitter
 
 
@@ -122,7 +122,12 @@ def collect_dsl(module) -> DSLBindings:
     return DSLBindings(frozenset(modules), tuple(functions))
 
 
-class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowering):
+class Lowerer(
+    searches.SearchLowering,
+    exceptions.TryLowering,
+    sequences.SequenceLowering,
+    folds.FoldLowering,
+):
     """Lowers one function body into a ``FunctionEmitter``."""
 
     def __init__(
@@ -176,6 +181,9 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
         self._branch_return = False
         self._unsound_flow = False
         self._init_sequences()
+        # Set when a loop with an early return was not modelled: what the
+        # function returns afterwards is unknown, not the fall-through value.
+        self._poisoned_return = None
         #: Pure expressions memoised by their SSA-normalised form.  Guard
         #: analysis compares clauses by value identity, so writing the same
         #: condition twice must reuse the same SSA value instead of a
@@ -527,6 +535,8 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
                 "type",
                 source=value,
             )
+        if self._poisoned_return is not None:
+            value = self._poisoned_value(value, loc)
         if self.contract is not None:
             # `result` is the value the clause talks about; binding it here is
             # what lets an exit guard and the clause share one SSA value.
@@ -1450,6 +1460,10 @@ class Lowerer(exceptions.TryLowering, sequences.SequenceLowering, folds.FoldLowe
                 ir.BOOL,
             )
         element_type = iterable.type.element_type or ir.UNKNOWN
+        if kind == "any" and iterable.type.kind == "seq":
+            return self._any_generator(
+                generators, element, index, comprehension, iterable, element_type, loc
+            )
         result = self.emitter.fresh()
         header = (
             f"{result} = vv.quantify {iterable.ssa} {{kind = {ir.mlir_string(kind)}, "
@@ -1769,6 +1783,7 @@ def _tail_return_value(statements: list[ast.stmt]) -> ast.expr | None:
     effect or a statement before the checks is left alone and stays the
     explicit gap it is today.
     """
+    statements = searches.inline_local_writes(statements)
     if not statements:
         return None
     first, rest = statements[0], statements[1:]
@@ -1804,7 +1819,7 @@ def _merge_tail_returns(body: list[ast.stmt]) -> list[ast.stmt]:
     ends in a bare `return`, the body is one returning expression; the rewrite
     preserves the order in which the conditions are evaluated.
     """
-    merged = _tail_return_value(body)
+    merged = _tail_return_value(searches.rewrite_search_loops(body))
     if merged is None:
         return list(body)
     return [ast.copy_location(ast.Return(value=merged), body[-1])]

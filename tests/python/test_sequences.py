@@ -133,9 +133,9 @@ def test_append_to_a_parameter_is_an_aliasing_gap():
 
 def test_loop_with_an_early_return_is_a_gap_and_says_so():
     extraction = _extract()
-    gap = _gap(extraction, "early_exit", "for statement is not a fold")
-    assert "an early return leaves the loop" in gap.what
-    assert gap.loc.line == 51
+    gap = _gap(extraction, "early_exit", "for statement is not a fold or a search")
+    assert "the continuing path writes 'acc'" in gap.what
+    assert gap.loc.line == 52
 
 
 def test_loop_carrying_two_variables_is_a_gap_and_says_so():
@@ -192,7 +192,7 @@ def test_unmodelled_loops_and_aliasing_stay_unknown_with_their_gaps():
     claims = _claims()
     expected = {
         "append_param_spec#ensure1": "append to parameter 'xs': Python lists alias",
-        "early_exit_spec#ensure1": "an early return leaves the loop",
+        "early_exit_spec#ensure1": "the continuing path writes 'acc'",
         "two_carried_spec#ensure1": "carries 2 variables (acc, count)",
     }
     for claim_id, reason in expected.items():

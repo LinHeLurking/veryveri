@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 
 from . import ir
+from .searches import classify
 from .sequences import _value
 
 _STOPS = {
@@ -108,12 +109,31 @@ class FoldLowering:
     def _for_statement(self, node) -> None:
         display = self.module.display
         loc = ir.loc_of(display, node)
-        assigned, blocker = analyse_loop(node)
-        if blocker is None:
-            blocker = self._carried_blocker(node, assigned)
+        verdict = classify(node)
+        prefix = "for statement is not a fold"
+        assigned = []
+        if verdict[0] == "blocked":
+            blocker = (verdict[1], verdict[2])
+            prefix += " or a search"
+        elif verdict[0] == "search":
+            # The exit could not be merged with the code after the loop, so the
+            # search has no else edge to continue on.
+            blocker = (
+                "the exit path cannot be placed: a search needs every path after the loop to return a value",
+                node,
+            )
+            prefix += " or a search"
+        else:
+            assigned, blocker = analyse_loop(node)
+            if blocker is None:
+                blocker = self._carried_blocker(node, assigned)
         if blocker is not None:
             reason, where = blocker
-            what = f"for statement is not a fold: {reason}"
+            what = f"{prefix}: {reason}"
+            if verdict[0] != "none":
+                # The loop may have returned already, so the value the function
+                # returns afterwards is unknown rather than the fall-through one.
+                self._poisoned_return = what
             where_loc = ir.loc_of(display, where)
             # The loop body was not modelled, so every value it would have
             # carried is unknown afterwards.  Keeping the pre-loop value would
