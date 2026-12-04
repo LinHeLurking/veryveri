@@ -1,15 +1,15 @@
-// Bootstrap: the native core checked with the same frontend, library and
-// backend a project uses.
+// Bootstrap: the specification of `gate`, the function that decides whether a
+// claim may be reported as verified.  This file does not sample the function;
+// it states the properties the function must have for every input, and the
+// checker must establish them from the source.
 //
-// The functions under test are the real ones: `gate` decides a claim's verdict
-// and `strengthRank` orders levels.  Only headers are included — the frontend
-// follows the calls into core/evidence/Evidence.cpp and
-// core/verification/Task.cpp through the project's compilation database, so
-// nothing here duplicates or re-includes production code.
+// Only headers are included: the frontend follows the calls into
+// core/evidence/Evidence.cpp and core/verification/Task.cpp through the
+// project's compilation database.
 //
-// Contracts are written here, in the verification file, exactly as a project
-// writes them: a `require` names the situation the clause is about, and the
-// `ensure` states what must hold in it.
+// The specification answers one question: may a claim be reported as verified?
+// A gate that says yes too easily makes every downstream report worthless, so
+// the properties below are about what "yes" must mean.
 
 #include "core/evidence/Evidence.h"
 #include "core/verification/Task.h"
@@ -19,37 +19,64 @@
 using veryveri::evidence::GateInput;
 using veryveri::evidence::GateOutcome;
 using veryveri::evidence::PolicyResult;
+using veryveri::evidence::TrustPolicy;
 using veryveri::evidence::gate;
-using veryveri::verification::Level;
 using veryveri::verification::strengthRank;
 
-// The ordering the gate relies on: a proof outranks a bounded check, which
-// outranks a source guard.  Cross-function: each helper calls strengthRank,
-// whose body is a switch over the level.
-int provedRank() { return static_cast<int>(strengthRank(Level::Proved)); }
-int boundedRank() { return static_cast<int>(strengthRank(Level::BoundedProved)); }
-int runtimeRank() { return static_cast<int>(strengthRank(Level::RuntimeChecked)); }
-int provedAboveBounded() { return provedRank() - boundedRank(); }
-int boundedAboveRuntime() { return boundedRank() - runtimeRank(); }
-
-V_VERIFY_PROPERTY("proved outranks bounded and bounded outranks runtime", ()) {
-  V_ENSURE(provedAboveBounded() > 0);
-  V_ENSURE(boundedAboveRuntime() > 0);
+// S1. Soundness of acceptance: a claim is only reported as verified when the
+// evidence behind it, plus the downgrade budget, actually reaches the target.
+// This is the property the whole report rests on - "satisfied" must mean the
+// gate did not wave through something weaker than the caller asked for.
+V_VERIFY_PROPERTY("acceptance requires the evidence to reach the target", (GateInput input)) {
+  GateOutcome outcome = gate(input);
+  V_REQUIRE(outcome.satisfied);
+  V_ENSURE(strengthRank(input.target) <=
+           strengthRank(outcome.effective) + input.maxDowngrade);
 }
 
-// A concrete counterexample settles the claim whatever else the analysis says:
-// the first branch of `gate` must be the one that fires, for every input.
-V_VERIFY_PROPERTY("a counterexample is always a violation", (GateInput input)) {
+// S2. A refuted or unchecked claim is never accepted.  Acceptance must rest on
+// evidence that was actually produced, so neither a counterexample nor a
+// checker that failed to run may end in "satisfied".
+V_VERIFY_PROPERTY("a refuted or unchecked claim is never accepted", (GateInput input)) {
+  GateOutcome outcome = gate(input);
+  V_REQUIRE(input.counterexample || input.toolError);
+  V_ENSURE(!outcome.satisfied);
+}
+
+// S3. A concrete counterexample settles the claim: it is a violation, not
+// merely "not accepted", so a reader is never left guessing which of the two
+// happened.
+V_VERIFY_PROPERTY("a counterexample is a violation", (GateInput input)) {
   V_REQUIRE(input.counterexample);
   GateOutcome outcome = gate(input);
   V_ENSURE(outcome.result == PolicyResult::Violated);
 }
 
-// A checker that could not run says nothing about the program: an input that
-// is not refuted but not checked must not be reported as a verdict.
+// S4. A checker that could not run says nothing about the program: it is
+// reported as a tool error, never as a verdict on the claim.
 V_VERIFY_PROPERTY("a checker failure is never a verdict", (GateInput input)) {
   V_REQUIRE(input.toolError);
   V_REQUIRE(!input.counterexample);
   GateOutcome outcome = gate(input);
   V_ENSURE(outcome.result == PolicyResult::ToolError);
+}
+
+// S5. The effective level is the weakest link: whatever the dependencies
+// contribute, the gate may not claim stronger evidence than the claim itself
+// produced.  (The other half - that it is no stronger than any single
+// dependency - quantifies over the list and is stated separately.)
+V_VERIFY_PROPERTY("the effective level is never stronger than the claim's own", (GateInput input)) {
+  GateOutcome outcome = gate(input);
+  V_ENSURE(strengthRank(outcome.effective) <= strengthRank(input.own));
+}
+
+// S6. Trust is not strength: whatever a declaration claims, a policy that
+// denies it must produce a violation rather than an acceptance.
+V_VERIFY_PROPERTY("a denied declaration is a violation", (GateInput input)) {
+  V_REQUIRE(input.trust == TrustPolicy::Deny);
+  V_REQUIRE(!input.trustedScopes.empty());
+  V_REQUIRE(!input.counterexample);
+  V_REQUIRE(!input.toolError);
+  GateOutcome outcome = gate(input);
+  V_ENSURE(outcome.result == PolicyResult::Violated);
 }

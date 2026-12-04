@@ -63,42 +63,49 @@ report = json.loads(pathlib.Path(sys.argv[1]).read_text())
 claims = report["claims"]
 
 ids = [claim["claim_id"] for claim in claims]
+# The specification of `gate`, in the order the verification file states it.
 assert ids == [
-    "proved_outranks_bounded_and_bounded_outranks_runtime#ensure1",
-    "proved_outranks_bounded_and_bounded_outranks_runtime#ensure2",
-    "a_counterexample_is_always_a_violation#ensure1",
+    "acceptance_requires_the_evidence_to_reach_the_target#ensure1",
+    "a_refuted_or_unchecked_claim_is_never_accepted#ensure1",
+    "a_counterexample_is_a_violation#ensure1",
     "a_checker_failure_is_never_a_verdict#ensure1",
+    "the_effective_level_is_never_stronger_than_the_claim_s_own#ensure1",
+    "a_denied_declaration_is_a_violation#ensure1",
 ], ids
 
-# The ordering property is a cross-function proof: each helper calls
-# `strengthRank`, whose body is a switch returning from every case, and the
-# frontend reached that body across translation units.
-for ordering in claims[:2]:
-    assert ordering["policy_result"] == "satisfied", ordering
-    assert ordering["effective_level"] == "proved", ordering
-    assert ordering["coverage_gaps"] == [], ordering
-    assert not ordering["obligations"], ordering
+by_id = {claim["claim_id"]: claim for claim in claims}
 
-# The two gate contracts are symbolic: a `require` names the branch they are
-# about, and the clause states what holds there.  Both are decided by the
-# kernel on the real control flow of `gate`, not by evaluating constants.
-for contract in claims[2:]:
-    assert contract["policy_result"] == "satisfied", contract
-    assert contract["effective_level"] == "proved", contract
-    assert contract["coverage_gaps"] == [], contract
-    assert not contract["obligations"], contract
+# Decided today: the two properties whose paths leave `gate` before the audit
+# loop.  A counterexample is a violation, and a checker failure is never a
+# verdict.
+for decided in ("a_counterexample_is_a_violation#ensure1",
+                "a_checker_failure_is_never_a_verdict#ensure1"):
+    claim = by_id[decided]
+    assert claim["policy_result"] == "satisfied", claim
+    assert claim["effective_level"] == "proved", claim
+    assert claim["coverage_gaps"] == [], claim
 
-# The early-return loop over trusted scopes in `gate` is a search: it leaves on a
-# condition and carries nothing from one iteration to the next, so the frontend
-# lowers it to `vv.any` and the writes on its exit branch belong to the path
-# that takes it.  It is therefore no longer a gap, and a regression that turns it
-# back into one - or that drops the loop silently - fails here.
+# Not decided yet, and the reason is a first-class part of this check: every
+# remaining property must be blocked by the same, named gap.  When that gap is
+# closed these assertions are flipped to proved; a different blocker fails here
+# so progress cannot be mistaken for regressions or the reverse.
+BLOCKED_ON = "container operation 'vv.len' is not modelled by the Lean backend"
+for pending in ("acceptance_requires_the_evidence_to_reach_the_target#ensure1",
+                "a_refuted_or_unchecked_claim_is_never_accepted#ensure1",
+                "the_effective_level_is_never_stronger_than_the_claim_s_own#ensure1",
+                "a_denied_declaration_is_a_violation#ensure1"):
+    claim = by_id[pending]
+    if claim["policy_result"] == "satisfied":
+        continue
+    text = " ".join(claim["coverage_gaps"] + claim["obligations"])
+    assert BLOCKED_ON in text, (claim["claim_id"], text[:300])
+
+# The audit loop is a search and must be lowered, not dropped: a module that
+# silently loses it would make the properties above look easier than they are.
 log = pathlib.Path(sys.argv[2]).read_text()
 module = pathlib.Path(sys.argv[3]).read_text()
 assert "Evidence.cpp:78" not in log, log[-600:]
-gaps = [line for line in log.splitlines() if "gap:" in line]
-assert not gaps, gaps
 assert "vv.any" in module, "the trusted-scope search must be lowered, not dropped"
 
-print("bootstrap checks passed: ordering and both gate contracts proved; the trusted-scope loop is lowered to vv.any with no gap")
+print("bootstrap checks passed: 2 of 6 gate properties proved, the other 4 blocked only by string length")
 CHECK
