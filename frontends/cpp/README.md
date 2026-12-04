@@ -130,6 +130,7 @@ covers the contract, not the analysis.
 | a struct/class of supported fields, no bases | `!vv.record<...>` (a value: writing a field rebuilds the record) |
 | `std::vector<T>` (T modelled) | `!vv.seq<T>` — `.empty()`/`.size()` → `vv.len`, `.push_back`/`.emplace_back` → `vv.seq.append` + rebind |
 | `for (T x : seq)` with one carried value and no early exit | `vv.fold` (the body is the fold region; branches inside become `scf.if` yielding the accumulator) |
+| `for (T x : seq) { if (P(x)) { <effects>; return R; } }` (search loop) | `%found = vv.any %seq {binder} { P }` then `cf.cond_br %found`: the exit statements (writes and the `return`) are on the found edge only, and the path that finds nothing continues after the loop unchanged |
 | `T x;` on a record type | built from its default member initialisers (vector → `vv.seq.empty`, string → `""`), then from the fields assigned; a field read before either is a gap |
 | `const T &` / `T &&` parameter of a modelled type | passed as the value (the callee cannot write through it); a non-const `T &` stays a gap |
 | `bool` in an arithmetic/comparison context | `arith.select` onto `!vv.int` (C++ promotes `bool` to `int`) |
@@ -182,7 +183,10 @@ $ ctest -R vv-cpp --output-on-failure
   modelled but only as a value, so a vector reachable through a reference or
   pointer is a gap for `push_back`.
 * A range-based `for` becomes a fold only when it carries one value and never
-  leaves early; a loop with `break`/`continue`/`return`/a mutable member call is
+  leaves early, and a search loop (`vv.any`) only when its continuing path writes
+  nothing, its exit condition is pure, and its exit branch does not use the loop
+  element; every other shape is a located gap whose reason says which of those
+  it is (a write on the continuing path is named with its location); a loop with `break`/`continue`/`return`/a mutable member call is
   a located gap (`gate()`'s `trustedScopes` loop with its early `return`).
 * String *formatting* (`printf`-style, `ostream <<`, `std::format`) is a located
   gap; concatenation, `std::to_string` and views are modelled as values.

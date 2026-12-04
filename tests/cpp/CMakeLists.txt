@@ -83,7 +83,7 @@ if(NOT TARGET veryveri-cpp-tests)
   add_custom_target(veryveri-cpp-tests)
 endif()
 
-foreach(case withdraw composition unsupported overflow contracts switch separate guards reject sequences strings shortcircuit reject-state fallback)
+foreach(case withdraw composition unsupported overflow contracts switch separate guards reject sequences strings shortcircuit reject-state loops fallback)
   add_test(NAME vv-cpp-${case}
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/checks.py" ${case}
       --cc $<TARGET_FILE:veryveri-cc>

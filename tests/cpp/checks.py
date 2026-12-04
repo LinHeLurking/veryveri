@@ -780,10 +780,11 @@ def check_sequences(frontend) -> list[str]:
     # the source has it.
     early = function_body(module, 'first_negative')
     require_in('vv.unsupported', early, 'the gap for the early-return loop')
-    require_in('not a fold', early, 'the reason')
-    require_in('can return early', early, 'the specific reason')
+    require_in('not a search', early, 'the reason')
+    require_in('uses the loop element', early, 'the specific reason: the exit returns the element')
+    require('vv.any' not in early, 'a loop returning its element must not become vv.any')
     require_in('sequences.cpp":46:3', early, 'the gap location')
-    require_in('not a fold', stderr, 'the gap on stderr')
+    require_in('not a search', stderr, 'the gap on stderr')
 
     require_locations(module)
     frontend.opt_module(frontend.last_module_path)
@@ -969,6 +970,53 @@ def check_reject_state(frontend) -> list[str]:
     return notes
 
 
+def check_loops(frontend) -> list[str]:
+    notes: list[str] = []
+    module, stderr = frontend.compile('loops/loops.cpp')
+
+    # Shape A: a search loop is vv.any followed by a branch; the writes and the
+    # return belong to the found edge only.
+    search = function_body(module, 'first_bad')
+    require_in('vv.any', search, 'the search loop as vv.any')
+    require_in('binder = "level"', search, 'the binder naming the element')
+    require('vv.unsupported' not in search, 'the search loop became a gap')
+    any_at = search.index('vv.any')
+    require('cf.cond_br' in search[any_at:], 'no branch on the search result')
+    branch_at = search.index('cf.cond_br', any_at)
+    require(search.count('vv.seq.append') == 1,
+            'expected the exit-branch push_back exactly once')
+    require(search.index('vv.seq.append') > branch_at,
+            'the exit-branch write must sit after the branch, on the found path')
+    require('arith.constant true' in search[any_at:branch_at],
+            'the || in the predicate must yield true in its then-region')
+    region = search[any_at:branch_at]
+    require_in('predicate = "slt"', region, 'the predicate compares the element (level < 0)')
+    require_in('predicate = "sgt"', region, 'the predicate compares the element (level > 100)')
+    require_in('vv.yield', region, 'the predicate is yielded per element')
+
+    # A loop whose continuing path writes is a located gap naming the write.
+    counting = function_body(module, 'count_until_bad')
+    require_in('vv.unsupported', counting, 'the gap for the writing loop')
+    require_in('not a search', counting, 'the reason names the shape')
+    require_in('continuing path writes', counting, 'the reason names the path')
+    require_in('seen = seen + 1', counting, 'the reason names the write')
+    require_in('loops.cpp":32:3', counting, 'the gap is located at the loop')
+    require('vv.any' not in counting, 'a writing loop must not become vv.any')
+    require_in('loops.cpp:33', stderr, 'the gap on stderr names the write location')
+
+    # Shape B is untouched.
+    weakest = function_body(module, 'weakest')
+    require_in('vv.fold', weakest, 'the single-value loop is still a fold')
+    require('vv.any' not in weakest, 'a fold must not become vv.any')
+
+    require(module.count('vv.unsupported') == 1,
+            'expected exactly one gap in the loops fixture: ' + stderr)
+    require_locations(module)
+    frontend.opt_module(frontend.last_module_path)
+    notes.append('search loop is vv.any + branch, writing loop is a gap at 32:3 naming seen = seen + 1')
+    return notes
+
+
 CHECKS = {
     "withdraw": check_withdraw,
     "reject": check_reject,
@@ -976,6 +1024,7 @@ CHECKS = {
     "strings": check_strings,
     "shortcircuit": check_shortcircuit,
     "reject-state": check_reject_state,
+    "loops": check_loops,
     "switch": check_switch,
     "separate": check_separate,
     "guards": check_guards,

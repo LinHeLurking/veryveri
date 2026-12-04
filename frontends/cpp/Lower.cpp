@@ -129,7 +129,9 @@ public:
   }
   bool VisitBreakStmt(BreakStmt *) { return reject("the body has a `break`"); }
   bool VisitContinueStmt(ContinueStmt *) { return reject("the body has a `continue`"); }
-  bool VisitReturnStmt(ReturnStmt *) { return reject("the body can return early"); }
+  bool VisitReturnStmt(ReturnStmt *) {
+    return reject("the body can return early and is not a search loop (the exit `if` must be the only statement, without an `else`)");
+  }
   bool VisitGotoStmt(GotoStmt *) { return reject("the body has a `goto`"); }
   bool VisitCXXThrowExpr(CXXThrowExpr *) { return reject("the body can throw"); }
   bool VisitSwitchStmt(SwitchStmt *) { return reject("the body has a `switch`"); }
@@ -157,6 +159,56 @@ public:
       return reject("the body assigns through an overloaded operator");
     return true;
   }
+};
+
+/// Finds the first thing in a statement that may modify an object: what a
+/// search loop must not do on a path that continues to the next iteration.
+class EffectScan : public RecursiveASTVisitor<EffectScan> {
+public:
+  Stmt *write = nullptr;
+  std::string what;
+
+  bool found(Stmt *node, const char *reason) {
+    if (!write) {
+      write = node;
+      what = reason;
+    }
+    return true;
+  }
+  bool VisitBinaryOperator(BinaryOperator *e) {
+    return e->isAssignmentOp() ? found(e, "assignment") : true;
+  }
+  bool VisitUnaryOperator(UnaryOperator *e) {
+    return e->isIncrementDecrementOp() ? found(e, "increment or decrement") : true;
+  }
+  bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr *e) {
+    return e->isAssignmentOp() ? found(e, "assignment operator") : true;
+  }
+  bool VisitCXXMemberCallExpr(CXXMemberCallExpr *e) {
+    const CXXMethodDecl *method = e->getMethodDecl();
+    return (!method || !method->isConst()) ? found(e, "non-const member call") : true;
+  }
+  bool VisitCXXNewExpr(CXXNewExpr *e) { return found(e, "allocation"); }
+  bool VisitCXXDeleteExpr(CXXDeleteExpr *e) { return found(e, "deallocation"); }
+  bool VisitCXXThrowExpr(CXXThrowExpr *e) { return found(e, "throw"); }
+  bool VisitLambdaExpr(LambdaExpr *e) { return found(e, "lambda"); }
+};
+
+/// What the exit branch of a search loop does with the loop element and with
+/// control flow: a search finds *whether* an element matches, not which one.
+class ExitUse : public RecursiveASTVisitor<ExitUse> {
+public:
+  const VarDecl *element = nullptr;
+  bool usesElement = false;
+  bool leaves = false;
+  bool VisitDeclRefExpr(DeclRefExpr *reference) {
+    if (reference->getDecl() == element)
+      usesElement = true;
+    return true;
+  }
+  bool VisitBreakStmt(BreakStmt *) { leaves = true; return true; }
+  bool VisitContinueStmt(ContinueStmt *) { leaves = true; return true; }
+  bool VisitGotoStmt(GotoStmt *) { leaves = true; return true; }
 };
 
 /// Peels the casts a macro or an implicit conversion wraps around the
@@ -647,6 +699,11 @@ private:
   /// A range-based `for` that carries one value and never leaves early is a
   /// `vv.fold`; any other shape is a located gap.
   void lowerRangeFor(CXXForRangeStmt *loop);
+  /// Shape A: `for (T x : seq) { if (P(x)) { ...; return R; } }` is a `vv.any`
+  /// followed by a branch.  Returns true when it handled the loop (either as a
+  /// search or as a located gap that says why it is not one).
+  bool lowerSearchLoop(CXXForRangeStmt *loop, const VarDecl *element,
+                       QualType declared);
   /// `if` inside a fold body: a region cannot hold branches between blocks, so
   /// the branch is an `scf.if` yielding the carried value.
   void lowerStructuredIf(IfStmt *branch);
@@ -1428,6 +1485,132 @@ void Lowerer::lowerStructuredIf(IfStmt *branch) {
     bind(merged[0], Value{result, lookup(merged[0]).type});
 }
 
+bool Lowerer::lowerSearchLoop(CXXForRangeStmt *loop, const VarDecl *element,
+                              QualType declared) {
+  Loc loc = locOfStmt(loop);
+  std::vector<Stmt *> items;
+  if (auto *compound = dyn_cast<CompoundStmt>(loop->getBody()))
+    for (Stmt *child : compound->body())
+      items.push_back(child);
+  else
+    items.push_back(loop->getBody());
+
+  auto endsInReturn = [](Stmt *branch) -> bool {
+    Stmt *last = branch;
+    if (auto *compound = dyn_cast_or_null<CompoundStmt>(branch)) {
+      if (compound->body_empty())
+        return false;
+      last = compound->body_back();
+    }
+    return isa_and_nonnull<ReturnStmt>(last);
+  };
+  IfStmt *exitIf = nullptr;
+  unsigned exits = 0;
+  std::vector<Stmt *> others;
+  for (Stmt *item : items) {
+    if (isa<NullStmt>(item))
+      continue;
+    auto *branch = dyn_cast<IfStmt>(item);
+    if (branch && branch->getThen() && endsInReturn(branch->getThen())) {
+      ++exits;
+      if (!exitIf)
+        exitIf = branch;
+      continue;
+    }
+    others.push_back(item);
+  }
+  // No exit branch: not a search, the fold lowering decides what it is.
+  if (!exitIf)
+    return false;
+
+  auto notASearch = [&](const std::string &why) -> bool {
+    lowerUnsupported(loop, "range-based `for` loop that leaves early and is not a search: " + why);
+    return true;
+  };
+  auto describeWrite = [&](const EffectScan &scan) -> std::string {
+    return "`" + sourceTextOf(scan.write->getSourceRange()) + "` (" + scan.what +
+           " at " + locOfStmt(scan.write).shortText() + ")";
+  };
+
+  if (exits > 1)
+    return notASearch("it has several exit branches");
+  if (exitIf->getElse())
+    return notASearch("the exit `if` has an `else`, which runs on a path that continues the loop");
+  if (exitIf->getInit() || exitIf->getConditionVariable())
+    return notASearch("the exit `if` has an initialiser or condition variable");
+  {
+    EffectScan scan;
+    for (Stmt *other : others)
+      scan.TraverseStmt(other);
+    if (scan.write)
+      return notASearch("the continuing path writes " + describeWrite(scan));
+  }
+  {
+    EffectScan scan;
+    scan.TraverseStmt(exitIf->getCond());
+    if (scan.write)
+      return notASearch("the exit condition has an effect: " + describeWrite(scan));
+  }
+  if (!others.empty())
+    return notASearch("the body computes values before the exit test, which a search does not carry between iterations");
+  ExitUse uses;
+  uses.element = element;
+  uses.TraverseStmt(exitIf->getThen());
+  if (uses.leaves)
+    return notASearch("the exit branch leaves the loop with `break`, `continue` or `goto` instead of returning");
+  if (uses.usesElement)
+    return notASearch("the exit branch uses the loop element `" + element->getNameAsString() + "`, which a search does not bind to a witness");
+  if (structuredDepth_ > 0)
+    return notASearch("it sits inside a fold body, where the exit cannot branch");
+
+  materialiseAll(loc);
+  Value sequence = expression(loop->getRangeInit());
+  if (!sequence.valid() || !sequence.type.isSeq() || !sequence.type.element)
+    return notASearch("the range is not a tracked sequence");
+  VVType elementType =
+      types_.map(declared.getNonReferenceType().getUnqualifiedType()).type;
+  if (elementType.text != sequence.type.element->text)
+    return notASearch("the loop variable type does not match the sequence element");
+
+  // The predicate runs once per element inside the region; nothing else of the
+  // body belongs to it.
+  const llvm::DenseMap<const VarDecl *, Value> entry = env_;
+  std::string found = emitter_->openValueRegion(
+      "vv.any " + sequence.ssa + " {binder = " + mlirString(element->getName()) +
+      "} : " + sequence.type.text);
+  std::string elementName = emitter_->fresh();
+  emitter_->op("^bb0(" + elementName + ": " + elementType.text + "):");
+  pushScope();
+  ++structuredDepth_;
+  bind(element, Value{elementName, elementType});
+  Value predicate = asBool(expression(exitIf->getCond()),
+                           locOfExpr(exitIf->getCond()), "search condition");
+  emitter_->op("vv.yield " + predicate.ssa + " : i1 " + loc.mlir());
+  --structuredDepth_;
+  popScope();
+  emitter_->closeRegion(loc);
+  env_ = entry;
+
+  // What the source does on the exit branch belongs to the path that takes it;
+  // the path that finds nothing continues after the loop with nothing changed.
+  std::string foundLabel = emitter_->label("found");
+  std::string nextLabel = emitter_->label("next");
+  emitter_->op("cf.cond_br " + found + ", " + foundLabel + ", " + nextLabel + " " +
+               loc.mlir());
+  emitter_->terminate();
+  emitter_->beginBlock(foundLabel, {});
+  pushScope();
+  statement(exitIf->getThen());
+  popScope();
+  if (!emitter_->terminated()) {
+    emitter_->op("cf.br " + nextLabel + " " + loc.mlir());
+    emitter_->terminate();
+  }
+  env_ = entry;
+  emitter_->beginBlock(nextLabel, {});
+  return true;
+}
+
 void Lowerer::lowerRangeFor(CXXForRangeStmt *loop) {
   Loc loc = locOfStmt(loop);
   auto notAFold = [&](const std::string &why) {
@@ -1445,6 +1628,8 @@ void Lowerer::lowerRangeFor(CXXForRangeStmt *loop) {
       notAFold("the loop variable is a mutable reference");
       return;
     }
+  if (lowerSearchLoop(loop, element, declared))
+    return;
   FoldShape shape;
   shape.TraverseStmt(loop->getBody());
   if (!shape.ok) {
