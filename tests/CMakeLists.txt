@@ -14,6 +14,9 @@ add_test(NAME vv-ir-invalid-ensure
 add_test(NAME vv-ir-invalid-seq
   COMMAND veryveri-opt --split-input-file --verify-diagnostics ${CMAKE_CURRENT_SOURCE_DIR}/ir/invalid-seq.mlir)
 
+add_test(NAME vv-ir-invalid-bounds
+  COMMAND veryveri-opt --split-input-file --verify-diagnostics ${CMAKE_CURRENT_SOURCE_DIR}/ir/invalid-bounds.mlir)
+
 add_test(NAME vv-ir-invalid-string
   COMMAND veryveri-opt --split-input-file --verify-diagnostics ${CMAKE_CURRENT_SOURCE_DIR}/ir/invalid-string.mlir)
 

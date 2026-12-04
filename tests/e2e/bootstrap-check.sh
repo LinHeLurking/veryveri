@@ -80,23 +80,18 @@ for ordering in claims[:2]:
     assert not ordering["obligations"], ordering
 
 # The two gate contracts are symbolic: a `require` names the branch they are
-# about, and the clause states what must hold there.  They are not proved yet —
-# the backend still explores the branches the `require` rules out, and the
-# early-return loop over trusted scopes is not modelled.  The check therefore
-# demands the honest intermediate: the claim must be *blocked by exactly that
-# loop*, so a regression that silently proves or silently loses the claim fails
-# here.  Flipping these two assertions to `satisfied`/`proved` is the acceptance
-# for the backend work on path feasibility and loop modelling.
+# about, and the clause states what holds there.  Both are decided by the
+# kernel on the real control flow of `gate`, not by evaluating constants.
 for contract in claims[2:]:
-    if contract["policy_result"] == "satisfied":
-        continue
-    text = " ".join(contract["obligations"] + contract["coverage_gaps"])
-    assert "Evidence.cpp:78" in text, contract
+    assert contract["policy_result"] == "satisfied", contract
+    assert contract["effective_level"] == "proved", contract
+    assert contract["coverage_gaps"] == [], contract
+    assert not contract["obligations"], contract
 
 # Whatever the claims decide, the unmodelled loop must stay visible in the
 # frontend's own record.
 log = pathlib.Path(sys.argv[2]).read_text() if len(sys.argv) > 2 else ""
 assert "Evidence.cpp:78" in log, log[-400:]
 
-print("bootstrap checks passed: ordering proved; gate contracts blocked by the unmodelled loop, as recorded")
+print("bootstrap checks passed: ordering and both gate contracts proved; unmodelled loop still recorded")
 CHECK

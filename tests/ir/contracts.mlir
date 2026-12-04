@@ -85,6 +85,26 @@ func.func @message(%amount: !vv.int, %status: !vv.string) -> !vv.string {
   return %whole : !vv.string
 }
 
+// A numeric state value declares the finite range the model is about; the
+// checkers report the intersection of this and any budget they apply.
+vv.model @priced attributes {bounds = {amount = array<i64: 0, 100>}} : !vv.record<amount: !vv.int, settled: i1> {
+  vv.init {
+    %zero = vv.int.const 0
+    %closed = arith.constant false
+    %state = vv.construct(%zero, %closed) {fields = ["amount", "settled"]} : (!vv.int, i1) -> !vv.record<amount: !vv.int, settled: i1>
+    vv.yield %state : !vv.record<amount: !vv.int, settled: i1>
+  }
+  vv.operation @charge = @charge
+
+  vv.invariant "AmountStaysInRange" {
+  ^bb0(%state: !vv.record<amount: !vv.int, settled: i1>):
+    %amount = vv.field %state {field = "amount"} : !vv.record<amount: !vv.int, settled: i1> -> !vv.int
+    %zero = vv.int.const 0
+    %nonneg = vv.cmp %amount, %zero {predicate = "sge"} : !vv.int, !vv.int
+    vv.yield %nonneg : i1
+  }
+}
+
 vv.model @ledger : !vv.record<debit: !vv.int, credit: !vv.int> {
   vv.init {
     %one = vv.int.const 1

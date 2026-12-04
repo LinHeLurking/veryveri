@@ -476,6 +476,37 @@ LogicalResult ModelOp::verify() {
   }
   if (inits != 1)
     return emitOpError() << "expects exactly one init block, found " << inits;
+
+  // A declared range is part of the model, so it is checked here rather than
+  // discovered by a backend: an unknown field or a malformed pair would
+  // otherwise silently widen or narrow what the checker explores.
+  if (auto bounds = getOperation()->getAttr("bounds")) {
+    auto dictionary = dyn_cast<DictionaryAttr>(bounds);
+    if (!dictionary)
+      return emitOpError() << "expects `bounds` to be a dictionary of field "
+                              "names to [lower, upper]";
+    auto record = dyn_cast<RecordType>(getStateType());
+    if (!record)
+      return emitOpError() << "declares `bounds` but its state is "
+                           << getStateType() << ", not a record";
+    llvm::SmallVector<StringRef> names = getRecordFieldNames(record);
+    for (NamedAttribute entry : dictionary.getValue()) {
+      if (llvm::find(names, entry.getName().getValue()) == names.end())
+        return emitOpError() << "declares a range for \""
+                             << entry.getName().getValue()
+                             << "\", which is not a field of the state";
+      auto range = dyn_cast<DenseI64ArrayAttr>(entry.getValue());
+      if (!range || range.size() != 2)
+        return emitOpError() << "expects the range of \""
+                             << entry.getName().getValue()
+                             << "\" to be [lower, upper]";
+      if (range[0] > range[1])
+        return emitOpError() << "declares \""
+                             << entry.getName().getValue() << "\" as ["
+                             << range[0] << ", " << range[1]
+                             << "], which is empty";
+    }
+  }
   return success();
 }
 

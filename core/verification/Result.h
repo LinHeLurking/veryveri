@@ -65,6 +65,13 @@ struct ProofFacts {
   std::vector<std::string> uncovered;
 };
 
+/// A finite range a bounded result actually explored for one value.
+struct ValueBound {
+  std::string variable;
+  std::optional<int64_t> lower;
+  std::optional<int64_t> upper;
+};
+
 /// Exploration facts, present when a bounded check completed or stopped.
 struct ExplorationFacts {
   uint64_t exploredStates = 0;
@@ -123,6 +130,11 @@ struct BackendResult {
   std::optional<ProofFacts> proof;
   std::optional<ExplorationFacts> exploration;
   std::vector<Obligation> obligations;
+  /// The finite ranges the exploration actually covered, present exactly when
+  /// the result is a completed bounded check.  A caller inherits a bounded
+  /// conclusion only inside these ranges; absence of the list means no bounded
+  /// claim was made, never "unbounded".
+  std::vector<ValueBound> bounds;
   /// Premises the result depends on, stated in the report next to the
   /// conclusion: the atomicity of the modelled operations, the fairness being
   /// the shared weak fairness, or the environment behaviour that was assumed.

@@ -110,6 +110,21 @@ json::Value veryveri::verification::toJSON(const BackendResult &result) {
     };
   }
 
+  // Present exactly when a bounded check completed: a counterexample, a
+  // stopped run or a tool error must not carry a range a caller could inherit.
+  if (result.kind == ResultKind::BoundedProved) {
+  json::Array bounds;
+  for (const ValueBound &bound : result.bounds) {
+    json::Object entry{{"variable", bound.variable}};
+    if (bound.lower)
+      entry["lower"] = *bound.lower;
+    if (bound.upper)
+      entry["upper"] = *bound.upper;
+    bounds.push_back(std::move(entry));
+  }
+  object["bounds"] = std::move(bounds);
+  }
+
   json::Array obligations;
   for (const Obligation &obligation : result.obligations)
     obligations.push_back(json::Object{
@@ -234,6 +249,21 @@ veryveri::verification::resultFromJSON(const json::Value &value) {
       path.conditions = stringsFromJSON(pathObject->getArray("conditions"));
       path.callees = stringsFromJSON(pathObject->getArray("callees"));
       result.paths.push_back(std::move(path));
+    }
+  }
+
+  if (auto *bounds = object->getArray("bounds")) {
+    for (const json::Value &entry : *bounds) {
+      auto *object = entry.getAsObject();
+      if (!object)
+        continue;
+      ValueBound bound;
+      bound.variable = object->getString("variable").value_or("").str();
+      if (auto lower = object->getInteger("lower"))
+        bound.lower = *lower;
+      if (auto upper = object->getInteger("upper"))
+        bound.upper = *upper;
+      result.bounds.push_back(std::move(bound));
     }
   }
 

@@ -283,6 +283,24 @@ std::vector<Claim> deriveClaims(ModuleOp module, StringRef moduleDigest,
       task.kind = TaskKind::Temporal;
 
       TemporalPayload payload;
+      // A model that declares the range it is about decides what the checker
+      // should explore; without one the task keeps its default envelope.
+      if (auto bounds = model->getAttrOfType<DictionaryAttr>("bounds")) {
+        bool known = false;
+        int64_t lower = 0, upper = 0;
+        for (NamedAttribute entry : bounds.getValue()) {
+          auto range = dyn_cast<DenseI64ArrayAttr>(entry.getValue());
+          if (!range || range.size() != 2)
+            continue;
+          lower = known ? std::min(lower, range[0]) : range[0];
+          upper = known ? std::max(upper, range[1]) : range[1];
+          known = true;
+        }
+        if (known) {
+          payload.lowerBound = lower;
+          payload.upperBound = upper;
+        }
+      }
       payload.model = model.getSymName().str();
       payload.initial = "init@" + std::to_string(
                                      rangeOf(model.getLoc()).startLine);
@@ -949,7 +967,22 @@ int run() {
   for (const ClaimOutcome &outcome : outcomes) {
     declaredBounds[outcome.claim.id] =
         proofs::parseBounds(outcome.claim.domain);
-    coveredBounds[outcome.claim.id] = proofs::parseBounds(outcome.result.scope);
+    if (!outcome.result.bounds.empty()) {
+      proofs::BoundMap declared;
+      for (const ValueBound &bound : outcome.result.bounds) {
+        proofs::Bounds range;
+        range.lower = bound.lower;
+        range.upper = bound.upper;
+        declared[bound.variable] = range;
+      }
+      coveredBounds[outcome.claim.id] = std::move(declared);
+    } else {
+      // A checker that states no structured range leaves only the prose; the
+      // prose is read conservatively, and a shape it cannot parse states no
+      // bound rather than a generous one.
+      coveredBounds[outcome.claim.id] =
+          proofs::parseBounds(outcome.result.scope);
+    }
   }
 
   auto inheritable = [&](const ClaimOutcome &caller,

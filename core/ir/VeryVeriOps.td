@@ -372,6 +372,16 @@ def VeryVeri_ModelOp : VeryVeri_Op<"model", [
     declared atomic operations, environment actions, invariants and temporal
     goals.  Scheduling semantics are not a per-model choice: the runtime's weak
     fairness is the same for every project, so it is not an attribute here.
+
+    A numeric state value may declare the finite range the model is about:
+
+      vv.model @ledger attributes {bounds = {amount = array<i64: 0, 100>}} : ...
+
+    The entry is the state field name mapped to `[lower, upper]`.  The range a
+    checker reports is what it actually explored — the declared range
+    intersected with any budget — and an empty intersection, an unknown field
+    or a malformed pair is a defect in the model, reported as a gap, never
+    silently ignored.
   }];
   let arguments = (ins
       SymbolNameAttr:$sym_name,
