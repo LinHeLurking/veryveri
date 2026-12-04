@@ -72,6 +72,8 @@ std::vector<std::string> environmentSteps(const ModelSpec &model) {
   return steps;
 }
 
+std::string describeRanges(const TlaOptions &options);
+
 std::string scopeOf(const ModelSpec &model, const TlaOptions &options) {
   std::vector<std::string> operations = implementationOperations(model);
   std::vector<std::string> environment = environmentSteps(model);
@@ -102,10 +104,7 @@ std::string scopeOf(const ModelSpec &model, const TlaOptions &options) {
   scope += invariants.empty() ? "none" : parameterize(invariants);
   scope += "; declared temporal goals: ";
   scope += temporal.empty() ? "none" : parameterize(temporal);
-  scope += "; finite domain: integer fields in [" +
-           std::to_string(options.lowerBound) + ", " +
-           std::to_string(options.upperBound) +
-           "], a step whose successor leaves the range is not taken; ";
+  scope += "; finite domain: " + describeRanges(options) + "; ";
   scope += "fairness: weak fairness WF_vars(step) for every declared operation "
            "step, the runtime's fixed scheduling semantics for all projects and "
            "models (not configurable); ";
@@ -138,10 +137,8 @@ std::vector<std::string> assumptionsOf(const ModelSpec &model,
       "step is the runtime's fixed semantics, identical for all projects and "
       "models, and is not a per-task or per-model option");
   assumptions.push_back(
-      "finite domain: integer state fields are restricted to [" +
-      std::to_string(options.lowerBound) + ", " +
-      std::to_string(options.upperBound) +
-      "]; a step whose successor leaves that range is not taken, so the "
+      "finite domain: " + describeRanges(options) +
+      "; a step whose successor leaves a value's range is not taken, so the "
       "exploration covers the declared finite domain only");
   assumptions.push_back(
       "initial state: the checked initial state is the one the model's vv.init "
@@ -159,6 +156,26 @@ std::vector<std::string> assumptionsOf(const ModelSpec &model,
         "holds only for environment behaviour that does not change the declared "
         "state");
   return assumptions;
+}
+
+/// What the exploration was restricted to, one value at a time.  The result
+/// also states this as structured data; the prose stays for the reader.
+std::string describeRanges(const TlaOptions &options) {
+  std::vector<std::string> bounded;
+  bool anyInteger = false;
+  for (const FieldRange &range : options.ranges) {
+    if (!range.integer)
+      continue;
+    anyInteger = true;
+    bounded.push_back(range.variable + " in [" + std::to_string(range.lower) +
+                      ", " + std::to_string(range.upper) + "]");
+  }
+  if (!anyInteger)
+    return "the model has no integer state value, so no numeric range was "
+           "imposed (its values are finite by type)";
+  return parameterize(bounded) +
+         " (the intersection of the model's declared domain and the task's "
+         "iteration bounds)";
 }
 
 SourceRange rangeOf(const Gap &gap) {
@@ -284,7 +301,8 @@ std::optional<TemporalTask> parseTemporalTask(StringRef text,
 }
 
 BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
-                    const Options &options) {
+                    const Options &options,
+                    std::optional<std::vector<ValueBound>> *exploredBounds) {
   BackendResult result;
   result.claimId = task.claimId;
   result.kind = ResultKind::ToolError;
@@ -308,9 +326,48 @@ BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
   }
   ModelSpec &model = *extracted;
 
+  // The explored range of every value: the model's declared domain intersected
+  // with the task's iteration bounds.  Both the module and the result state this
+  // one range, so a caller can be refused outside it without reading prose.
   TlaOptions tlaOptions;
-  tlaOptions.lowerBound = task.lowerBound;
-  tlaOptions.upperBound = task.upperBound;
+  std::vector<ValueBound> bounded;
+  for (const StateField &field : model.state) {
+    FieldRange range;
+    range.variable = field.name;
+    if (!isIntegerField(field)) {
+      range.integer = false;
+      tlaOptions.ranges.push_back(std::move(range));
+      continue;
+    }
+    range.lower = task.lowerBound;
+    range.upper = task.upperBound;
+    for (const DeclaredRange &declared : model.declaredRanges) {
+      if (declared.field != field.name)
+        continue;
+      range.lower = std::max(range.lower, declared.lower);
+      range.upper = std::min(range.upper, declared.upper);
+    }
+    if (range.lower > range.upper) {
+      Gap gap;
+      gap.where = "model @" + model.symbol;
+      gap.what = "the declared domain of \"" + field.name +
+                 "\" does not meet the task's iteration bounds [" +
+                 std::to_string(task.lowerBound) + ", " +
+                 std::to_string(task.upperBound) + "], so there is no finite "
+                 "range to explore";
+      gap.file = model.file;
+      gap.line = model.line;
+      gap.column = model.column;
+      model.gaps.push_back(std::move(gap));
+      continue;
+    }
+    ValueBound bound;
+    bound.variable = field.name;
+    bound.lower = range.lower;
+    bound.upper = range.upper;
+    bounded.push_back(std::move(bound));
+    tlaOptions.ranges.push_back(std::move(range));
+  }
 
   std::vector<std::string> declaredOperators;
   for (const OperationDecl &decl : model.operations)
@@ -496,6 +553,10 @@ BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
     }
     result.kind = ResultKind::BoundedProved;
     result.level = Level::BoundedProved;
+    // A bounded conclusion states the range it covers, per value, so the core
+    // can refuse inheritance outside it without reading the scope text.
+    if (exploredBounds)
+      *exploredBounds = std::move(bounded);
     result.completion =
         "TLC completed the exploration of the finite model: " +
         std::to_string(verdict.generatedStates) + " states generated, " +

@@ -57,16 +57,6 @@ ExprPtr projectStateField(const ExprPtr &expr, llvm::StringRef field) {
   }
 }
 
-/// Only unbounded integers are bounded by the task's range; booleans and
-/// strings are finite or fixed by their own literals.
-bool isIntField(const StateField &field) {
-  if (mlir::isa<veryveri::vv::IntType>(field.type))
-    return true;
-  if (auto integer = mlir::dyn_cast<mlir::IntegerType>(field.type))
-    return integer.getWidth() > 1;
-  return field.type.isIndex();
-}
-
 class Emitter {
 public:
   Emitter(const ModelSpec &model, const TlaOptions &options)
@@ -194,10 +184,23 @@ void Emitter::header(std::string &out) {
   stream << "\\* the implementation does not perform (kind = \"environment\", or a\n";
   stream << "\\* description-only vv.env_action) takes part in Next but is not fair.\n";
   stream << "\\*\n";
-  stream << "\\* FINITE DOMAIN.  Integer state values are restricted to "
-         << options.lowerBound << ".." << options.upperBound
-         << "; a step whose result\n";
-  stream << "\\* leaves that range is not taken.\n";
+  bool anyInteger = false;
+  for (const FieldRange &range : options.ranges)
+    anyInteger = anyInteger || range.integer;
+  if (anyInteger) {
+    stream << "\\* FINITE DOMAIN.  Every integer state value is restricted to the\n";
+    stream << "\\* range stated per value below; a step whose result leaves its\n";
+    stream << "\\* value's range is not taken.\n";
+    for (const FieldRange &range : options.ranges) {
+      if (!range.integer)
+        continue;
+      stream << "\\*   " << range.variable << " \\in " << range.lower << ".."
+             << range.upper << "\n";
+    }
+  } else {
+    stream << "\\* FINITE DOMAIN.  The model has no integer state value, so no\n";
+    stream << "\\* numeric range is imposed; its values are finite by type.\n";
+  }
   stream << "EXTENDS Naturals, Integers\n\n";
 }
 
@@ -220,16 +223,22 @@ void Emitter::stateVariables(std::string &out) {
 
 void Emitter::bounds(std::string &out) {
   llvm::raw_string_ostream stream(out);
-  stream << "Min == " << options.lowerBound << "\n";
-  stream << "Max == " << options.upperBound << "\n";
+  // Per-value ranges: two values may have unrelated domains once the model
+  // declares one, so a single Min..Max pair would be a lie about one of them.
+  std::map<std::string, std::pair<int64_t, int64_t>> ranges;
+  for (const FieldRange &range : options.ranges)
+    if (range.integer)
+      ranges[range.variable] = {range.lower, range.upper};
   bool first = true;
   stream << "Bounds == ";
   for (const StateField &field : model.state) {
-    if (!isIntField(field))
+    auto it = ranges.find(field.name);
+    if (it == ranges.end())
       continue;
     stream << (first ? "" : "          /\\ ");
     first = false;
-    stream << sanitize(field.name) << " \\in Min..Max\n";
+    stream << sanitize(field.name) << " \\in " << it->second.first << ".."
+           << it->second.second << "\n";
   }
   if (first)
     stream << "TRUE\n";
@@ -444,11 +453,17 @@ TlaModule Emitter::run(const std::string &selectedProperty) {
   TlaModule result;
   result.moduleName = sanitize(model.symbol);
 
-  if (options.lowerBound > options.upperBound) {
+  for (const FieldRange &range : options.ranges)
+    if (range.integer && range.lower > range.upper) {
+      result.ok = false;
+      result.error = "the finite range of \"" + range.variable +
+                     "\" is empty: lower " + std::to_string(range.lower) +
+                     " is above upper " + std::to_string(range.upper);
+      return result;
+    }
+  if (options.ranges.size() != model.state.size()) {
     result.ok = false;
-    result.error = "the finite bounds are empty: lower " +
-                   std::to_string(options.lowerBound) + " is above upper " +
-                   std::to_string(options.upperBound);
+    result.error = "the exploration ranges do not match the model's state";
     return result;
   }
 

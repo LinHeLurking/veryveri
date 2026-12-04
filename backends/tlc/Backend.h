@@ -11,6 +11,8 @@
 #ifndef VERYVERI_BACKENDS_TLC_BACKEND_H
 #define VERYVERI_BACKENDS_TLC_BACKEND_H
 
+#include "Model.h"
+
 #include "core/verification/Result.h"
 #include "core/verification/Task.h"
 
@@ -56,8 +58,14 @@ struct Options {
 };
 
 /// Checks one temporal task against the module it refers to.
-verification::BackendResult check(const TemporalTask &task, mlir::ModuleOp module,
-                                  const Options &options);
+///
+/// `exploredBounds`, when given, receives the per-value finite range a bounded
+/// conclusion covers.  It stays empty when the check produced no conclusion
+/// (a counterexample, an unfinished exploration or a tool error), so an absent
+/// list can never be read as "unbounded".
+verification::BackendResult check(
+    const TemporalTask &task, mlir::ModuleOp module, const Options &options,
+    std::optional<std::vector<ValueBound>> *exploredBounds = nullptr);
 
 } // namespace veryveri::tlc
 

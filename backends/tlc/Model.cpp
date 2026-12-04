@@ -604,6 +604,14 @@ bool Interpreter::callFunction(StringRef callee, ArrayRef<Sym> arguments,
 
 } // namespace
 
+bool isIntegerField(const StateField &field) {
+  if (isa<veryveri::vv::IntType>(field.type))
+    return true;
+  if (auto integer = dyn_cast<IntegerType>(field.type))
+    return integer.getWidth() > 1;
+  return field.type.isIndex();
+}
+
 std::optional<ExprPtr> foldConstant(const ExprPtr &expr) {
   if (!expr)
     return std::nullopt;
@@ -817,8 +825,51 @@ std::optional<ModelSpec> extractModel(ModuleOp module, StringRef modelName,
 
   ModelSpec spec;
   spec.symbol = wanted.str();
+  locationOf(modelOp.getLoc(), spec.file, spec.line, spec.column);
   if (!stateFields(modelOp.getStateType(), spec.state, error))
     return std::nullopt;
+
+  // The optional per-value domain the model declares.  A malformed entry is a
+  // gap, never a silently ignored restriction.
+  if (DictionaryAttr bounds = modelOp->getAttrOfType<DictionaryAttr>("bounds")) {
+    for (NamedAttribute entry : bounds) {
+      StringRef name = entry.getName().getValue();
+      bool known = false;
+      for (const StateField &field : spec.state)
+        if (field.name == name)
+          known = true;
+      auto declared = dyn_cast<DenseI64ArrayAttr>(entry.getValue());
+      if (!declared && !dyn_cast<ArrayAttr>(entry.getValue())) {
+        Gap gap;
+        gap.where = "model @" + spec.symbol;
+        gap.what = "the declared range of \"" + name.str() +
+                   "\" is not a pair of integers";
+        locationOf(modelOp.getLoc(), gap.file, gap.line, gap.column);
+        spec.gaps.push_back(std::move(gap));
+        continue;
+      }
+      SmallVector<int64_t> values;
+      if (auto dense = dyn_cast<DenseI64ArrayAttr>(entry.getValue()))
+        values.assign(dense.asArrayRef().begin(), dense.asArrayRef().end());
+      else
+        for (Attribute value : cast<ArrayAttr>(entry.getValue()))
+          if (auto integer = dyn_cast<IntegerAttr>(value))
+            values.push_back(integer.getInt());
+      if (!known || values.size() != 2) {
+        Gap gap;
+        gap.where = "model @" + spec.symbol;
+        gap.what = known ? "the declared range of \"" + name.str() +
+                               "\" is not a [lower, upper] pair"
+                         : "the declared range names \"" + name.str() +
+                               "\", which is not a state field";
+        locationOf(modelOp.getLoc(), gap.file, gap.line, gap.column);
+        spec.gaps.push_back(std::move(gap));
+        continue;
+      }
+      spec.declaredRanges.push_back(
+          {name.str(), values[0], values[1]});
+    }
+  }
 
   Interpreter interpreter(module, modelOp.getStateType(), spec);
 

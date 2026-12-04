@@ -373,6 +373,57 @@ def main():
         for step in trace:
             print("      %s" % step)
 
+        # -- (k) a bounded conclusion states the range it covers -------------
+        result, work = run_case(backend, "ledger_amount", "ledger_amount", work_root)
+        case = "k-bounded-range"
+        print("[k] model declaring amount in 0..100")
+        check(case, result["kind"] == "bounded_proved",
+              "expected bounded_proved, got %s" % result["kind"])
+        bounds = result.get("bounds")
+        check(case, bounds == [{"variable": "amount", "lower": 0, "upper": 100}],
+              "the result does not state the explored range: %s" % (bounds,))
+        check(case, all(entry["variable"] != "settled" for entry in bounds or []),
+              "a value with no numeric range must not carry a bound")
+        check(case, any("weak fairness" in line for line in result.get("assumptions", [])),
+              "the fixed weak-fairness premise is missing")
+        check(case, "amount in [0, 100]" in result["scope"],
+              "the scope text lost the range it used to state")
+        # The same model under a narrower iteration budget: the stated range is
+        # what was explored, not what the model declares.
+        narrow, narrow_work = run_case(backend, "ledger_amount_narrow",
+                                       "ledger_amount", work_root)
+        check(case, narrow.get("bounds") == [{"variable": "amount", "lower": 0, "upper": 8}],
+              "a narrow task must shrink the stated range to the intersection: %s"
+              % (narrow.get("bounds"),))
+        check(case, narrow["kind"] == "bounded_proved",
+              "the narrow run should still complete: %s" % narrow["kind"])
+        reports.append(("k", result, work))
+        print("    %s  bounds=%s  %s"
+              % (result["kind"], json.dumps(bounds), result["completion"]))
+        print("    narrow task: bounds=%s" % json.dumps(narrow.get("bounds")))
+
+        # -- (l) a check with no finite range states none --------------------
+        result, work = run_case(backend, "request", "request", work_root)
+        case = "l-unconstrained"
+        print("[l] a model with no numeric range, and results with no conclusion")
+        check(case, result["kind"] == "bounded_proved",
+              "the request model should stay bounded_proved, got %s" % result["kind"])
+        check(case, result.get("bounds") == [],
+              "a model with no numeric value must carry an empty bounds list, got %s"
+              % (result.get("bounds"),))
+        check(case, any("weak fairness" in line for line in result.get("assumptions", [])),
+              "the fixed weak-fairness premise is missing")
+        violated, violated_work = run_case(backend, "ledger_missing_credit",
+                                           "ledger_missing_credit", work_root)
+        check(case, violated["kind"] == "violated" and "bounds" not in violated,
+              "a counterexample must not state a range a caller could inherit")
+        stopped, stopped_work = run_case(backend, "ledger_budget_states",
+                                         "ledger", work_root)
+        check(case, stopped["kind"] == "incomplete" and "bounds" not in stopped,
+              "a stopped exploration must not state a covered range")
+        reports.append(("l", result, work))
+        print("    %s  bounds=%s" % (result["kind"], json.dumps(result.get("bounds"))))
+
         print("\nTLC output summary")
         for label, result, work in reports:
             print("  (%s) %s" % (label, result["claim_id"]))

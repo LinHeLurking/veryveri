@@ -113,6 +113,32 @@ struct StateField {
   mlir::Type type;
 };
 
+/// A finite range the model declares for one state value, read from the
+/// optional `bounds` attribute of `vv.model`:
+///
+///   vv.model @pay attributes {bounds = {amount = array<i64: 0, 100>}} : ...
+///
+/// It is the domain the model admits, not the checker's search budget.
+struct DeclaredRange {
+  std::string field;
+  int64_t lower = 0;
+  int64_t upper = 0;
+};
+
+/// True for a value the exploration constrains with a numeric range.
+bool isIntegerField(const StateField &field);
+
+/// The finite range the checker actually explored for one value, intersected
+/// from every source that constrains it.  This is what a bounded conclusion
+/// must state so a caller can be refused outside it without reading prose.
+struct ValueBound {
+  std::string variable;
+  int64_t lower = 0;
+  int64_t upper = 0;
+  bool hasLower = true;
+  bool hasUpper = true;
+};
+
 /// One atomic step of the model.
 struct Transition {
   std::string operation; ///< declared operation name, exactly as written
@@ -128,7 +154,12 @@ struct Transition {
 
 struct ModelSpec {
   std::string symbol;     ///< "ledger"
+  /// Where the model is declared, for gaps that belong to the model itself.
+  std::string file;
+  unsigned line = 0;
+  unsigned column = 0;
   std::vector<StateField> state;
+  std::vector<DeclaredRange> declaredRanges;
   std::vector<std::pair<std::string, ExprPtr>> initial;
   std::vector<OperationDecl> operations;
   std::vector<EnvActionDecl> envActions;

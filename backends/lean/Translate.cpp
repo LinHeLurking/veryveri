@@ -1016,6 +1016,32 @@ void collectSlice(Value root, llvm::DenseSet<Operation *> &slice) {
   }
 }
 
+/// The structure name declared by a `structure <name> where` line.
+std::string recordDeclName(const std::string &decl) {
+  const std::string prefix = "structure ";
+  size_t start = decl.find(prefix);
+  if (start == std::string::npos)
+    return decl;
+  start += prefix.size();
+  size_t end = decl.find(" where", start);
+  return decl.substr(start, end == std::string::npos ? std::string::npos
+                                                     : end - start);
+}
+
+/// Appends the structures of `from` that `into` does not declare yet, keeping
+/// each list's dependency order.  Every OpState that contributes generated text
+/// has its own record list; a structure mentioned only by a function
+/// definition or a summary must still be declared in the file.
+void mergeRecordDecls(std::vector<std::string> &into,
+                      const std::vector<std::string> &from) {
+  llvm::StringSet<> known;
+  for (const std::string &decl : into)
+    known.insert(recordDeclName(decl));
+  for (const std::string &decl : from)
+    if (known.insert(recordDeclName(decl)).second)
+      into.push_back(decl);
+}
+
 //===----------------------------------------------------------------------===//
 // Expression compiler
 //===----------------------------------------------------------------------===//
@@ -1292,6 +1318,27 @@ bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
         if (!local.termFor(conditional.getCondition(), &condition))
           return false;
 
+        // Refutability: an edge is not a path when its condition is closed and
+        // false, or when it is the complement of a condition the claim has
+        // already established (an entry clause or a path condition).  A gap
+        // behind a refuted edge therefore does not block the claim, and the
+        // edge costs no path budget.  Nothing is assumed: either the condition
+        // folds to false or the established hypothesis contradicts it.
+        auto refuted = [&](const Term &edge) {
+          std::optional<bool> c =
+              edge.eval ? edge.eval->constantBool() : std::nullopt;
+          if (c && !*c)
+            return true;
+          std::string prop = propOf(edge);
+          for (const Term &known : st.established) {
+            std::string establishedProp = propOf(known);
+            if (establishedProp == "¬ (" + prop + ")" ||
+                prop == "¬ (" + establishedProp + ")")
+              return true;
+          }
+          return false;
+        };
+
         // Per-path mode: follow only the scripted edge of this branch and keep
         // its condition as a hypothesis of the claim.
         if (st.script && mode == Mode::InlinedCallee) {
@@ -1304,15 +1351,11 @@ bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
             st.trace->arity.push_back(2);
           }
           bool takeTrue = choice == 0;
-          {
-            Term edge = takeTrue ? condition : local.negate(condition);
-            std::optional<bool> constant =
-                edge.eval ? edge.eval->constantBool() : std::nullopt;
-            if (constant && !*constant) {
-              // An infeasible edge is not an execution path: exclude it.
-              st.pathExcluded = true;
-              return true;
-            }
+          // A refuted edge is not a path in either mode: the script is skipped,
+          // contributes no finding and costs no budget.
+          if (refuted(takeTrue ? condition : local.negate(condition))) {
+            st.pathExcluded = true;
+            return true;
           }
           Block *dest =
               takeTrue ? conditional.getTrueDest() : conditional.getFalseDest();
@@ -1339,13 +1382,6 @@ bool Compiler::exploreBlock(Block *block, llvm::DenseMap<Value, Term> env,
                                     std::move(branchVisited), paths, budget);
         }
 
-        // Refutability: an edge whose condition constant-folds to false is not
-        // a path, so a gap behind it does not block the claim.
-        auto refuted = [](const Term &edge) {
-          std::optional<bool> c =
-              edge.eval ? edge.eval->constantBool() : std::nullopt;
-          return c && !*c;
-        };
         bool trueRefuted = refuted(condition);
         bool falseRefuted = refuted(local.negate(condition));
         // True edge: the branch condition joins the path condition.
@@ -1844,6 +1880,7 @@ bool Compiler::inlineCall(Operation *call, FlatSymbolRefAttr callee,
       if (!compiled)
         break;
     }
+    detail::mergeRecordDecls(st.recordDecls, scratch.recordDecls);
     if (!compiled || !scratch.gaps.empty()) {
       st.hintNotes.push_back("ignored theorem hint " + hint->claimId +
                              ": the module's clauses read values internal to @" +
@@ -3099,6 +3136,15 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
                          std::vector<std::string> &partTexts,
                          std::vector<PathClause> &clauses,
                          Operation *&terminator) -> bool {
+    // What is established here is the path taken to this block: its clauses and
+    // path conditions.  A branch the walk also explores is not established
+    // unless the path actually goes through it.
+    state.established.clear();
+    for (const PathClause &clause : clauses)
+      if (!clause.rejection && !clause.onRejectContract)
+        state.established.push_back(clause.term);
+    for (const detail::Term &part : parts)
+      state.established.push_back(part);
     for (Operation &op : block) {
       if (&op == ensure.getOperation()) {
         detail::Term predicate;
@@ -3246,8 +3292,10 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
         clause.line = where.line;
         clause.loc = where;
         clause.onRejectContract = require.getOnReject();
+        bool onRejectContract = clause.onRejectContract;
         clauses.push_back(std::move(clause));
-        state.established.push_back(condition);
+        if (!onRejectContract)
+          state.established.push_back(condition);
         continue;
       }
       if (auto assume = dyn_cast<AssumeOp>(&op)) {
@@ -3363,12 +3411,10 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
       std::vector<std::string> trueTexts = partTexts;
       trueParts.push_back(condition);
       trueTexts.push_back("then-edge of `cf.cond_br` at " + where);
-      state.established.push_back(condition);
       std::vector<detail::Term> falseParts = parts;
       std::vector<std::string> falseTexts = partTexts;
       falseParts.push_back(blockCompiler.negate(condition));
       falseTexts.push_back("else-edge of `cf.cond_br` at " + where);
-      state.established.push_back(blockCompiler.negate(condition));
       if (!enqueue(conditional.getTrueDest(),
                    conditional.getTrueDestOperands(), std::move(trueParts),
                    std::move(trueTexts), clauses))
@@ -3669,6 +3715,9 @@ llvm::Expected<ClaimModel> buildClaimModel(ModuleOp module, const Task &task,
     detail::Term returned;
     if (!definitionCompiler.compileBody(callee, parameters, &returned))
       continue;
+    // The definition may mention record types the claim's own slice never
+    // touched (a record-typed parameter of a callee, for example).
+    detail::mergeRecordDecls(model.recordDecls, local.recordDecls);
     if (!returned.type)
       continue; // void function: no value definition to emit
     std::string name =

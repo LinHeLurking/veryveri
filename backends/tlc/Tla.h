@@ -19,9 +19,22 @@
 
 namespace veryveri::tlc {
 
+/// The range the model is explored over for one state value.  `integer` is
+/// false for values that carry no numeric range at all (booleans, strings);
+/// those are finite by type and produce no bound in the result.
+struct FieldRange {
+  std::string variable;
+  bool integer = true;
+  int64_t lower = 0;
+  int64_t upper = 0;
+};
+
 struct TlaOptions {
-  int64_t lowerBound = -8;
-  int64_t upperBound = 8;
+  /// One entry per state field, in declaration order.  The caller intersects
+  /// every source that constrains the value (the model's declared domain and
+  /// the task's iteration bounds) and hands the result here, so the module and
+  /// the result state one and the same range.
+  std::vector<FieldRange> ranges;
 };
 
 /// What the checker is asked to verify.

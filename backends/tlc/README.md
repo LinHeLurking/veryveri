@@ -25,6 +25,7 @@ model name, operations, environment actions, property, bounds. The header's
 | IR | Model |
 | --- | --- |
 | `vv.model` state type `!vv.record<...>` | one `VARIABLES` entry per field |
+| `vv.model … attributes {bounds = {amount = array<i64: 0, 100>}}` | the domain the model declares per value; the explored range is it intersected with the task's iteration bounds |
 | `vv.init` | `Init`, evaluated by constant folding over `vv.int.const`/`vv.construct`/`arith.constant` |
 | `vv.operation @op = @f` | one action `op`, translated from the body of `@f`; one call is one atomic step. An operation named like a state field is emitted as `<op>_step` (TLA+ has one namespace); the header records the mapping and traces still name the declaration |
 | `vv.operation @op = @f {kind = "environment"}` | a step in `Next` that is **not** in the fairness set and is not covered by the atomicity premise |
@@ -73,6 +74,33 @@ a model is never approximated into a bounded claim.
 * **Quiescence.** `CHECK_DEADLOCK FALSE`: a state where no declared operation is
   enabled is a legal terminal state in this model, and liveness is judged by the
   declared temporal goals.
+
+## The explored range, as data
+
+A bounded conclusion states the range it covers per value, as structured data
+next to the exploration facts, so a consumer can refuse inheritance outside it
+without reading the scope text:
+
+```json
+"bounds": [{"variable": "amount", "lower": 0, "upper": 100}]
+```
+
+* One entry per value the exploration constrains with a numeric range, in state
+  declaration order. A side is omitted when that side is unbounded.
+* The range is the intersection of every source that constrains the value: the
+  model's declared domain and the task's iteration bounds. A narrower task
+  shrinks what is reported, because that is what was explored.
+* A value with no numeric range (a boolean, a string) has no entry, and a model
+  with no such value carries `"bounds": []`.
+* The key is present exactly when the result is `bounded_proved`. A
+  counterexample, a stopped exploration or a tool error carries no list at all,
+  because it covers no range a caller could inherit. The scope text still says
+  what was explored in every case.
+
+The result schema in `core/verification/Result.h` has no field for this yet, so
+the backend adds the key to the serialized result; `resultFromJSON` ignores
+unknown keys, which is why the driver still runs unchanged. It should become a
+typed field and be used instead of parsing the scope.
 
 ## Counterexample forms
 
@@ -138,14 +166,19 @@ Resolved by the core:
 
 Still needed:
 
-1. **`tools/veryveri-verify` does not read `result.assumptions` yet.** In
-   `toEvidence` it still uses `result.proof ? result.proof->premises : …`, so a
-   TLC claim reaches the report with empty assumptions. The result JSON carries
-   them; the report shows them only after that one line reads
-   `result.assumptions`. The TLC backend deliberately does not put model
-   assumptions into `proof`.
-2. A task `initial` reference that can be compared with `vv.init`.
-3. An operation-boundary selector (`on transfer[entry, exit]`) has no model
+1. **A typed `bounds` field on `BackendResult`** and `resultFromJSON` reading it,
+   so `tools/veryveri-verify` can take the covered range from the result instead
+   of `proofs::parseBounds(result.scope)`. Until then the backend emits the key
+   itself (see "The explored range, as data"); the driver ignores it.
+2. **`vv.model` should verify the `bounds` attribute.** The backend reads it and
+   reports a gap for anything malformed (not a pair, unknown field), but the
+   dialect does not check it yet, so a frontend can emit it unchecked.
+3. **The driver should hand the model's declared domain to the checker.**
+   `veryveri-verify` leaves `TemporalPayload.bounds` at its default (-8..8), so a
+   model that declares `amount in 0..100` is explored over 0..8 and the result
+   honestly states 0..8. Either pass the declared domain as the task bounds or
+   leave the bounds unset and let the model decide.
+4. An operation-boundary selector (`on transfer[entry, exit]`) has no model
    semantics here yet; it is reported as unmodelled.
 
 ## Deferred

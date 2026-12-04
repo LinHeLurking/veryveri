@@ -83,7 +83,7 @@ std::string defaultJar() {
   return {};
 }
 
-int writeResult(const BackendResult &result, StringRef path) {
+int writeResult(const json::Value &value, StringRef path) {
   std::error_code ec;
   raw_fd_ostream file(path, ec);
   if (ec) {
@@ -91,8 +91,12 @@ int writeResult(const BackendResult &result, StringRef path) {
            << "\n";
     return 2;
   }
-  file << toJSON(result);
+  file << value;
   return 0;
+}
+
+int writeResult(const BackendResult &result, StringRef path) {
+  return writeResult(toJSON(result), path);
 }
 
 } // namespace
@@ -155,7 +159,8 @@ int main(int argc, char **argv) {
   options.java = javaCommand;
   options.jar = jarPath.empty() ? defaultJar() : jarPath;
 
-  BackendResult result = check(*task, *module, options);
+  std::optional<std::vector<ValueBound>> bounds;
+  BackendResult result = check(*task, *module, options, &bounds);
 
   if (printModel)
     for (const Artifact &artifact : result.artifacts) {
@@ -167,5 +172,26 @@ int main(int argc, char **argv) {
         outs() << (*buffer)->getBuffer() << "\n";
     }
 
-  return writeResult(result, resultPath);
+  json::Value value = toJSON(result);
+  // The explored range of a bounded conclusion, per value, as structured data
+  // next to the exploration facts: `bounds: [{variable, lower, upper}]`, with a
+  // side omitted when that side is unbounded.  The scope text states the same
+  // range for the reader; this list is what a consumer compares without parsing
+  // prose.  It is present exactly when the check produced a bounded conclusion,
+  // so a missing list never reads as "unbounded".
+  if (bounds)
+    if (auto *object = value.getAsObject()) {
+      json::Array entries;
+      for (const ValueBound &bound : *bounds) {
+        json::Object entry{{"variable", bound.variable}};
+        if (bound.hasLower)
+          entry["lower"] = bound.lower;
+        if (bound.hasUpper)
+          entry["upper"] = bound.upper;
+        entries.push_back(std::move(entry));
+      }
+      (*object)["bounds"] = std::move(entries);
+    }
+
+  return writeResult(value, resultPath);
 }
